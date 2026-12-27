@@ -29,6 +29,8 @@ export interface FontInput {
   family: string;
   weight?: number | 'normal' | 'regular' | 'bold' | string;
   style?: 'normal' | 'italic' | 'oblique' | boolean;
+  /** Backwards-compatible boolean alias for `style: 'italic'` (used when `style` is omitted). */
+  italic?: boolean;
   data: Uint8Array | ArrayBuffer | ArrayBufferView;
 }
 
@@ -63,7 +65,8 @@ export const PAGE_SIZES: Readonly<{
 export class BloodPdfError extends Error {
   code: number;
   warnings: string[];
-  constructor(message: string, details?: { code?: number; warnings?: string[] });
+  cause?: unknown;
+  constructor(message: string, details?: { code?: number; warnings?: string[]; cause?: unknown });
 }
 
 export function parseLengthPt(value: number | string): number;

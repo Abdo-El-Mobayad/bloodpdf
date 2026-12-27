@@ -464,7 +464,7 @@ test "paginate multi-page table repeats thead on pages 1 2 3 with exact column a
     }
 }
 
-test "paginate multi-page table places tfoot only at end of table" {
+test "paginate multi-page table repeats compact tfoot on each page like blink" {
     let sb = std.bytes.Bytes.new()
     sb.push_str("<html><head><style>@page { size: 400pt 220pt; margin: 20pt; } body { margin: 0; font-size: 9pt; } table { width: 100%; border-collapse: collapse; } th, td { padding: 4pt; }</style></head><body><table><thead><tr><th>HDR</th><th>VAL</th></tr></thead><tbody>")
     for i in 1..25 {
@@ -477,13 +477,11 @@ test "paginate multi-page table places tfoot only at end of table" {
 
     let out = pt_run_paginate(html, RenderOptions.default())
     assert out.pages.len() >= 2u64
-    let last_idx = out.pages.len() - 1u64
-    // Footer must NOT appear on earlier pages, ONLY on the final page!
-    for pi in 0..last_idx {
-        assert !pt_page_contains_text(out.pages[pi], "SUMMARY-FOOT")
+    // Compact <tfoot> (< 24% of page height) repeats at bottom of EVERY paginated table page, matching Chrome!
+    for pi in 0..out.pages.len() {
+        assert pt_page_contains_text(out.pages[pi], "HDR")
+        assert pt_page_contains_text(out.pages[pi], "SUMMARY-FOOT")
     }
-    assert pt_page_contains_text(out.pages[last_idx], "SUMMARY-FOOT")
-    assert pt_page_contains_text(out.pages[last_idx], "HDR")
 }
 
 // ============================================================================
@@ -1054,6 +1052,132 @@ test "paginate wave2 named landscape page expands section content width to full 
     }
     assert saw_wide_banner
 }
+
+test "paginate p3 tr break-after avoid keeps section header row with following data row" {
+    // Page content_h = 160 - 40 = 120pt. thead = 20pt.
+    // 3 data rows * 25pt = 75pt -> used = 95pt, remaining = 25pt.
+    // Next row is section header (22pt, break-after: avoid) + data row (25pt) = 47pt > 25pt!
+    // Without tr break-after: avoid, header row (22pt <= 25pt) would be orphaned alone on page 1.
+    // With tr break-after: avoid, section header MUST move cleanly to page 2 with its first data row!
+    let html = """
+    <html><head><style>
+      @page { size: 360pt 160pt; margin: 20pt; }
+      body { margin: 0; font-size: 9pt; }
+      table { width: 100%; border-collapse: collapse; }
+      th { height: 20pt; }
+      td { height: 25pt; }
+      tr.sec-hdr { break-after: avoid; }
+      tr.sec-hdr td { height: 22pt; background: #e2e8f0; }
+    </style></head><body>
+      <table>
+        <thead><tr><th>COL1</th><th>COL2</th></tr></thead>
+        <tbody>
+          <tr><td>R1</td><td>A</td></tr>
+          <tr><td>R2</td><td>B</td></tr>
+          <tr><td>R3</td><td>C</td></tr>
+          <tr class="sec-hdr"><td colspan="2">Q2 2026 — North America</td></tr>
+          <tr><td>NA-001</td><td>First NA Row</td></tr>
+          <tr><td>NA-002</td><td>Second NA Row</td></tr>
+        </tbody>
+      </table>
+    </body></html>
+    """
+    let out = pt_run_paginate(html, RenderOptions.default())
+    assert out.pages.len() == 2u64
+    assert pt_page_contains_text(out.pages[0], "R3")
+    assert !pt_page_contains_text(out.pages[0], "Q2 2026")
+    assert pt_page_contains_text(out.pages[1], "Q2 2026")
+    assert pt_page_contains_text(out.pages[1], "NA-001")
+}
+
+test "paginate p3 tr page-break-after avoid chained headers stay together without looping" {
+    // Content height = 160 - 40 = 120pt, thead = 20pt -> 100pt for body rows.
+    // 2 rows (50pt) on page 1 -> 50pt left.
+    // Chain of 2 consecutive page-break-after: avoid rows (20pt + 20pt) + data row (25pt) = 65pt > 50pt!
+    // All 3 rows move together onto page 2.
+    let html = """
+    <html><head><style>
+      @page { size: 360pt 160pt; margin: 20pt; }
+      body { margin: 0; font-size: 9pt; }
+      table { width: 100%; border-collapse: collapse; }
+      th { height: 20pt; }
+      td { height: 25pt; }
+      tr.keep { page-break-after: avoid; }
+      tr.keep td { height: 20pt; }
+    </style></head><body>
+      <table>
+        <thead><tr><th>H</th></tr></thead>
+        <tbody>
+          <tr><td>ROW-A</td></tr>
+          <tr><td>ROW-B</td></tr>
+          <tr class="keep"><td>GROUP-TITLE</td></tr>
+          <tr class="keep"><td>GROUP-SUBTITLE</td></tr>
+          <tr><td>GROUP-FIRST-ITEM</td></tr>
+        </tbody>
+      </table>
+    </body></html>
+    """
+    let out = pt_run_paginate(html, RenderOptions.default())
+    assert out.pages.len() == 2u64
+    assert pt_page_contains_text(out.pages[0], "ROW-B")
+    assert !pt_page_contains_text(out.pages[0], "GROUP-TITLE")
+    assert !pt_page_contains_text(out.pages[0], "GROUP-SUBTITLE")
+    assert pt_page_contains_text(out.pages[1], "GROUP-TITLE")
+    assert pt_page_contains_text(out.pages[1], "GROUP-SUBTITLE")
+    assert pt_page_contains_text(out.pages[1], "GROUP-FIRST-ITEM")
+
+    // Oversized chain of 8 avoid rows (each 20pt = 160pt > page height 100pt) must terminate cleanly!
+    let html_long = """
+    <html><head><style>
+      @page { size: 360pt 160pt; margin: 20pt; }
+      body { margin: 0; font-size: 9pt; }
+      table { width: 100%; border-collapse: collapse; }
+      tr.keep { break-after: avoid; }
+      tr.keep td { height: 25pt; }
+    </style></head><body>
+      <table><tbody>
+        <tr class="keep"><td>K1</td></tr>
+        <tr class="keep"><td>K2</td></tr>
+        <tr class="keep"><td>K3</td></tr>
+        <tr class="keep"><td>K4</td></tr>
+        <tr class="keep"><td>K5</td></tr>
+        <tr class="keep"><td>K6</td></tr>
+        <tr class="keep"><td>K7</td></tr>
+        <tr><td>K8</td></tr>
+      </tbody></table>
+    </body></html>
+    """
+    let out_long = pt_run_paginate(html_long, RenderOptions.default())
+    assert out_long.pages.len() >= 2u64
+    assert out_long.pages.len() <= 4u64
+    assert pt_page_contains_text(out_long.pages[0], "K1")
+}
+
+test "paginate chrome parity outset box-shadow uses even-odd clip excluding interior" {
+    let html = """
+    <html><head><style>
+      @page { size: 300pt 200pt; margin: 20pt; }
+      body { margin: 0; }
+      .card { width: 120pt; height: 60pt; box-shadow: 0 3pt 8pt rgba(0,0,0,0.25); border-radius: 6pt; }
+    </style></head><body><div class="card">Shadow Card</div></body></html>
+    """
+    let out = pt_run_paginate(html, RenderOptions.default())
+    assert out.pages.len() == 1u64
+    let saw_eo_clip = false
+    for cmd in out.pages[0].commands {
+        match cmd {
+            DrawCommand.ClipPath { fill_rule, .. } => {
+                if fill_rule == FillRule.EvenOdd {
+                    saw_eo_clip = true
+                }
+            }
+            _ => ()
+        }
+    }
+    assert saw_eo_clip
+}
+
+
 
 
 

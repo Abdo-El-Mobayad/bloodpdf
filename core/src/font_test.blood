@@ -1288,3 +1288,60 @@ test "font registry ex_pt ch_pt metrics and shape_run kerns" {
     let run_aa = reg.shape_run(kern_id, "AA", 10.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
     assert run_aa.kerns.is_empty()
 }
+
+test "font registry normal_line_height_pt underline metrics and gpos pairpos kerning" {
+    let reg = FontRegistry.new()
+    // Standard 14 Helvetica defaults
+    assert std.f64.abs(reg.normal_line_height_pt(0, 10.0) - 12.0) < 0.01
+    assert std.f64.abs(reg.underline_position_pt(0, 10.0) - 1.0) < 0.01
+    assert std.f64.abs(reg.underline_thickness_pt(0, 10.0) - 0.65) < 0.01
+
+    // Build synthetic minimal GPOS PairPos Format 1 + Format 2 subtables and verify lookup
+    let sub1_pairs = Map.new<u32, i16>()
+    sub1_pairs.insert((10u32 << 16) | 20u32, -45)
+    let sub1 = GposKernSubtable {
+        is_fmt2: false
+        pairs: sub1_pairs
+        cov: GposCoverage { glyphs: [], ranges: [] }
+        class1: GposClassDef { fmt1_start: 0, fmt1_classes: [], fmt2_ranges: [] }
+        class2: GposClassDef { fmt1_start: 0, fmt1_classes: [], fmt2_ranges: [] }
+        class1_count: 0
+        class2_count: 0
+        values: []
+    }
+    let sub2 = GposKernSubtable {
+        is_fmt2: true
+        pairs: Map.new<u32, i16>()
+        cov: GposCoverage { glyphs: [10, 11], ranges: [] }
+        class1: GposClassDef { fmt1_start: 10, fmt1_classes: [1, 1], fmt2_ranges: [] }
+        class2: GposClassDef { fmt1_start: 0, fmt1_classes: [], fmt2_ranges: [GposRange { start: 20, end: 25, value: 1 }] }
+        class1_count: 2
+        class2_count: 2
+        values: [0, 0, 0, -30]
+    }
+    let lookups: Vec<GposKernLookup> = [GposKernLookup { subtables: [sub1, sub2] }]
+
+    // Explicit Fmt1 match (-45) overrides Fmt2 class match (-30) in same lookup
+    assert gpos_lookup_kern_units(lookups.view_of(), 10, 20) == -45
+    // Non-Fmt1 pair falls through to Fmt2 class match (-30)
+    assert gpos_lookup_kern_units(lookups.view_of(), 11, 22) == -30
+    // Uncovered glyph returns 0
+    assert gpos_lookup_kern_units(lookups.view_of(), 50, 22) == 0
+
+    // Verify Blink integer-px quantization on a TTF with hhea 1025/-275/0 (IBM Plex metrics)
+    let plex_ttf = font_test_build_custom_ttf("PlexLike", "PlexLike-Reg", 1000, false, 400, false, false, 8)
+    let pid = try {
+        reg.register_ttf(FontInput {
+            family: "PlexLike", weight: 400, style: FontStyle.Normal, data: plex_ttf
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+    // Verify normal_line_height_pt is a clean multiple of 0.75pt (exact CSS integer px)
+    let lh85 = reg.normal_line_height_pt(pid, 8.5)
+    let lh_px = lh85 / 0.75
+    assert std.f64.abs(lh_px - std.f64.round(lh_px)) < 0.001
+
+    // Verify Blink FontCacheKey 0.01px TrueType quantization matches Chrome 159 PDFs
+    assert std.f64.abs(font_blink_effective_size(7.7) - 7.695) < 1.0e-6
+    assert std.f64.abs(font_blink_effective_size(9.5) - 9.495) < 1.0e-6
+    assert std.f64.abs(font_blink_effective_size(12.0) - 12.0) < 1.0e-6
+}

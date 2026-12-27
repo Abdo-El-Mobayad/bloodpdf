@@ -25,13 +25,16 @@ export const PAGE_SIZES = Object.freeze({
 export class BloodPdfError extends Error {
   /**
    * @param {string} message
-   * @param {{ code?: number, warnings?: string[] }} [details]
+   * @param {{ code?: number, warnings?: string[], cause?: unknown }} [details]
    */
   constructor(message, details = {}) {
-    super(message);
+    super(message, details && 'cause' in details ? { cause: details.cause } : undefined);
     this.name = 'BloodPdfError';
     this.code = details.code ?? -1;
     this.warnings = details.warnings ?? [];
+    if (details && 'cause' in details && this.cause === undefined) {
+      this.cause = details.cause;
+    }
   }
 }
 
@@ -208,6 +211,21 @@ function normalizeFontItalic(style) {
 }
 
 /**
+ * Resolve italic flag from either `font.style` or backwards-compatible boolean `font.italic`.
+ * @param {{ style?: string | boolean, italic?: boolean }} font
+ * @returns {number}
+ */
+function resolveFontItalic(font) {
+  if (font.style !== undefined && font.style !== null) {
+    return normalizeFontItalic(font.style);
+  }
+  if (font.italic !== undefined && font.italic !== null) {
+    return normalizeFontItalic(font.italic);
+  }
+  return 0;
+}
+
+/**
  * Load `bloodpdf.wasm` from bytes, `WebAssembly.Module`, `Response`, `URL`, file path,
  * or auto-discovered local/bundled path across Node.js, Browser, Cloudflare Workers, Deno, and Bun.
  * @param {Uint8Array | ArrayBuffer | ArrayBufferView | WebAssembly.Module | URL | Response | string} [source]
@@ -324,11 +342,61 @@ export class BloodPdfEngine {
     this._e = instance.exports;
     this._wasmBytesLength = wasmBytesLength;
     this._disposed = false;
+    /** @type {Array<{ family: string, weight: number, style: 'normal' | 'italic', data: Uint8Array }>} */
+    this._registeredFonts = [];
 
     this._handle = this._e.bloodpdf_create();
     if (this._handle === 0n) {
       throw new BloodPdfError('bloodpdf_create() failed to allocate engine handle');
     }
+  }
+
+  /**
+   * Discard a poisoned Wasm instance after a `WebAssembly.RuntimeError`, transparently
+   * re-instantiate a clean instance from the cached `WebAssembly.Module`, re-register
+   * all persistently cached fonts, and throw a clean `BloodPdfError` with `cause`.
+   * @param {WebAssembly.RuntimeError} trapErr
+   * @returns {never}
+   */
+  _recoverFromTrap(trapErr) {
+    this._instance = null;
+    this._e = null;
+    this._handle = 0n;
+
+    let freshInstance;
+    try {
+      freshInstance = new WebAssembly.Instance(this._module, {});
+      if (typeof freshInstance.exports.__wasm_call_ctors === 'function') {
+        freshInstance.exports.__wasm_call_ctors();
+      }
+    } catch {
+      this._disposed = true;
+      throw new BloodPdfError('Wasm runtime trap; failed to re-instantiate engine', {
+        cause: trapErr,
+      });
+    }
+
+    this._instance = freshInstance;
+    this._e = freshInstance.exports;
+    this._handle = this._e.bloodpdf_create();
+    if (this._handle === 0n) {
+      this._disposed = true;
+      throw new BloodPdfError('Wasm runtime trap; failed to allocate recovered engine handle', {
+        cause: trapErr,
+      });
+    }
+
+    try {
+      for (const cached of this._registeredFonts) {
+        this._registerFontOnHandle(this._handle, cached);
+      }
+    } catch {
+      // Keep the freshly allocated handle usable even if a cached font could not be re-registered.
+    }
+
+    throw new BloodPdfError('Wasm runtime trap; engine recovered cleanly', {
+      cause: trapErr,
+    });
   }
 
   /**
@@ -391,9 +459,32 @@ export class BloodPdfEngine {
   }
 
   /**
+   * Normalize and validate a font registration descriptor.
+   * @param {{ family: string, weight?: number | string, style?: string | boolean, italic?: boolean, data: Uint8Array | ArrayBuffer | ArrayBufferView }} font
+   * @returns {{ family: string, weight: number, style: 'normal' | 'italic', data: Uint8Array }}
+   */
+  _normalizeFontDescriptor(font) {
+    if (!font || typeof font.family !== 'string' || font.family.trim().length === 0) {
+      throw new TypeError('Font registration requires a non-empty `family` string');
+    }
+    const dataBytes = toUint8Array(font.data);
+    if (dataBytes.byteLength === 0) {
+      throw new BloodPdfError(`Font "${font.family}" has empty TTF data`);
+    }
+    const weight = normalizeFontWeight(font.weight);
+    const italic = resolveFontItalic(font);
+    return {
+      family: font.family.trim(),
+      weight,
+      style: italic ? 'italic' : 'normal',
+      data: dataBytes.slice(),
+    };
+  }
+
+  /**
    * Register a custom TrueType font on a specific engine handle.
    * @param {bigint} handle
-   * @param {{ family: string, weight?: number | string, style?: string | boolean, data: Uint8Array | ArrayBuffer | ArrayBufferView }} font
+   * @param {{ family: string, weight?: number | string, style?: string | boolean, italic?: boolean, data: Uint8Array | ArrayBuffer | ArrayBufferView }} font
    * @returns {number}
    */
   _registerFontOnHandle(handle, font) {
@@ -406,10 +497,11 @@ export class BloodPdfEngine {
       throw new BloodPdfError(`Font "${font.family}" has empty TTF data`);
     }
     const weight = normalizeFontWeight(font.weight);
-    const italic = normalizeFontItalic(font.style);
+    const italic = resolveFontItalic(font);
 
     const famSlice = this._writeBytes(familyBytes);
     const dataSlice = this._writeBytes(dataBytes);
+    let trapped = false;
     try {
       const rc = Number(
         this._e.bloodpdf_register_font(
@@ -427,9 +519,16 @@ export class BloodPdfEngine {
         throw new BloodPdfError(msg || `bloodpdf_register_font failed (${rc})`, { code: rc });
       }
       return rc;
+    } catch (err) {
+      if (err instanceof WebAssembly.RuntimeError) {
+        trapped = true;
+      }
+      throw err;
     } finally {
-      this._freeSlice(dataSlice);
-      this._freeSlice(famSlice);
+      if (!trapped) {
+        this._freeSlice(dataSlice);
+        this._freeSlice(famSlice);
+      }
     }
   }
 
@@ -475,12 +574,23 @@ export class BloodPdfEngine {
   /**
    * Register a custom TrueType (`.ttf`) font persistently on this engine instance.
    * Registered fonts are reused across subsequent `render()` calls with zero re-copy overhead.
-   * @param {{ family: string, weight?: number | string, style?: string | boolean, data: Uint8Array | ArrayBuffer | ArrayBufferView }} font
+   * Accepts `style: 'italic'` or backwards-compatible `italic: true`.
+   * @param {{ family: string, weight?: number | string, style?: string | boolean, italic?: boolean, data: Uint8Array | ArrayBuffer | ArrayBufferView }} font
    * @returns {number} Total registered fonts on this engine
    */
   registerFont(font) {
     this._ensureActive();
-    return this._registerFontOnHandle(this._handle, font);
+    const descriptor = this._normalizeFontDescriptor(font);
+    try {
+      const rc = this._registerFontOnHandle(this._handle, descriptor);
+      this._registeredFonts.push(descriptor);
+      return rc;
+    } catch (err) {
+      if (err instanceof WebAssembly.RuntimeError) {
+        this._recoverFromTrap(err);
+      }
+      throw err;
+    }
   }
 
   /**
@@ -488,9 +598,18 @@ export class BloodPdfEngine {
    */
   clearFonts() {
     this._ensureActive();
-    const rc = Number(this._e.bloodpdf_clear_fonts(this._handle));
-    if (rc < 0) {
-      throw new BloodPdfError(`bloodpdf_clear_fonts failed (${rc})`, { code: rc });
+    try {
+      const rc = Number(this._e.bloodpdf_clear_fonts(this._handle));
+      if (rc < 0) {
+        throw new BloodPdfError(`bloodpdf_clear_fonts failed (${rc})`, { code: rc });
+      }
+      this._registeredFonts = [];
+    } catch (err) {
+      if (err instanceof WebAssembly.RuntimeError) {
+        this._registeredFonts = [];
+        this._recoverFromTrap(err);
+      }
+      throw err;
     }
   }
 
@@ -499,9 +618,18 @@ export class BloodPdfEngine {
    */
   reset() {
     this._ensureActive();
-    const rc = Number(this._e.bloodpdf_reset(this._handle));
-    if (rc < 0) {
-      throw new BloodPdfError(`bloodpdf_reset failed (${rc})`, { code: rc });
+    try {
+      const rc = Number(this._e.bloodpdf_reset(this._handle));
+      if (rc < 0) {
+        throw new BloodPdfError(`bloodpdf_reset failed (${rc})`, { code: rc });
+      }
+      this._registeredFonts = [];
+    } catch (err) {
+      if (err instanceof WebAssembly.RuntimeError) {
+        this._registeredFonts = [];
+        this._recoverFromTrap(err);
+      }
+      throw err;
     }
   }
 
@@ -510,7 +638,7 @@ export class BloodPdfEngine {
    * @param {string} html
    * @param {{
    *   css?: string | string[],
-   *   fonts?: Array<{ family: string, weight?: number | string, style?: string | boolean, data: Uint8Array | ArrayBuffer | ArrayBufferView }>,
+   *   fonts?: Array<{ family: string, weight?: number | string, style?: string | boolean, italic?: boolean, data: Uint8Array | ArrayBuffer | ArrayBufferView }>,
    *   pageSize?: 'A4' | 'Letter' | 'Legal' | 'A3' | 'A5' | { width: number | string, height: number | string },
    *   landscape?: boolean,
    *   margin?: number | string | { top?: number | string, right?: number | string, bottom?: number | string, left?: number | string },
@@ -536,17 +664,19 @@ export class BloodPdfEngine {
     // If per-call `options.fonts` are passed, use a dedicated ephemeral handle so
     // persistent fonts registered via `engine.registerFont()` are never clobbered.
     const perCallFonts = Array.isArray(options.fonts) && options.fonts.length > 0;
-    const handle = perCallFonts ? this._e.bloodpdf_create() : this._handle;
-    if (handle === 0n) {
-      throw new BloodPdfError('bloodpdf_create() failed for scoped render');
-    }
-
     const htmlBytes = textEncoder.encode(html);
     const cssBytes = textEncoder.encode(extraCss);
+    let handle = 0n;
     let htmlSlice = { ptr: 0, len: 0 };
     let cssSlice = { ptr: 0, len: 0 };
+    let trapped = false;
 
     try {
+      handle = perCallFonts ? this._e.bloodpdf_create() : this._handle;
+      if (handle === 0n) {
+        throw new BloodPdfError('bloodpdf_create() failed for scoped render');
+      }
+
       if (perCallFonts) {
         for (const f of options.fonts) {
           this._registerFontOnHandle(handle, f);
@@ -592,6 +722,7 @@ export class BloodPdfEngine {
         if (outPtr === 0) {
           throw new BloodPdfError(`Wasm blood_alloc(${outLen}) failed for PDF output`);
         }
+        let copyTrapped = false;
         try {
           const copied = Number(this._e.bloodpdf_copy_output(handle, outPtr, outLen));
           if (copied < 0) {
@@ -599,8 +730,15 @@ export class BloodPdfEngine {
           }
           // Copy out of Wasm linear memory into an independent JS Uint8Array.
           pdf = new Uint8Array(this._e.memory.buffer, outPtr, copied).slice();
+        } catch (err) {
+          if (err instanceof WebAssembly.RuntimeError) {
+            copyTrapped = true;
+          }
+          throw err;
         } finally {
-          this._e.blood_free(outPtr, outLen);
+          if (!copyTrapped) {
+            this._e.blood_free(outPtr, outLen);
+          }
         }
       }
 
@@ -615,11 +753,19 @@ export class BloodPdfEngine {
         bytes: pdf.byteLength,
         warnings,
       };
+    } catch (err) {
+      if (err instanceof WebAssembly.RuntimeError) {
+        trapped = true;
+        this._recoverFromTrap(err);
+      }
+      throw err;
     } finally {
-      this._freeSlice(cssSlice);
-      this._freeSlice(htmlSlice);
-      if (perCallFonts) {
-        this._e.bloodpdf_destroy(handle);
+      if (!trapped) {
+        this._freeSlice(cssSlice);
+        this._freeSlice(htmlSlice);
+        if (perCallFonts && handle !== 0n) {
+          this._e.bloodpdf_destroy(handle);
+        }
       }
     }
   }
@@ -639,8 +785,13 @@ export class BloodPdfEngine {
    */
   dispose() {
     if (!this._disposed && this._handle !== 0n) {
-      this._e.bloodpdf_destroy(this._handle);
+      try {
+        this._e.bloodpdf_destroy(this._handle);
+      } catch {
+        // Ignore trap during disposal
+      }
       this._handle = 0n;
+      this._registeredFonts = [];
       this._disposed = true;
     }
   }

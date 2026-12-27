@@ -716,3 +716,38 @@ test "engine wave2 full html5 css3 conformance kitchen sink deterministic pdf" {
     assert engine_test_bytes_contains_ascii(r1.pdf_bytes.view_of(), "%%EOF")
 }
 
+test "engine p0 deep nested divs depth 120 and depth 500 render cleanly" {
+    let html120 = "<!doctype html><html><body>"
+    for _ in 0..120 {
+        html120.push("<div>")
+    }
+    html120.push("<span>DEPTH-120-OK</span>")
+    for _ in 0..120 {
+        html120.push("</div>")
+    }
+    html120.push("</body></html>")
+
+    let opts = RenderOptions.default()
+    opts.compress = false
+    let r120 = render_html_to_pdf(html120, opts)
+    assert r120.page_count >= 1u32
+    assert engine_test_bytes_contains_ascii(r120.pdf_bytes.view_of(), "DEPTH-120-OK")
+    assert engine_test_bytes_contains_ascii(r120.pdf_bytes.view_of(), "%%EOF")
+
+    let html500 = "<!doctype html><html><body>"
+    for _ in 0..500 {
+        html500.push("<div>")
+    }
+    html500.push("<span>DEPTH-500-OK</span>")
+    for _ in 0..500 {
+        html500.push("</div>")
+    }
+    html500.push("</body></html>")
+
+    let r500 = render_html_to_pdf(html500, opts)
+    assert r500.page_count >= 1u32
+    assert engine_test_bytes_contains_ascii(r500.pdf_bytes.view_of(), "DEPTH-500-OK")
+    assert engine_test_bytes_contains_ascii(r500.pdf_bytes.view_of(), "%%EOF")
+}
+
+

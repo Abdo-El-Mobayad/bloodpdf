@@ -436,6 +436,39 @@ pub struct CmapFmt12Group {
     pub start_glyph: u32
 }
 
+@derive(Copy)
+pub struct GposRange {
+    pub start: u16
+    pub end: u16
+    pub value: u16
+}
+
+pub struct GposCoverage {
+    pub glyphs: Vec<u16>
+    pub ranges: Vec<GposRange>
+}
+
+pub struct GposClassDef {
+    pub fmt1_start: u16
+    pub fmt1_classes: Vec<u16>
+    pub fmt2_ranges: Vec<GposRange>
+}
+
+pub struct GposKernSubtable {
+    pub is_fmt2: bool
+    pub pairs: Map<u32, i16>
+    pub cov: GposCoverage
+    pub class1: GposClassDef
+    pub class2: GposClassDef
+    pub class1_count: u16
+    pub class2_count: u16
+    pub values: Vec<i16>
+}
+
+pub struct GposKernLookup {
+    pub subtables: Vec<GposKernSubtable>
+}
+
 pub struct ParsedTrueType {
     pub raw_bytes: Vec<u8>
     pub tables: Vec<TtfTableRecord>
@@ -448,6 +481,8 @@ pub struct ParsedTrueType {
     pub weight_class: u16
     pub is_italic: bool
     pub metrics: FontMetrics
+    pub underline_position: i16
+    pub underline_thickness: i16
     pub advance_widths: Vec<u16>
     pub lsbs: Vec<i16>
     pub glyph_offsets: Vec<u32>
@@ -457,6 +492,8 @@ pub struct ParsedTrueType {
     pub cmap_fmt12: Vec<CmapFmt12Group>
     pub cmap_fmt0: Vec<u8>
     pub kern_pairs: Map<u32, i16>
+    pub gpos_kern_lookups: Vec<GposKernLookup>
+    pub gsub_liga_deltas: Map<u32, i16>
 }
 
 priv fn font_tag(a: u8, b: u8, c: u8, d: u8) -> u32 {
@@ -732,6 +769,500 @@ priv fn font_parse_kern(b: [u8], rec: TtfTableRecord) -> Map<u32, i16> {
     pairs
 }
 
+priv fn gpos_value_record_size(vf: u16) -> u64 {
+    let bits: u64 = 0
+    for shift in 0u16..8u16 {
+        if ((vf >> shift) & 1u16) != 0 {
+            bits += 1
+        }
+    }
+    bits * 2
+}
+
+priv fn gpos_x_advance_offset(vf: u16) -> Option<u64> {
+    if (vf & 4u16) == 0 {
+        return .None
+    }
+    let before: u64 = (vf & 1u16).to_u64() + ((vf >> 1) & 1u16).to_u64()
+    .Some(before * 2)
+}
+
+priv fn gpos_parse_coverage(b: [u8], off: u64, end: u64) -> GposCoverage {
+    let glyphs: Vec<u16> = []
+    let ranges: Vec<GposRange> = []
+    if off + 4 > end || off + 4 > b.len() {
+        return GposCoverage { glyphs, ranges }
+    }
+    let fmt = font_u16_be(b, off)
+    let count = font_u16_be(b, off + 2).to_u64()
+    if fmt == 1 && off + 4 + count * 2 <= end && off + 4 + count * 2 <= b.len() {
+        for i in 0..count {
+            glyphs.push(font_u16_be(b, off + 4 + i * 2))
+        }
+    } else if fmt == 2 && off + 4 + count * 6 <= end && off + 4 + count * 6 <= b.len() {
+        for i in 0..count {
+            let ro = off + 4 + i * 6
+            ranges.push(GposRange {
+                start: font_u16_be(b, ro)
+                end: font_u16_be(b, ro + 2)
+                value: font_u16_be(b, ro + 4)
+            })
+        }
+    }
+    GposCoverage { glyphs, ranges }
+}
+
+priv fn gpos_coverage_glyph_list(b: [u8], off: u64, end: u64) -> Vec<u16> {
+    let out: Vec<u16> = []
+    if off + 4 > end || off + 4 > b.len() {
+        return out
+    }
+    let fmt = font_u16_be(b, off)
+    let count = font_u16_be(b, off + 2).to_u64()
+    if fmt == 1 && off + 4 + count * 2 <= end && off + 4 + count * 2 <= b.len() {
+        for i in 0..count {
+            out.push(font_u16_be(b, off + 4 + i * 2))
+        }
+    } else if fmt == 2 && off + 4 + count * 6 <= end && off + 4 + count * 6 <= b.len() {
+        for i in 0..count {
+            let ro = off + 4 + i * 6
+            let gs = font_u16_be(b, ro).to_u32()
+            let ge = font_u16_be(b, ro + 2).to_u32()
+            if ge >= gs && (ge - gs) <= 65535 && out.len() + (ge - gs + 1).to_u64() <= 65536 {
+                let g = gs
+                while g <= ge {
+                    out.push(g.to_u16())
+                    g += 1
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn gpos_coverage_contains(cov: GposCoverage, gid: u16) -> bool {
+    if !cov.glyphs.is_empty() {
+        let lo: u64 = 0
+        let hi: u64 = cov.glyphs.len()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let v = cov.glyphs[mid]
+            if gid < v {
+                hi = mid
+            } else if gid > v {
+                lo = mid + 1
+            } else {
+                return true
+            }
+        }
+        return false
+    }
+    if !cov.ranges.is_empty() {
+        let lo: u64 = 0
+        let hi: u64 = cov.ranges.len()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let r = cov.ranges[mid]
+            if gid < r.start {
+                hi = mid
+            } else if gid > r.end {
+                lo = mid + 1
+            } else {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn gpos_parse_class_def(b: [u8], off: u64, end: u64) -> GposClassDef {
+    let fmt1_classes: Vec<u16> = []
+    let fmt2_ranges: Vec<GposRange> = []
+    if off + 4 > end || off + 4 > b.len() {
+        return GposClassDef { fmt1_start: 0, fmt1_classes, fmt2_ranges }
+    }
+    let fmt = font_u16_be(b, off)
+    if fmt == 1 && off + 6 <= end && off + 6 <= b.len() {
+        let start = font_u16_be(b, off + 2)
+        let count = font_u16_be(b, off + 4).to_u64()
+        if off + 6 + count * 2 <= end && off + 6 + count * 2 <= b.len() {
+            for i in 0..count {
+                fmt1_classes.push(font_u16_be(b, off + 6 + i * 2))
+            }
+            return GposClassDef { fmt1_start: start, fmt1_classes, fmt2_ranges }
+        }
+    } else if fmt == 2 {
+        let count = font_u16_be(b, off + 2).to_u64()
+        if off + 4 + count * 6 <= end && off + 4 + count * 6 <= b.len() {
+            for i in 0..count {
+                let ro = off + 4 + i * 6
+                fmt2_ranges.push(GposRange {
+                    start: font_u16_be(b, ro)
+                    end: font_u16_be(b, ro + 2)
+                    value: font_u16_be(b, ro + 4)
+                })
+            }
+        }
+    }
+    GposClassDef { fmt1_start: 0, fmt1_classes, fmt2_ranges }
+}
+
+priv fn gpos_class_lookup(cd: GposClassDef, gid: u16) -> u16 {
+    if !cd.fmt1_classes.is_empty() {
+        if gid >= cd.fmt1_start {
+            let idx = (gid - cd.fmt1_start).to_u64()
+            if idx < cd.fmt1_classes.len() {
+                return cd.fmt1_classes[idx]
+            }
+        }
+        return 0
+    }
+    if !cd.fmt2_ranges.is_empty() {
+        let lo: u64 = 0
+        let hi: u64 = cd.fmt2_ranges.len()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let r = cd.fmt2_ranges[mid]
+            if gid < r.start {
+                hi = mid
+            } else if gid > r.end {
+                lo = mid + 1
+            } else {
+                return r.value
+            }
+        }
+    }
+    0
+}
+
+priv fn font_parse_gpos_kern(b: [u8], rec: TtfTableRecord) -> Vec<GposKernLookup> {
+    let lookups: Vec<GposKernLookup> = []
+    let off = rec.offset.to_u64()
+    let len = rec.length.to_u64()
+    let end = off + len
+    if len < 10 || end > b.len() {
+        return lookups
+    }
+    let fl_rel = font_u16_be(b, off + 6).to_u64()
+    let ll_rel = font_u16_be(b, off + 8).to_u64()
+    let fl_off = off + fl_rel
+    let ll_off = off + ll_rel
+    if fl_off + 2 > end || ll_off + 2 > end {
+        return lookups
+    }
+
+    // Collect unique lookup indices referenced by any 'kern' feature
+    let kern_tag = font_tag(107, 101, 114, 110) // 'kern'
+    let kern_indices: Vec<u16> = []
+    let feat_count = font_u16_be(b, fl_off).to_u64()
+    if fl_off + 2 + feat_count * 6 <= end {
+        for fi in 0..feat_count {
+            let fro = fl_off + 2 + fi * 6
+            let tag = font_u32_be(b, fro)
+            if tag == kern_tag {
+                let fo = fl_off + font_u16_be(b, fro + 4).to_u64()
+                if fo + 4 <= end {
+                    let lc = font_u16_be(b, fo + 2).to_u64()
+                    if fo + 4 + lc * 2 <= end {
+                        for j in 0..lc {
+                            let lidx = font_u16_be(b, fo + 4 + j * 2)
+                            let exists = for existing in kern_indices {
+                                if existing == lidx { break true }
+                            } else { false }
+                            if !exists {
+                                kern_indices.push(lidx)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if kern_indices.is_empty() {
+        return lookups
+    }
+    kern_indices.sort_by { a, c => a.cmp(c) }
+
+    let total_lookups = font_u16_be(b, ll_off).to_u64()
+    if ll_off + 2 + total_lookups * 2 > end {
+        return lookups
+    }
+
+    for ki in 0..kern_indices.len() {
+        let lidx = kern_indices[ki].to_u64()
+        if lidx >= total_lookups {
+            continue
+        }
+        let lo = ll_off + font_u16_be(b, ll_off + 2 + lidx * 2).to_u64()
+        if lo + 6 > end {
+            continue
+        }
+        let ltype = font_u16_be(b, lo)
+        let sub_count = font_u16_be(b, lo + 4).to_u64()
+        if lo + 6 + sub_count * 2 > end {
+            continue
+        }
+
+        let subtables: Vec<GposKernSubtable> = []
+        for si in 0..sub_count {
+            let so = lo + font_u16_be(b, lo + 6 + si * 2).to_u64()
+            let eff_type = ltype
+            if eff_type == 9 && so + 8 <= end {
+                let ext_fmt = font_u16_be(b, so)
+                let ext_type = font_u16_be(b, so + 2)
+                let ext_off = font_u32_be(b, so + 4).to_u64()
+                if ext_fmt == 1 && ext_type == 2 && so + ext_off < end {
+                    so = so + ext_off
+                    eff_type = 2
+                }
+            }
+            if eff_type != 2 || so + 10 > end {
+                continue
+            }
+            let pos_fmt = font_u16_be(b, so)
+            let cov_off = so + font_u16_be(b, so + 2).to_u64()
+            let vf1 = font_u16_be(b, so + 4)
+            let vf2 = font_u16_be(b, so + 6)
+            let sz1 = gpos_value_record_size(vf1)
+            let sz2 = gpos_value_record_size(vf2)
+            let .Some(xadv1_off) = gpos_x_advance_offset(vf1) else {
+                continue
+            }
+
+            if pos_fmt == 1 {
+                let ps_count = font_u16_be(b, so + 8).to_u64()
+                if so + 10 + ps_count * 2 > end {
+                    continue
+                }
+                let cov_glyphs = gpos_coverage_glyph_list(b, cov_off, end)
+                let pairs = Map.new<u32, i16>()
+                let rec_stride = 2 + sz1 + sz2
+                let limit = if ps_count < cov_glyphs.len() { ps_count } else { cov_glyphs.len() }
+                for pi in 0..limit {
+                    let g1 = cov_glyphs[pi].to_u32()
+                    let pso = so + font_u16_be(b, so + 10 + pi * 2).to_u64()
+                    if pso + 2 > end {
+                        continue
+                    }
+                    let pv_count = font_u16_be(b, pso).to_u64()
+                    if pso + 2 + pv_count * rec_stride > end {
+                        continue
+                    }
+                    for vi in 0..pv_count {
+                        let pvo = pso + 2 + vi * rec_stride
+                        let g2 = font_u16_be(b, pvo).to_u32()
+                        let x_adv = font_i16_be(b, pvo + 2 + xadv1_off)
+                        pairs.insert((g1 << 16) | g2, x_adv)
+                    }
+                }
+                subtables.push(GposKernSubtable {
+                    is_fmt2: false
+                    pairs
+                    cov: GposCoverage { glyphs: [], ranges: [] }
+                    class1: GposClassDef { fmt1_start: 0, fmt1_classes: [], fmt2_ranges: [] }
+                    class2: GposClassDef { fmt1_start: 0, fmt1_classes: [], fmt2_ranges: [] }
+                    class1_count: 0
+                    class2_count: 0
+                    values: []
+                })
+            } else if pos_fmt == 2 && so + 16 <= end {
+                let cd1_off = so + font_u16_be(b, so + 8).to_u64()
+                let cd2_off = so + font_u16_be(b, so + 10).to_u64()
+                let c1_count = font_u16_be(b, so + 12)
+                let c2_count = font_u16_be(b, so + 14)
+                let total_cells = c1_count.to_u64() * c2_count.to_u64()
+                let rec_stride = sz1 + sz2
+                if total_cells == 0 || total_cells > 262144 || so + 16 + total_cells * rec_stride > end {
+                    continue
+                }
+                let cov = gpos_parse_coverage(b, cov_off, end)
+                let class1 = gpos_parse_class_def(b, cd1_off, end)
+                let class2 = gpos_parse_class_def(b, cd2_off, end)
+                let values: Vec<i16> = Vec.with_capacity<i16>(total_cells)
+                for ci in 0..total_cells {
+                    let vo = so + 16 + ci * rec_stride + xadv1_off
+                    values.push(font_i16_be(b, vo))
+                }
+                subtables.push(GposKernSubtable {
+                    is_fmt2: true
+                    pairs: Map.new<u32, i16>()
+                    cov
+                    class1
+                    class2
+                    class1_count: c1_count
+                    class2_count: c2_count
+                    values
+                })
+            }
+        }
+        if !subtables.is_empty() {
+            lookups.push(GposKernLookup { subtables })
+        }
+    }
+    lookups
+}
+
+priv fn gpos_lookup_kern_units(lookups: [GposKernLookup], left_gid: u16, right_gid: u16) -> i32 {
+    let total: i32 = 0
+    let key = (left_gid.to_u32() << 16) | right_gid.to_u32()
+    for li in 0..lookups.len() {
+        let sub_count = lookups[li].subtables.len()
+        for si in 0..sub_count {
+            let sub = lookups[li].subtables[si]
+            if !sub.is_fmt2 {
+                if sub.pairs.lookup(key) is .Some(v) {
+                    total += v.to_i32()
+                    break
+                }
+            } else if gpos_coverage_contains(sub.cov, left_gid) {
+                let c1 = gpos_class_lookup(sub.class1, left_gid)
+                let c2 = gpos_class_lookup(sub.class2, right_gid)
+                if c1 < sub.class1_count && c2 < sub.class2_count {
+                    let idx = c1.to_u64() * sub.class2_count.to_u64() + c2.to_u64()
+                    if idx < sub.values.len() {
+                        total += sub.values[idx].to_i32()
+                    }
+                }
+                break
+            }
+        }
+    }
+    total
+}
+
+// Parse OpenType GSUB 'liga' (LookupType 4 / Extension 7->4) 2-component ligatures
+// into advance-width deltas (lig_adv - (adv1 + adv2)) so layout & PDF TJ match
+// Chrome/HarfBuzz shaping widths while preserving lossless Unicode /ToUnicode text.
+priv fn font_parse_gsub_liga(b: [u8], rec: TtfTableRecord, advance_widths: [u16]) -> Map<u32, i16> {
+    let deltas = Map.new<u32, i16>()
+    let off = rec.offset.to_u64()
+    let len = rec.length.to_u64()
+    let end = off + len
+    if len < 10 || end > b.len() {
+        return deltas
+    }
+    let fl_off = off + font_u16_be(b, off + 6).to_u64()
+    let ll_off = off + font_u16_be(b, off + 8).to_u64()
+    if fl_off + 2 > end || ll_off + 2 > end {
+        return deltas
+    }
+
+    let liga_tag = font_tag(108, 105, 103, 97) // 'liga'
+    let liga_indices: Vec<u16> = []
+    let feat_count = font_u16_be(b, fl_off).to_u64()
+    if fl_off + 2 + feat_count * 6 <= end {
+        for fi in 0..feat_count {
+            let fro = fl_off + 2 + fi * 6
+            if font_u32_be(b, fro) == liga_tag {
+                let fo = fl_off + font_u16_be(b, fro + 4).to_u64()
+                if fo + 4 <= end {
+                    let lc = font_u16_be(b, fo + 2).to_u64()
+                    if fo + 4 + lc * 2 <= end {
+                        for j in 0..lc {
+                            let lidx = font_u16_be(b, fo + 4 + j * 2)
+                            let exists = for ex in liga_indices {
+                                if ex == lidx { break true }
+                            } else { false }
+                            if !exists {
+                                liga_indices.push(lidx)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if liga_indices.is_empty() {
+        return deltas
+    }
+
+    let total_lookups = font_u16_be(b, ll_off).to_u64()
+    if ll_off + 2 + total_lookups * 2 > end {
+        return deltas
+    }
+
+    for ki in 0..liga_indices.len() {
+        let lidx = liga_indices[ki].to_u64()
+        if lidx >= total_lookups {
+            continue
+        }
+        let lo = ll_off + font_u16_be(b, ll_off + 2 + lidx * 2).to_u64()
+        if lo + 6 > end {
+            continue
+        }
+        let ltype = font_u16_be(b, lo)
+        let sub_count = font_u16_be(b, lo + 4).to_u64()
+        if lo + 6 + sub_count * 2 > end {
+            continue
+        }
+        for si in 0..sub_count {
+            let so = lo + font_u16_be(b, lo + 6 + si * 2).to_u64()
+            let eff_type = ltype
+            if eff_type == 7 && so + 8 <= end {
+                let ext_fmt = font_u16_be(b, so)
+                let ext_type = font_u16_be(b, so + 2)
+                let ext_off = font_u32_be(b, so + 4).to_u64()
+                if ext_fmt == 1 && ext_type == 4 && so + ext_off < end {
+                    so = so + ext_off
+                    eff_type = 4
+                }
+            }
+            if eff_type != 4 || so + 6 > end {
+                continue
+            }
+            let fmt = font_u16_be(b, so)
+            if fmt != 1 {
+                continue
+            }
+            let cov_off = so + font_u16_be(b, so + 2).to_u64()
+            let set_count = font_u16_be(b, so + 4).to_u64()
+            if so + 6 + set_count * 2 > end {
+                continue
+            }
+            let cov_glyphs = gpos_coverage_glyph_list(b, cov_off, end)
+            let limit = if set_count < cov_glyphs.len() { set_count } else { cov_glyphs.len() }
+            for ci in 0..limit {
+                let g1 = cov_glyphs[ci]
+                let lso = so + font_u16_be(b, so + 6 + ci * 2).to_u64()
+                if lso + 2 > end {
+                    continue
+                }
+                let lig_count = font_u16_be(b, lso).to_u64()
+                if lso + 2 + lig_count * 2 > end {
+                    continue
+                }
+                for lj in 0..lig_count {
+                    let ligo = lso + font_u16_be(b, lso + 2 + lj * 2).to_u64()
+                    if ligo + 4 > end {
+                        continue
+                    }
+                    let lig_gid = font_u16_be(b, ligo)
+                    let comp_count = font_u16_be(b, ligo + 2)
+                    if comp_count == 2 && ligo + 6 <= end {
+                        let g2 = font_u16_be(b, ligo + 4)
+                        if g1.to_u64() < advance_widths.len()
+                            && g2.to_u64() < advance_widths.len()
+                            && lig_gid.to_u64() < advance_widths.len()
+                        {
+                            let a1 = advance_widths[g1.to_u64()].to_i32()
+                            let a2 = advance_widths[g2.to_u64()].to_i32()
+                            let al = advance_widths[lig_gid.to_u64()].to_i32()
+                            let delta = al - (a1 + a2)
+                            if delta >= -32768 && delta <= 32767 {
+                                let key = (g1.to_u32() << 16) | g2.to_u32()
+                                if deltas.lookup(key).is_none() {
+                                    deltas.insert(key, delta.to_i16())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    deltas
+}
+
 pub fn parse_truetype(bytes: Vec<u8>) -> ParsedTrueType fails { PdfError } {
     let b = bytes.view_of()
     if b.len() < 12 {
@@ -866,11 +1397,21 @@ pub fn parse_truetype(bytes: Vec<u8>) -> ParsedTrueType fails { PdfError } {
     // Optional post table
     let italic_angle: f64 = 0.0
     let is_fixed_pitch = false
+    let underline_pos_raw: i16 = -(units_per_em.to_i32() / 10).to_i16()
+    let underline_thick_raw: i16 = (units_per_em.to_i32() * 6 / 100).to_i16()
     if font_find_table(tv, font_tag(112, 111, 115, 116)) is .Some(post) { // post
         let po = post.offset.to_u64()
         if post.length >= 16 && po + 16 <= b.len() {
             let fixed = font_i32_be(b, po + 4)
             italic_angle = fixed.to_f64() / 65536.0
+            let up = font_i16_be(b, po + 8)
+            let ut = font_i16_be(b, po + 10)
+            if up != 0 {
+                underline_pos_raw = up
+            }
+            if ut > 0 {
+                underline_thick_raw = ut
+            }
             is_fixed_pitch = font_u32_be(b, po + 12) != 0
         }
     }
@@ -945,9 +1486,19 @@ pub fn parse_truetype(bytes: Vec<u8>) -> ParsedTrueType fails { PdfError } {
     let cmap_fmt0: Vec<u8> = []
     font_parse_cmap(b, cmap, mut cmap_fmt4, mut cmap_fmt12, mut cmap_fmt0)?
 
-    // Optional kern table
+    // Optional kern table and OpenType GPOS PairPos ('kern') lookups
     let kern_pairs = if font_find_table(tv, font_tag(107, 101, 114, 110)) is .Some(kern_rec) {
         font_parse_kern(b, kern_rec)
+    } else {
+        Map.new<u32, i16>()
+    }
+    let gpos_kern_lookups = if font_find_table(tv, font_tag(71, 80, 79, 83)) is .Some(gpos_rec) { // GPOS
+        font_parse_gpos_kern(b, gpos_rec)
+    } else {
+        []
+    }
+    let gsub_liga_deltas = if font_find_table(tv, font_tag(71, 83, 85, 66)) is .Some(gsub_rec) { // GSUB
+        font_parse_gsub_liga(b, gsub_rec, advance_widths.view_of())
     } else {
         Map.new<u32, i16>()
     }
@@ -956,6 +1507,9 @@ pub fn parse_truetype(bytes: Vec<u8>) -> ParsedTrueType fails { PdfError } {
     let flags: u32 = 32u32
         | (if is_fixed_pitch { 1u32 } else { 0u32 })
         | (if is_italic { 64u32 } else { 0u32 })
+
+    let ul_pos_1000 = font_scale_1000(underline_pos_raw, units_per_em)
+    let ul_thick_1000 = font_scale_1000(underline_thick_raw, units_per_em)
 
     // Normalized 1000-unit FontMetrics
     let metrics = FontMetrics {
@@ -972,6 +1526,8 @@ pub fn parse_truetype(bytes: Vec<u8>) -> ParsedTrueType fails { PdfError } {
         bbox_max_y: font_scale_1000(bbox_max_y, units_per_em)
         flags
         stem_v
+        underline_position: ul_pos_1000
+        underline_thickness: ul_thick_1000
     }
 
     ParsedTrueType {
@@ -986,6 +1542,8 @@ pub fn parse_truetype(bytes: Vec<u8>) -> ParsedTrueType fails { PdfError } {
         weight_class
         is_italic
         metrics
+        underline_position: ul_pos_1000
+        underline_thickness: ul_thick_1000
         advance_widths
         lsbs
         glyph_offsets
@@ -995,6 +1553,8 @@ pub fn parse_truetype(bytes: Vec<u8>) -> ParsedTrueType fails { PdfError } {
         cmap_fmt12
         cmap_fmt0
         kern_pairs
+        gpos_kern_lookups
+        gsub_liga_deltas
     }
 }
 
@@ -1072,12 +1632,39 @@ pub fn ttf_glyph_advance_1000(ttf: ParsedTrueType, orig_gid: u16) -> u16 {
 }
 
 pub fn ttf_kerning_1000(ttf: ParsedTrueType, left_gid: u16, right_gid: u16) -> f64 {
+    if !ttf.gpos_kern_lookups.is_empty() {
+        let gpos_units = gpos_lookup_kern_units(ttf.gpos_kern_lookups.view_of(), left_gid, right_gid)
+        if gpos_units != 0 {
+            return (gpos_units.to_f64() * 1000.0) / ttf.units_per_em.to_f64()
+        }
+        return 0.0
+    }
     let key = (left_gid.to_u32() << 16) | right_gid.to_u32()
     if ttf.kern_pairs.lookup(key) is .Some(kv) {
         (kv.to_f64() * 1000.0) / ttf.units_per_em.to_f64()
     } else {
         0.0
     }
+}
+
+priv fn ttf_pair_adjust_1000(ttf: ParsedTrueType, left_gid: u16, right_gid: u16, allow_liga: bool) -> f64 {
+    if allow_liga && !ttf.gsub_liga_deltas.is_empty() {
+        let key = (left_gid.to_u32() << 16) | right_gid.to_u32()
+        if ttf.gsub_liga_deltas.lookup(key) is .Some(ld) {
+            return (ld.to_f64() * 1000.0) / ttf.units_per_em.to_f64()
+        }
+    }
+    ttf_kerning_1000(ttf, left_gid, right_gid)
+}
+
+// Blink FontCacheKey quantizes TrueType font sizes in CSS px to 0.01px:
+// floor(font_size_pt * (96/72) * 100) / 100 * 0.75
+priv fn font_blink_effective_size(font_size: f64) -> f64 {
+    if font_size <= 0.0 {
+        return font_size
+    }
+    let px_100 = std.f64.floor(font_size * (400.0 / 3.0) + 1.0e-6)
+    (px_100 / 100.0) * 0.75
 }
 
 // ============================================================================
@@ -2224,6 +2811,50 @@ pub fn FontRegistry.descent_pt(reg: FontRegistry, font_id: u32, font_size: f64) 
     (m.descent.to_f64() / 1000.0) * font_size
 }
 
+pub fn FontRegistry.normal_line_height_pt(reg: FontRegistry, font_id: u32, font_size: f64) -> f64 {
+    let m = reg.metrics(font_id)
+    if reg.is_truetype(font_id) {
+        // Exact Blink SimpleFontData::PlatformInit integer CSS-px quantization:
+        // fs_px = pt * (96/72), lh_px = round(fs_px*asc/upem) + round(fs_px*(-desc)/upem) + round(fs_px*gap/upem)
+        let upem = if m.units_per_em > 0 { m.units_per_em.to_f64() } else { 1000.0 }
+        let fs_px = font_size * (96.0 / 72.0)
+        let asc_px = std.f64.round(fs_px * m.ascent.to_f64() / upem)
+        let desc_px = std.f64.round(fs_px * (-m.descent.to_f64()) / upem)
+        let gap_px = std.f64.round(fs_px * m.line_gap.to_f64() / upem)
+        let total_pt = (asc_px + desc_px + gap_px) * 0.75
+        if total_pt > 0.0 { total_pt } else { font_size * 1.2 }
+    } else {
+        let raw = ((m.ascent.to_f64() - m.descent.to_f64() + m.line_gap.to_f64()) / 1000.0) * font_size
+        std.f64.max(raw, font_size * 1.2)
+    }
+}
+
+pub fn FontRegistry.underline_position_pt(reg: FontRegistry, font_id: u32, font_size: f64) -> f64 {
+    if font_id >= 14 {
+        let idx = (font_id - 14).to_u64()
+        if idx < reg.ttfs.len() {
+            let up = reg.ttfs[idx].ttf.underline_position
+            if up != 0 {
+                return (-up.to_f64() / 1000.0) * font_size
+            }
+        }
+    }
+    font_size * 0.10
+}
+
+pub fn FontRegistry.underline_thickness_pt(reg: FontRegistry, font_id: u32, font_size: f64) -> f64 {
+    if font_id >= 14 {
+        let idx = (font_id - 14).to_u64()
+        if idx < reg.ttfs.len() {
+            let ut = reg.ttfs[idx].ttf.underline_thickness
+            if ut > 0 {
+                return std.f64.max(0.5, (ut.to_f64() / 1000.0) * font_size)
+            }
+        }
+    }
+    std.f64.max(0.5, font_size * 0.065)
+}
+
 pub fn FontRegistry.ex_pt(reg: FontRegistry, font_id: u32, font_size: f64) -> f64 {
     let m = reg.metrics(font_id)
     if m.x_height > 0 {
@@ -2242,13 +2873,35 @@ pub fn FontRegistry.measure_codepoint(reg: FontRegistry, font_id: u32, cp: u32, 
     if font_id >= 14 {
         let idx = (font_id - 14).to_u64()
         if idx < reg.ttfs.len() {
+            let eff_sz = font_blink_effective_size(font_size)
             let gid = ttf_cmap_lookup(reg.ttfs[idx].ttf, cp)
             let w1000 = ttf_glyph_advance_1000(reg.ttfs[idx].ttf, gid)
-            return (w1000.to_f64() / 1000.0) * font_size
+            return (w1000.to_f64() / 1000.0) * eff_sz
         }
     }
     let w1000 = std14_glyph_width(std14_by_id(font_id), cp)
     (w1000.to_f64() / 1000.0) * font_size
+}
+
+pub fn FontRegistry.measure_pair_adjust(
+    reg: FontRegistry,
+    font_id: u32,
+    left_cp: u32,
+    right_cp: u32,
+    font_size: f64,
+    allow_liga: bool,
+) -> f64 {
+    if font_id >= 14 {
+        let idx = (font_id - 14).to_u64()
+        if idx < reg.ttfs.len() {
+            let eff_sz = font_blink_effective_size(font_size)
+            let lg = ttf_cmap_lookup(reg.ttfs[idx].ttf, left_cp)
+            let rg = ttf_cmap_lookup(reg.ttfs[idx].ttf, right_cp)
+            let k1000 = ttf_pair_adjust_1000(reg.ttfs[idx].ttf, lg, rg, allow_liga)
+            return (k1000 / 1000.0) * eff_sz
+        }
+    }
+    0.0
 }
 
 pub fn FontRegistry.measure_kerning(
@@ -2258,16 +2911,7 @@ pub fn FontRegistry.measure_kerning(
     right_cp: u32,
     font_size: f64,
 ) -> f64 {
-    if font_id >= 14 {
-        let idx = (font_id - 14).to_u64()
-        if idx < reg.ttfs.len() {
-            let lg = ttf_cmap_lookup(reg.ttfs[idx].ttf, left_cp)
-            let rg = ttf_cmap_lookup(reg.ttfs[idx].ttf, right_cp)
-            let k1000 = ttf_kerning_1000(reg.ttfs[idx].ttf, lg, rg)
-            return (k1000 / 1000.0) * font_size
-        }
-    }
-    0.0
+    reg.measure_pair_adjust(font_id, left_cp, right_cp, font_size, false)
 }
 
 pub fn FontRegistry.measure_text(
@@ -2280,11 +2924,20 @@ pub fn FontRegistry.measure_text(
     let total: f64 = 0.0
     let prev_cp: u32 = 0
     let has_prev = false
+    let is_ttf = font_id >= 14 && (font_id - 14).to_u64() < reg.ttfs.len()
+    let eff_sz = if is_ttf { font_blink_effective_size(font_size) } else { font_size }
+    let allow_liga = letter_spacing == 0.0
     for ch in text.chars() {
         let cp: u32 = ch
         if has_prev {
             total += letter_spacing
-            total += reg.measure_kerning(font_id, prev_cp, cp, font_size)
+            if is_ttf {
+                let idx = (font_id - 14).to_u64()
+                let lg = ttf_cmap_lookup(reg.ttfs[idx].ttf, prev_cp)
+                let rg = ttf_cmap_lookup(reg.ttfs[idx].ttf, cp)
+                let k1000 = ttf_pair_adjust_1000(reg.ttfs[idx].ttf, lg, rg, allow_liga)
+                total += (k1000 / 1000.0) * eff_sz
+            }
         }
         total += reg.measure_codepoint(font_id, cp, font_size)
         prev_cp = cp
@@ -2348,26 +3001,29 @@ pub fn FontRegistry.shape_run(
     let prev_cp: u32 = 0
     let has_prev = false
 
+    let eff_font_size = font_size
     if font_id >= 14 && (font_id - 14).to_u64() < reg.ttfs.len() {
         let idx = (font_id - 14).to_u64()
+        eff_font_size = font_blink_effective_size(font_size)
+        let allow_liga = letter_spacing == 0.0
         for ch in text.chars() {
             let cp: u32 = ch
             if has_prev {
                 width += letter_spacing
                 let lg = ttf_cmap_lookup(reg.ttfs[idx].ttf, prev_cp)
                 let rg = ttf_cmap_lookup(reg.ttfs[idx].ttf, cp)
-                let k1000 = ttf_kerning_1000(reg.ttfs[idx].ttf, lg, rg)
+                let k1000 = ttf_pair_adjust_1000(reg.ttfs[idx].ttf, lg, rg, allow_liga)
                 if k1000 != 0.0 {
                     raw_kerns[raw_kerns.len() - 1] = k1000
                     has_any_kern = true
-                    width += (k1000 / 1000.0) * font_size
+                    width += (k1000 / 1000.0) * eff_font_size
                 }
             }
             let ng = font_assign_subset_gid(mut reg.ttfs[idx], cp)
             gids.push(ng)
             raw_kerns.push(0.0)
             let orig_gid = reg.ttfs[idx].new_to_orig[ng.to_u64()]
-            width += (ttf_glyph_advance_1000(reg.ttfs[idx].ttf, orig_gid).to_f64() / 1000.0) * font_size
+            width += (ttf_glyph_advance_1000(reg.ttfs[idx].ttf, orig_gid).to_f64() / 1000.0) * eff_font_size
             if cp == 32u32 {
                 width += word_spacing
             }
@@ -2397,7 +3053,7 @@ pub fn FontRegistry.shape_run(
         x
         y
         font_id
-        font_size
+        font_size: eff_font_size
         color
         text: text.clone()
         gids

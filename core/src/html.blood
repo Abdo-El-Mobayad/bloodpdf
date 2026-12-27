@@ -601,10 +601,19 @@ pub fn decode_html_entities_attr(input: str) -> str {
 // HTML5 Tree Builder
 // ============================================================================
 
+pub const MAX_DOM_DEPTH: u64 = 128
+
+priv struct HtmlCappedTag {
+    tag: str
+    is_svg: bool
+}
+
 priv struct HtmlBuilder {
     nodes: Vec<DomNode>
     open_stack: Vec<u32>
+    capped_stack: Vec<HtmlCappedTag>
     svg_depth: u32
+    strip_next_newline: bool
     styles: Vec<str>
     meta: DocumentMeta
 }
@@ -625,9 +634,42 @@ priv fn HtmlBuilder.new() -> HtmlBuilder {
     HtmlBuilder {
         nodes
         open_stack
+        capped_stack: []
         svg_depth: 0
+        strip_next_newline: false
         styles: []
         meta: DocumentMeta.default()
+    }
+}
+
+priv fn HtmlBuilder.push_open(mut b: HtmlBuilder, node_id: u32, tag: str, is_svg: bool) -> bool {
+    if is_svg {
+        b.svg_depth += 1
+    }
+    if b.open_stack.len() < MAX_DOM_DEPTH {
+        b.open_stack.push(node_id)
+        true
+    } else {
+        b.capped_stack.push(HtmlCappedTag { tag: tag.clone(), is_svg })
+        false
+    }
+}
+
+priv fn HtmlBuilder.pop_capped_top(mut b: HtmlBuilder) {
+    if b.capped_stack.is_empty() {
+        return
+    }
+    let last_idx = b.capped_stack.len() - 1
+    let was_svg = b.capped_stack[last_idx].is_svg
+    b.capped_stack.truncate(last_idx)
+    if was_svg && b.svg_depth > 0 {
+        b.svg_depth -= 1
+    }
+}
+
+priv fn HtmlBuilder.clear_capped(mut b: HtmlBuilder) {
+    while !b.capped_stack.is_empty() {
+        b.pop_capped_top()
     }
 }
 
@@ -726,7 +768,7 @@ priv fn HtmlBuilder.close_if_open_in_scope(mut b: HtmlBuilder, target: str, stop
 }
 
 priv fn HtmlBuilder.auto_close_before_start(mut b: HtmlBuilder, tag_lower: str) {
-    if b.svg_depth > 0 {
+    if b.svg_depth > 0 || !b.capped_stack.is_empty() {
         return
     }
     if html_closes_paragraph(tag_lower) {
@@ -764,7 +806,7 @@ priv fn HtmlBuilder.auto_close_before_start(mut b: HtmlBuilder, tag_lower: str) 
                 parent: .None
                 children: []
             })
-            b.open_stack.push(tbody_id)
+            let _ = b.push_open(tbody_id, "tbody", false)
         }
     } else if tag_lower == "thead" || tag_lower == "tbody" || tag_lower == "tfoot" {
         b.close_if_open_in_scope("td", ["table"])
@@ -803,6 +845,27 @@ priv fn HtmlBuilder.handle_end_tag(mut b: HtmlBuilder, raw_tag: str) {
     if html_is_void_element(tag_lower) && b.svg_depth == 0 {
         return
     }
+    // First search any flattened elements above MAX_DOM_DEPTH so closing
+    // deeper tags does not prematurely close ancestors on open_stack.
+    let cidx: i64 = b.capped_stack.len().to_i64() - 1
+    while cidx >= 0 {
+        let entry = b.capped_stack[cidx.to_u64()]
+        let matched = if entry.is_svg {
+            std.text.eq_ignore_ascii_case(entry.tag, raw_tag)
+        } else {
+            entry.tag == tag_lower
+        }
+        if matched {
+            while b.capped_stack.len().to_i64() > cidx {
+                b.pop_capped_top()
+            }
+            return
+        }
+        if !entry.is_svg && entry.tag == "table" && tag_lower != "table" && tag_lower != "body" && tag_lower != "html" {
+            return
+        }
+        cidx -= 1
+    }
     // Search open_stack from top down to 1 (never pop Document root 0)
     let idx: i64 = b.open_stack.len().to_i64() - 1
     while idx > 0 {
@@ -813,6 +876,7 @@ priv fn HtmlBuilder.handle_end_tag(mut b: HtmlBuilder, raw_tag: str) {
             b.nodes[nid.to_u64()].tag == tag_lower
         }
         if matched {
+            b.clear_capped()
             while b.open_stack.len().to_i64() > idx {
                 b.pop_top()
             }
@@ -988,13 +1052,28 @@ pub fn parse_html(input: str) -> DomTree {
             pos += 1
         }
         if pos > text_start {
-            let chunk: view str = input[text_start..pos]
-            let chunk_owned = chunk.to_owned()
-            builder.push_text(decode_html_entities(chunk_owned))
+            let chunk_start = text_start
+            if builder.strip_next_newline {
+                builder.strip_next_newline = false
+                if chunk_start < pos && input.byte(chunk_start) == '\r' {
+                    chunk_start += 1
+                    if chunk_start < pos && input.byte(chunk_start) == '\n' {
+                        chunk_start += 1
+                    }
+                } else if chunk_start < pos && input.byte(chunk_start) == '\n' {
+                    chunk_start += 1
+                }
+            }
+            if pos > chunk_start {
+                let chunk: view str = input[chunk_start..pos]
+                let chunk_owned = chunk.to_owned()
+                builder.push_text(decode_html_entities(chunk_owned))
+            }
         }
         if pos >= n {
             break
         }
+        builder.strip_next_newline = false
 
         // At '<'
         if pos + 1 >= n {
@@ -1092,6 +1171,7 @@ pub fn parse_html(input: str) -> DomTree {
             let is_void = !in_svg && html_is_void_element(tag_lower)
             let should_self_close = is_void || (in_svg && self_closing)
 
+            let open_tag_name = stored_tag.clone()
             let node_id = builder.append_node(DomNode {
                 id: 0
                 kind: NodeKind.Element
@@ -1104,22 +1184,35 @@ pub fn parse_html(input: str) -> DomTree {
             })
 
             if !should_self_close {
-                builder.open_stack.push(node_id)
-                if in_svg {
-                    builder.svg_depth += 1
+                let pushed_to_open = builder.push_open(node_id, open_tag_name, in_svg)
+
+                // WHATWG HTML5 §13.2.6.4.7: strip a single leading newline after <pre>
+                if !in_svg && tag_lower == "pre" {
+                    builder.strip_next_newline = true
                 }
 
                 // Raw-text (<style>, <script>) or RCDATA (<title>, <textarea>)
                 if !in_svg && (html_is_raw_text_element(tag_lower) || html_is_rcdata_element(tag_lower)) {
                     let (raw_end, next_pos) = html_find_closing_raw_tag(input, pos, tag_lower)
-                    let raw_content_v: view str = input[pos..raw_end]
+                    let raw_start = pos
+                    if tag_lower == "textarea" && raw_start < raw_end {
+                        if input.byte(raw_start) == '\r' {
+                            raw_start += 1
+                            if raw_start < raw_end && input.byte(raw_start) == '\n' {
+                                raw_start += 1
+                            }
+                        } else if input.byte(raw_start) == '\n' {
+                            raw_start += 1
+                        }
+                    }
+                    let raw_content_v: view str = input[raw_start..raw_end]
                     let raw_content = raw_content_v.to_owned()
                     let content_str = if html_is_rcdata_element(tag_lower) {
                         decode_html_entities(raw_content)
                     } else {
                         raw_content
                     }
-                    if !content_str.is_empty() {
+                    if !content_str.is_empty() && pushed_to_open {
                         builder.push_text(content_str)
                     }
                     if tag_lower == "style" && !content_str.trim().is_empty() {
@@ -1130,7 +1223,11 @@ pub fn parse_html(input: str) -> DomTree {
                             builder.meta.title = t
                         }
                     }
-                    builder.pop_top()
+                    if pushed_to_open {
+                        builder.pop_top()
+                    } else {
+                        builder.pop_capped_top()
+                    }
                     pos = next_pos
                 } else if in_svg && tag_lower == "style" {
                     // <style> inside <svg>
@@ -1138,12 +1235,18 @@ pub fn parse_html(input: str) -> DomTree {
                     let raw_content: view str = input[pos..raw_end]
                     let content_str = raw_content.to_owned()
                     if !content_str.is_empty() {
-                        builder.push_text(content_str)
+                        if pushed_to_open {
+                            builder.push_text(content_str)
+                        }
                         if !content_str.trim().is_empty() {
                             builder.styles.push(content_str)
                         }
                     }
-                    builder.pop_top()
+                    if pushed_to_open {
+                        builder.pop_top()
+                    } else {
+                        builder.pop_capped_top()
+                    }
                     pos = next_pos
                 }
             }
@@ -1167,28 +1270,29 @@ pub fn parse_html(input: str) -> DomTree {
 // DOM Query Helpers
 // ============================================================================
 
-priv fn html_collect_text_rec(tree: DomTree, node_id: u32, mut buf: std.bytes.Bytes) {
-    let idx = node_id.to_u64()
-    if idx >= tree.nodes.len() {
-        return
-    }
-    let kind = tree.nodes[idx].kind
-    if kind == NodeKind.Text {
-        buf.push_str(tree.nodes[idx].text)
-        return
-    }
-    if kind == NodeKind.Element || kind == NodeKind.Document {
-        let count = tree.nodes[idx].children.len()
-        for i in 0..count {
-            let cid = tree.nodes[idx].children[i]
-            html_collect_text_rec(tree, cid, mut buf)
-        }
-    }
-}
-
 pub fn dom_text_content(tree: DomTree, node_id: u32) -> str {
     let buf = std.bytes.Bytes.new()
-    html_collect_text_rec(tree, node_id, mut buf)
+    let stack: Vec<u32> = [node_id]
+    while !stack.is_empty() {
+        let top_idx = stack.len() - 1
+        let cur = stack[top_idx]
+        stack.truncate(top_idx)
+        let idx = cur.to_u64()
+        if idx >= tree.nodes.len() {
+            continue
+        }
+        let kind = tree.nodes[idx].kind
+        if kind == NodeKind.Text {
+            buf.push_str(tree.nodes[idx].text)
+        } else if kind == NodeKind.Element || kind == NodeKind.Document {
+            let count = tree.nodes[idx].children.len()
+            let i = count
+            while i > 0 {
+                i -= 1
+                stack.push(tree.nodes[idx].children[i])
+            }
+        }
+    }
     std.text.from_utf8_lossy(buf.view_of())
 }
 

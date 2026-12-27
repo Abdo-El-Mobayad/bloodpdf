@@ -508,6 +508,7 @@ priv fn parse_font_spec(raw: str) -> FontSpec {
     }
 
     let lower = ascii_lower(stem)
+    let has_explicit_family = !explicit_family.is_empty()
     let weight: u16 = if str_contains(lower, "extrabold") || str_contains(lower, "black") {
         800
     } else if str_contains(lower, "semibold") || str_contains(lower, "demibold") {
@@ -518,8 +519,12 @@ priv fn parse_font_spec(raw: str) -> FontSpec {
         500
     } else if str_contains(lower, "light") {
         300
-    } else {
+    } else if has_explicit_family {
         400
+    } else {
+        // Leave weight unset (0) when no explicit family override was supplied so
+        // FontRegistry.register_ttf reads OS/2 usWeightClass directly from the TTF.
+        0
     }
     let style = if str_contains(lower, "italic") {
         bloodpdf.FontStyle.Italic
@@ -529,25 +534,10 @@ priv fn parse_font_spec(raw: str) -> FontSpec {
         bloodpdf.FontStyle.Normal
     }
 
-    let family = if !explicit_family.is_empty() {
-        explicit_family
-    } else {
-        // Strip `-Regular`, `-Bold`, `-Italic`, etc. suffix from stem
-        let dash_idx: i64 = -1
-        let m: u64 = 0
-        while m < stem.len() {
-            if stem.byte(m) == '-' {
-                dash_idx = m.to_i64()
-                break
-            }
-            m += 1
-        }
-        if dash_idx > 0 {
-            stem[0..dash_idx.to_u64()].clone()
-        } else {
-            stem
-        }
-    }
+    // When `--font path/to/font.ttf` is passed without `Family=`, leave `family` empty
+    // so FontRegistry.register_ttf reads the authoritative TrueType `name` table family
+    // (e.g. "IBM Plex Sans" / "IBM Plex Mono") identically to explicit SDK registration.
+    let family = explicit_family
 
     FontSpec {
         family

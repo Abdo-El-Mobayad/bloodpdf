@@ -1016,14 +1016,28 @@ priv fn svg_parse_grad_coord(s: str, fallback: f64) -> f64 {
     }
 }
 
-priv fn svg_collect_defs_pass(dom: DomTree, node_id: u32, mut defs: SvgDefs) {
-    if node_id.to_u64() >= dom.nodes.len() {
+priv const SVG_MAX_DEPTH: u32 = 128
+
+priv fn svg_collect_defs_pass(dom: DomTree, node_id: u32, depth: u32, mut defs: SvgDefs) {
+    if node_id.to_u64() >= dom.nodes.len() || depth > SVG_MAX_DEPTH {
         return
     }
-    let node = dom.nodes[node_id.to_u64()]
-    if node.kind != NodeKind.Element {
+    let idx = node_id.to_u64()
+    if dom.nodes[idx].kind != NodeKind.Element {
         return
     }
+    let is_grad = svg_collect_defs_single(dom, idx, node_id, mut defs)
+    if is_grad {
+        return
+    }
+    let ch_count = dom.nodes[idx].children.len()
+    for i in 0..ch_count {
+        svg_collect_defs_pass(dom, dom.nodes[idx].children[i], depth + 1, mut defs)
+    }
+}
+
+priv fn svg_collect_defs_single(dom: DomTree, idx: u64, node_id: u32, mut defs: SvgDefs) -> bool {
+    let node = dom.nodes[idx]
     if svg_get_attr_ci(node, "id") is .Some(eid) {
         let trimmed = eid.trim()
         if !trimmed.is_empty() {
@@ -1063,7 +1077,7 @@ priv fn svg_collect_defs_pass(dom: DomTree, node_id: u32, mut defs: SvgDefs) {
                 defs.linear_grads.insert(gid, LinearGradient { angle_deg, stops, repeating })
             }
         }
-        return
+        return true
     } else if tag == "radialgradient" {
         if svg_get_attr_ci(node, "id") is .Some(gid) {
             let units = svg_lower_ascii(svg_get_attr_ci(node, "gradientunits") ?? "objectboundingbox")
@@ -1092,11 +1106,9 @@ priv fn svg_collect_defs_pass(dom: DomTree, node_id: u32, mut defs: SvgDefs) {
                 })
             }
         }
-        return
+        return true
     }
-    for i in 0..node.children.len() {
-        svg_collect_defs_pass(dom, node.children[i], mut defs)
-    }
+    false
 }
 
 priv fn svg_collect_defs(dom: DomTree, root_id: u32) -> SvgDefs {
@@ -1106,20 +1118,21 @@ priv fn svg_collect_defs(dom: DomTree, root_id: u32) -> SvgDefs {
         clip_paths: Map.new<str, u32>()
         ids: Map.new<str, u32>()
     }
-    svg_collect_defs_pass(dom, root_id, mut defs)
+    svg_collect_defs_pass(dom, root_id, 0, mut defs)
     defs
 }
 
-priv fn svg_collect_text_content(dom: DomTree, node_id: u32, mut out: std.bytes.Bytes) {
-    if node_id.to_u64() >= dom.nodes.len() {
+priv fn svg_collect_text_content(dom: DomTree, node_id: u32, depth: u32, mut out: std.bytes.Bytes) {
+    if node_id.to_u64() >= dom.nodes.len() || depth > SVG_MAX_DEPTH {
         return
     }
-    let node = dom.nodes[node_id.to_u64()]
-    if node.kind == NodeKind.Text {
-        out.push_str(node.text)
-    } else if node.kind == NodeKind.Element {
-        for i in 0..node.children.len() {
-            svg_collect_text_content(dom, node.children[i], mut out)
+    let idx = node_id.to_u64()
+    if dom.nodes[idx].kind == NodeKind.Text {
+        out.push_str(dom.nodes[idx].text)
+    } else if dom.nodes[idx].kind == NodeKind.Element {
+        let ch_count = dom.nodes[idx].children.len()
+        for i in 0..ch_count {
+            svg_collect_text_content(dom, dom.nodes[idx].children[i], depth + 1, mut out)
         }
     }
 }
@@ -1640,7 +1653,7 @@ priv fn svg_render_element(
 
         if !has_tspan {
             let txt_buf = std.bytes.Bytes.new()
-            svg_collect_text_content(dom, node_id, mut txt_buf)
+            svg_collect_text_content(dom, node_id, 0, mut txt_buf)
             let txt = collapse_whitespace(txt_buf.into_str_lossy(), WhiteSpace.Normal).trim()
             let _ = svg_emit_text_span(txt, st, ux + dx, uy + dy, mut reg, mut cmds)
         } else {
@@ -1705,7 +1718,7 @@ priv fn svg_render_element(
                         pending_space = false
                     }
                     let ts_buf = std.bytes.Bytes.new()
-                    svg_collect_text_content(dom, child.id, mut ts_buf)
+                    svg_collect_text_content(dom, child.id, 0, mut ts_buf)
                     let collapsed = collapse_whitespace(ts_buf.into_str_lossy(), WhiteSpace.Normal)
                     if collapsed.is_empty() {
                         continue
@@ -1996,7 +2009,7 @@ priv fn svg_parse_mini_dom(markup: str) -> (DomTree, Option<u32>) {
                     children: []
                 })
                 nodes[parent_id.to_u64()].children.push(new_id)
-                if !self_closing {
+                if !self_closing && stack.len() < SVG_MAX_DEPTH.to_u64() {
                     stack.push(new_id)
                 }
             }

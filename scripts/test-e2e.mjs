@@ -1212,6 +1212,112 @@ async function main() {
     });
 
     // ========================================================================
+    // PART 2C: P0 Deeply-Nested DOM (Wasm) & P2 Multi-Page Bare-Font CLI===Wasm Determinism
+    // ========================================================================
+    await test('Wasm robustness: deeply nested <div> (depth = 32, 120, 500) renders without trapping', async () => {
+      const depthEngine = await createEngine(distWasmPath);
+      try {
+        for (const depth of [32, 120, 500]) {
+          const html = `<!doctype html><html><body>${'<div>'.repeat(depth)}<p>DEPTH_E2E_${depth}</p>${'</div>'.repeat(depth)}</body></html>`;
+          const res = depthEngine.renderDetailed(html, { pageSize: 'A4' });
+          assertValidPdf(res.pdf, `Wasm depth=${depth}`);
+          assert.ok(res.pageCount >= 1);
+        }
+      } finally {
+        depthEngine.dispose();
+      }
+    });
+
+    await test('Determinism [multi-page contract+ledger]: bare CLI --font === named CLI --font === Wasm (style & italic alias)', async () => {
+      const ledgerRows = [];
+      for (let i = 1; i <= 55; i++) {
+        const cls = i % 15 === 1 ? ' class="grp"' : '';
+        ledgerRows.push(
+          `<tr${cls}><td class="mono">TX-2026${String(i).padStart(3, '0')}</td><td><em>Contract Clause ${i} — İstanbul</em></td><td><strong>₺${(i * 1245.5).toFixed(2)}</strong></td></tr>`
+        );
+      }
+      const multiHtml = `<!doctype html><html><head><style>
+        @page {
+          size: A4;
+          margin: 18mm 15mm 18mm 15mm;
+          @top-left { content: "MASTER SERVICES AGREEMENT"; font-family: "IBM Plex Mono"; font-size: 7.5pt; color: #475569; }
+          @bottom-right { content: "Page " counter(page) " of " counter(pages); font-family: "IBM Plex Mono"; font-size: 7.5pt; }
+        }
+        body { font-family: "IBM Plex Sans", sans-serif; font-size: 9pt; color: #0f172a; margin: 0; }
+        .mono { font-family: "IBM Plex Mono", monospace; }
+        blockquote { font-style: italic; border-left: 2pt solid #c8102e; padding-left: 8pt; margin: 8pt 0; }
+        table { width: 100%; border-collapse: collapse; margin-top: 8pt; }
+        th, td { border: 0.75pt solid #cbd5e1; padding: 4pt 6pt; text-align: left; }
+        th { background-color: #0f172a; color: #ffffff; }
+        tr.grp { break-after: avoid; background-color: #f1f5f9; font-weight: 700; }
+      </style></head><body>
+        <h1>Master Services Agreement &amp; Financial Ledger</h1>
+        <blockquote>Executed by İlyas Akın &amp; Selin Öztürk — ğüşiöçĞÜŞİÖÇ · ₺ · €</blockquote>
+        <table>
+          <thead><tr><th>ID</th><th>Description (Italic)</th><th>Amount (Bold)</th></tr></thead>
+          <tbody>${ledgerRows.join('\n')}</tbody>
+        </table>
+      </body></html>`;
+
+      const inPath = join(workDir, 'multipage-det.html');
+      const bareCliOut = join(workDir, 'multipage-bare-cli.pdf');
+      const namedCliOut = join(workDir, 'multipage-named-cli.pdf');
+      writeFileSync(inPath, multiHtml, 'utf8');
+
+      // 1. CLI with bare `--font /path/to/file.ttf` (no Family= prefix)
+      const bareFontArgs = bundledFonts.flatMap((f) => ['--font', f.path]);
+      const rBare = runCli([inPath, ...bareFontArgs, '-o', bareCliOut], { encoding: 'utf8' });
+      assert.equal(rBare.status, 0, `bare --font CLI failed: ${rBare.stderr}`);
+      const bareCliPdf = new Uint8Array(readFileSync(bareCliOut));
+
+      // 2. CLI with named `--font Family=/path/to/file.ttf`
+      const namedFontArgs = bundledFonts.flatMap((f) => ['--font', `${f.family}=${f.path}`]);
+      const rNamed = runCli([inPath, ...namedFontArgs, '-o', namedCliOut], { encoding: 'utf8' });
+      assert.equal(rNamed.status, 0, `named --font CLI failed: ${rNamed.stderr}`);
+      const namedCliPdf = new Uint8Array(readFileSync(namedCliOut));
+
+      // 3. Wasm with `style: 'italic'`
+      const eStyle = await createEngine(distWasmPath);
+      let wasmStyleRes;
+      try {
+        for (const f of bundledFonts) {
+          eStyle.registerFont({ family: f.family, weight: f.weight, style: f.style, data: f.data });
+        }
+        wasmStyleRes = eStyle.renderDetailed(multiHtml);
+      } finally {
+        eStyle.dispose();
+      }
+
+      // 4. Wasm with backwards-compatible boolean `italic: true`
+      const eAlias = await createEngine(distWasmPath);
+      let wasmAliasRes;
+      try {
+        for (const f of bundledFonts) {
+          eAlias.registerFont({ family: f.family, weight: f.weight, italic: f.style === 'italic', data: f.data });
+        }
+        wasmAliasRes = eAlias.renderDetailed(multiHtml);
+      } finally {
+        eAlias.dispose();
+      }
+
+      assertValidPdf(bareCliPdf, 'multipage bare CLI');
+      assert.ok(wasmStyleRes.pageCount >= 2, `expected multi-page PDF, got ${wasmStyleRes.pageCount} pages`);
+
+      const hBare = sha256(bareCliPdf);
+      const hNamed = sha256(namedCliPdf);
+      const hWasmStyle = sha256(wasmStyleRes.pdf);
+      const hWasmAlias = sha256(wasmAliasRes.pdf);
+
+      assert.equal(hBare, hNamed, 'bare --font CLI must match named --font CLI byte-for-byte');
+      assert.equal(hBare, hWasmStyle, 'bare --font CLI must match Wasm SDK (style) byte-for-byte');
+      assert.equal(hWasmAlias, hWasmStyle, 'Wasm SDK (italic: true alias) must match Wasm SDK (style) byte-for-byte');
+
+      console.log(
+        `        (${wasmStyleRes.pageCount}p, ${(bareCliPdf.byteLength / 1024).toFixed(1)} KiB, bareCLI===namedCLI===wasmStyle===wasmAlias sha256=${hBare.slice(0, 12)})`
+      );
+    });
+
+    // ========================================================================
     // PART 3: Security & Repository Hygiene Checks
     // ========================================================================
     await test('Security: caps: [] declared in core/package.blood & wasm/package.blood', async () => {

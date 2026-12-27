@@ -523,6 +523,100 @@ async function main() {
     }
   });
 
+  await test('Engine lifecycle: registerFont accepts boolean italic: true alias matching style: "italic" byte-for-byte', async () => {
+    const html = `<!doctype html><html><head><style>
+      body { font-family: "IBM Plex Sans", sans-serif; }
+      em { font-style: italic; }
+    </style></head><body>
+      <p>Regular text and <em>italicized Turkish ğüşiöçĞÜŞİÖÇ</em>.</p>
+    </body></html>`;
+
+    const eStyle = await createEngine(rawWasmBytes);
+    const eAlias = await createEngine(rawWasmBytes);
+    const ePrecedence = await createEngine(rawWasmBytes);
+    try {
+      eStyle.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular });
+      eStyle.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'italic', data: plexSansItalic });
+
+      eAlias.registerFont({ family: 'IBM Plex Sans', weight: 400, italic: false, data: plexSansRegular });
+      eAlias.registerFont({ family: 'IBM Plex Sans', weight: 400, italic: true, data: plexSansItalic });
+
+      const pdfStyle = eStyle.render(html);
+      const pdfAlias = eAlias.render(html);
+      assertValidPdf(pdfStyle, 'style: italic');
+      assertValidPdf(pdfAlias, 'italic: true alias');
+      assert.equal(sha256(pdfAlias), sha256(pdfStyle), 'italic: true alias must produce byte-identical PDF to style: "italic"');
+      assert.ok(latin1.decode(pdfAlias).includes('IBMPlexSans-Italic'), 'italic: true must embed italic TTF');
+
+      // Explicit `style: "normal"` takes precedence over `italic: true`
+      ePrecedence.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', italic: true, data: plexSansRegular });
+      const pdfPrec = ePrecedence.render('<p style="font-family:\'IBM Plex Sans\'">Normal</p>');
+      assertValidPdf(pdfPrec, 'style precedence');
+      assert.ok(!latin1.decode(pdfPrec).includes('IBMPlexSans-Italic'));
+    } finally {
+      eStyle.dispose();
+      eAlias.dispose();
+      ePrecedence.dispose();
+    }
+  });
+
+  await test('Engine lifecycle: Wasm RuntimeError trap recovery re-instantiates cleanly and preserves registered fonts', async () => {
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular });
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 700, style: 'normal', data: plexSansBold });
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 400, italic: true, data: plexSansItalic });
+
+      const validHtml = `<!doctype html><html><head><style>
+        body { font-family: "IBM Plex Sans", sans-serif; }
+      </style></head><body>
+        <h1>İstanbul Recovery Proof</h1>
+        <p>Normal <strong>Bold ğüşiöç</strong> <em>Italic ₺1.250,00</em></p>
+      </body></html>`;
+
+      const baselinePdf = engine.render(validHtml, { pageSize: 'A4', margin: '15mm' });
+      assertValidPdf(baselinePdf, 'pre-trap baseline');
+      const baselineHash = sha256(baselinePdf);
+      const poisonedInstance = engine._instance;
+
+      // Simulate a Wasm runtime trap (e.g. memory access out of bounds) inside bloodpdf_render
+      const fakeExports = {
+        ...engine._e,
+        bloodpdf_render: () => {
+          throw new WebAssembly.RuntimeError('memory access out of bounds');
+        },
+      };
+      engine._e = fakeExports;
+
+      let caught = null;
+      try {
+        engine.render(validHtml, { pageSize: 'A4', margin: '15mm' });
+      } catch (err) {
+        caught = err;
+      }
+
+      assert.ok(caught instanceof BloodPdfError, `expected BloodPdfError, got ${caught}`);
+      assert.ok(
+        caught.cause instanceof WebAssembly.RuntimeError,
+        `expected BloodPdfError.cause to be WebAssembly.RuntimeError, got ${caught.cause}`
+      );
+      assert.match(caught.message, /recovered cleanly/i);
+      assert.notEqual(engine._instance, poisonedInstance, 'poisoned WebAssembly.Instance must be replaced');
+
+      // The VERY NEXT render on the same engine instance must succeed cleanly with all cached fonts intact!
+      const recoveredRes = engine.renderDetailed(validHtml, { pageSize: 'A4', margin: '15mm' });
+      assertValidPdf(recoveredRes.pdf, 'post-trap recovered');
+      assert.equal(recoveredRes.pageCount, 1);
+      assert.equal(
+        sha256(recoveredRes.pdf),
+        baselineHash,
+        'recovered engine must preserve all registered fonts and match baseline SHA-256 byte-for-byte'
+      );
+    } finally {
+      engine.dispose();
+    }
+  });
+
   await test('Engine lifecycle: clearFonts() removes custom fonts & falls back to Standard 14', async () => {
     const engine = await createEngine(rawWasmBytes);
     try {
@@ -992,6 +1086,25 @@ async function main() {
     const res = await renderPdfDetailed(malformed, { pageSize: 'A4' });
     assertValidPdf(res.pdf, 'malformed HTML');
     assert.ok(res.pageCount >= 1);
+  });
+
+  await test('Adversarial: deeply nested <div> payloads (depth = 32, 120, 500) render cleanly in Wasm without trapping', async () => {
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      for (const depth of [32, 120, 500]) {
+        const html = `<!doctype html><html><body>${'<div>'.repeat(depth)}<span>NESTED_DEPTH_${depth}_OK</span>${'</div>'.repeat(depth)}</body></html>`;
+        const res = engine.renderDetailed(html, { pageSize: 'A4' });
+        assertValidPdf(res.pdf, `nested depth=${depth}`);
+        assert.ok(res.pageCount >= 1, `depth=${depth}: expected >= 1 page`);
+        const streams = extractPageContentStreams(res.pdf);
+        assert.ok(
+          streams.some((s) => s.includes(`NESTED_DEPTH_${depth}_OK`)),
+          `depth=${depth}: inner text payload must be preserved in PDF content stream`
+        );
+      }
+    } finally {
+      engine.dispose();
+    }
   });
 
   await test('Adversarial: cyclic CSS custom properties var() terminate cleanly without infinite loop', async () => {

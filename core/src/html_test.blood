@@ -298,7 +298,7 @@ test "html5 deeply nested dom 250 levels without crash or stack overflow" {
     assert div_count == depth
     assert leaf_id > 0
 
-    // Walk ancestors up from leaf to verify exact 250-div nesting chain
+    // Walk ancestors up from leaf to verify nesting chain is capped at MAX_DOM_DEPTH (128)
     let ancestors: u32 = 0
     let cur = tree.nodes[leaf_id.to_u64()].parent
     while cur is .Some(pid) {
@@ -307,7 +307,7 @@ test "html5 deeply nested dom 250 levels without crash or stack overflow" {
         }
         cur = tree.nodes[pid.to_u64()].parent
     }
-    assert ancestors == depth
+    assert ancestors.to_u64() == MAX_DOM_DEPTH - 1
     assert dom_text_content(tree, tree.root) == "deep-ok"
 }
 
@@ -636,4 +636,64 @@ test "html5 table caption closes open cells and rows cleanly" {
     assert tbl_id > 0 && cap_id > 0 && tfoot_id > 0
     assert tree.nodes[cap_id.to_u64()].parent == .Some(tbl_id)
     assert tree.nodes[tfoot_id.to_u64()].parent == .Some(tbl_id)
+}
+
+test "html5 caps dom depth at MAX_DOM_DEPTH for 500 nested divs without losing text" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<section id=\"outer\">")
+    for _ in 0..500 {
+        buf.push_str("<div>")
+    }
+    buf.push_str("<span>deep-payload-ok</span>")
+    for _ in 0..500 {
+        buf.push_str("</div>")
+    }
+    buf.push_str("<p id=\"after\">tail-ok</p></section>")
+    let html = std.text.from_utf8_lossy(buf.view_of())
+    let tree = parse_html(html)
+
+    // Verify maximum depth of every node in the tree is <= MAX_DOM_DEPTH (128)
+    let max_depth: u64 = 0
+    for i in 0..tree.nodes.len() {
+        let d: u64 = 0
+        let cur = tree.nodes[i].parent
+        while cur is .Some(pid) {
+            d += 1
+            cur = tree.nodes[pid.to_u64()].parent
+        }
+        if d > max_depth {
+            max_depth = d
+        }
+    }
+    assert max_depth == MAX_DOM_DEPTH
+
+    // Verify no text was lost and outer <section> still contains <p id="after">
+    let text = dom_text_content(tree, tree.root)
+    assert text.contains("deep-payload-ok")
+    assert text.contains("tail-ok")
+
+    let sec_id: u32 = match dom_find_first_tag(tree, "section") { .Some(id) => id, .None => 0 }
+    let p_id: u32 = match dom_find_first_tag(tree, "p") { .Some(id) => id, .None => 0 }
+    assert sec_id > 0 && p_id > 0
+    assert tree.nodes[p_id.to_u64()].parent == .Some(sec_id)
+}
+
+test "html5 strips single leading newline inside pre and textarea per WHATWG 13.2.6.4.7" {
+    let html = "<pre>\nline1\nline2</pre><pre>\r\n\nkept-blank</pre><textarea>\nval</textarea>"
+    let tree = parse_html(html)
+    let pres: Vec<str> = []
+    let ta = ""
+    for i in 0..tree.nodes.len() {
+        if tree.nodes[i].kind == NodeKind.Element {
+            if tree.nodes[i].tag == "pre" {
+                pres.push(dom_text_content(tree, tree.nodes[i].id))
+            } else if tree.nodes[i].tag == "textarea" {
+                ta = dom_text_content(tree, tree.nodes[i].id)
+            }
+        }
+    }
+    assert pres.len() == 2
+    assert pres[0] == "line1\nline2"
+    assert pres[1] == "\nkept-blank"
+    assert ta == "val"
 }

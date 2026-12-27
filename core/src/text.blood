@@ -558,7 +558,7 @@ priv fn text_measure_slice(
         let cp = cps[i]
         if i > from {
             w += letter_spacing
-            w += reg.measure_kerning(font_id, cps[i - 1], cp, font_size)
+            w += reg.measure_pair_adjust(font_id, cps[i - 1], cp, font_size, letter_spacing == 0.0)
         }
         w += reg.measure_codepoint(font_id, cp, font_size)
         if cp == 32u32 {
@@ -706,7 +706,7 @@ priv fn text_wrap_paragraph(
             }
             if i > line_start {
                 step += style.letter_spacing
-                step += reg.measure_kerning(font_id, cps[i - 1], cp, font_size)
+                step += reg.measure_pair_adjust(font_id, cps[i - 1], cp, font_size, style.letter_spacing == 0.0)
             }
 
             if cur_w + step > avail + 0.001 && i > line_start {
@@ -962,7 +962,7 @@ pub fn build_text_decoration_commands(
     let x2 = run.x + run.width
 
     if style.text_underline {
-        let uy = run.y + run.font_size * 0.14
+        let uy = run.y + run.font_size * 0.10
         text_push_decoration_cmd(mut cmds, x1, uy, x2, dec_color, thickness, dec_style)
     }
     if style.text_line_through {
@@ -970,7 +970,7 @@ pub fn build_text_decoration_commands(
         text_push_decoration_cmd(mut cmds, x1, ly, x2, dec_color, thickness, dec_style)
     }
     if style.text_overline {
-        let oy = run.y - asc_pt * 0.96
+        let oy = run.y - asc_pt * 0.90
         text_push_decoration_cmd(mut cmds, x1, oy, x2, dec_color, thickness, dec_style)
     }
     cmds

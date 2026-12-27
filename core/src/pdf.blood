@@ -979,10 +979,32 @@ priv fn emit_linear_gradient_shading(
 
     let fn_obj_id = emit_gradient_rgb_function(mut w, stops.view_of())
 
-    // CSS angle_deg: 0 = to top, 90 = to right, 180 = to bottom, 270 = to left
-    let rad = grad.angle_deg * (std.f64.PI / 180.0)
-    let dx = std.f64.sin(rad)
-    let dy = std.f64.cos(rad)
+    // CSS Images L3 §3.2.1: corner keywords (`to bottom right`, etc.) are perpendicular to
+    // the neighboring-corner diagonal; angle_deg: 0 = to top, 90 = to right, 180 = to bottom.
+    let dx = 0.0
+    let dy = 0.0
+    if grad.corner_dir >= 1u8 && grad.corner_dir <= 4u8 {
+        let diag = std.f64.sqrt(rect.w * rect.w + rect.h * rect.h)
+        let ux = if diag > 1.0e-9 { rect.h / diag } else { 0.7071067811865475 }
+        let uy = if diag > 1.0e-9 { rect.w / diag } else { 0.7071067811865475 }
+        if grad.corner_dir == 1u8 {
+            dx = ux
+            dy = uy
+        } else if grad.corner_dir == 2u8 {
+            dx = ux
+            dy = -uy
+        } else if grad.corner_dir == 3u8 {
+            dx = -ux
+            dy = -uy
+        } else {
+            dx = -ux
+            dy = uy
+        }
+    } else {
+        let rad = grad.angle_deg * (std.f64.PI / 180.0)
+        dx = std.f64.sin(rad)
+        dy = std.f64.cos(rad)
+    }
     let abs_dx = if dx < 0.0 { -dx } else { dx }
     let abs_dy = if dy < 0.0 { -dy } else { dy }
     let grad_len = rect.w * abs_dx + rect.h * abs_dy

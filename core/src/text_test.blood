@@ -320,7 +320,8 @@ test "line height normal unitless multiplier and explicit pt px" {
     let normal = ComputedStyle.default()
     assert normal.font_size == 12.0
     assert normal.line_height_is_mult
-    assert std.f64.abs(normal.resolved_line_height() - 16.2) < 0.001
+    assert normal.line_height_is_normal
+    assert std.f64.abs(normal.resolved_line_height() - 15.6) < 0.001
 
     let mult = ComputedStyle.default()
     mult.font_size = 10.0

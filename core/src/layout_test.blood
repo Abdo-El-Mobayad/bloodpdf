@@ -1587,13 +1587,11 @@ test "layout wave2 ol reversed start negative value type and list-style-position
     lt_collect_texts(lt_must_id(lo.root, "rom2"), mut rom2_t)
     assert rom2_t.len() >= 2u64 && rom2_t[rom2_t.len() - 1u64].trim() == "II."
 
-    // list-style-position: inside places marker AT content_rect.x and shifts text right
+    // list-style-position: inside places vector disc marker inside content_rect and shifts text right
     let in_li = lt_must_id(lo.root, "in-li")
-    assert in_li.text_runs.len() == 2u64
-    let text_x = in_li.text_runs[0].x
-    let marker_x = in_li.text_runs[1].x
-    assert marker_x >= in_li.content_rect.x - 0.2
-    assert text_x > marker_x
+    assert !in_li.svg_commands.is_empty()
+    assert !in_li.text_runs.is_empty()
+    assert in_li.text_runs[0].x > in_li.content_rect.x + 2.0
 }
 
 test "layout wave2 css counters counter-reset counter-increment counter and counters" {
@@ -1725,6 +1723,88 @@ test "layout wave2 select with UA padding reserves right clearance for chevron" 
     // Chevron center is at inner_w - 8.5, left tip at ~rect.x + rect.w - 12.25; require >= 16pt clearance after text
     assert (sel.rect.x + sel.rect.w) >= text_right + 16.0
 }
+
+test "layout chrome parity parent-child and empty block margin collapsing" {
+    let html = """
+    <html><head><style>
+      body { margin: 0; font-size: 10pt; }
+      #a { height: 20pt; margin-bottom: 18pt; }
+      #empty { margin: 22pt 0; }
+      #b { height: 20pt; margin-top: 12pt; }
+      #pc { background: #fef08a; }
+      #pc-child { margin-top: 20pt; height: 16pt; }
+    </style></head><body>
+      <div id="a">A</div>
+      <div id="empty"></div>
+      <div id="b">B</div>
+      <div id="pc"><div id="pc-child">C</div></div>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 600.0)
+    let a = lt_must_id(lo.root, "a")
+    let b = lt_must_id(lo.root, "b")
+    let pc = lt_must_id(lo.root, "pc")
+    let pc_child = lt_must_id(lo.root, "pc-child")
+
+    // Empty block collapses self (22pt) through siblings (18pt, 12pt) -> total gap = 22pt!
+    assert lt_approx(b.rect.y - (a.rect.y + a.rect.h), 22.0, 0.2)
+    // Parent with background but no border/padding collapses child's top margin outside parent!
+    assert lt_approx(pc.rect.y, pc_child.rect.y, 0.2)
+    assert lt_approx(pc.rect.h, 16.0, 0.2)
+}
+
+test "layout chrome parity hyphen break unbroken word intact and vector circle marker" {
+    let html = """
+    <html><head><style>
+      body { margin: 0; font-family: Helvetica, sans-serif; font-size: 10pt; }
+      #hyph { width: 52pt; }
+      #unbrk { width: 30pt; }
+      ul ul { list-style-type: circle; }
+    </style></head><body>
+      <div id="hyph">alpha memory-safe</div>
+      <div id="unbrk">180000000000</div>
+      <ul><li>Outer<ul><li id="nested-li">Inner</li></ul></li></ul>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 600.0)
+    let hyph = lt_must_id(lo.root, "hyph")
+    // "alpha memory-" wraps "safe" onto next line instead of moving whole "memory-safe"
+    assert hyph.children.len() >= 2u64
+    let unbrk = lt_must_id(lo.root, "unbrk")
+    // Unbroken word with word-break: normal & overflow-wrap: normal stays on 1 line (not char-split!)
+    assert unbrk.children.len() <= 1u64
+    // Nested <ul> circle bullet emitted as crisp vector StrokePath (zero tofu glyph!)
+    let nested = lt_must_id(lo.root, "nested-li")
+    assert !nested.svg_commands.is_empty()
+}
+
+test "layout chrome parity negative half leading and unbreakable inline code period" {
+    let html = """
+    <html><head><style>
+      body { margin: 0; font-family: Helvetica, sans-serif; font-size: 12pt; }
+      #tight { font-size: 20pt; line-height: 20pt; }
+      #glue { width: 54pt; font-size: 10pt; }
+    </style></head><body>
+      <div id="tight">HEADING</div>
+      <div id="glue">alpha <code>code()</code>.</div>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 600.0)
+    let tight = lt_must_id(lo.root, "tight")
+    // CSS 2.1 §10.8.1: explicit line-height: 20pt on 20pt font must NOT clamp up to ascent+descent (~26pt)!
+    assert lt_approx(tight.rect.h, 20.0, 0.2)
+
+    let glue = lt_must_id(lo.root, "glue")
+    // "alpha " (~27pt) + "code()" (~29pt) + "." (~3pt) = ~59pt > 54pt -> "code()." stays glued on line 2!
+    assert glue.children.len() == 2u64
+    let last_line = glue.children[1]
+    let last_texts: Vec<str> = []
+    lt_collect_texts(last_line, mut last_texts)
+    assert last_texts.len() >= 2u64
+}
+
+
+
 
 
 
