@@ -1,0 +1,373 @@
+namespace bloodpdf
+
+priv fn bytes_contains_ascii(haystack: [u8], needle: str) -> bool {
+    let nlen = needle.len()
+    if nlen == 0 {
+        return true
+    }
+    if haystack.len() < nlen {
+        return false
+    }
+    let limit = haystack.len() - nlen + 1
+    for i in 0..limit {
+        let matched = true
+        for j in 0..nlen {
+            if haystack[i + j] != needle.byte(j) {
+                matched = false
+                break
+            }
+        }
+        if matched {
+            return true
+        }
+    }
+    false
+}
+
+priv fn build_sample_doc(compress: bool) -> PdfDocument {
+    let meta = DocumentMeta {
+        title: "İstanbul Fatura — 2026"
+        author: "İlyas Akın"
+        subject: "bloodpdf test"
+        creator: "bloodpdf 1.0.0"
+        producer: "bloodpdf 1.0.0 (Pure Blood)"
+    }
+
+    let std_font = PdfFontResource {
+        id: 0
+        name: "Helvetica"
+        is_truetype: false
+        std14_name: "Helvetica"
+        metrics: FontMetrics.default_sans()
+        ttf_bytes: []
+        widths: []
+        to_unicode_entries: []
+        to_unicode_cmap: ""
+    }
+
+    let tt_font = PdfFontResource {
+        id: 1
+        name: "ABCDEF+Inter-Regular"
+        is_truetype: true
+        std14_name: ""
+        metrics: FontMetrics.default_sans()
+        ttf_bytes: [0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8]
+        widths: [
+            GlyphWidthEntry { gid: 0, width: 500 }
+            GlyphWidthEntry { gid: 1, width: 600 }
+            GlyphWidthEntry { gid: 2, width: 550 }
+            GlyphWidthEntry { gid: 10, width: 700 }
+        ]
+        to_unicode_entries: [
+            GlyphUnicodeEntry { gid: 1, codepoint: 0x011Fu32 } // ğ
+            GlyphUnicodeEntry { gid: 2, codepoint: 0x20BAu32 } // ₺
+            GlyphUnicodeEntry { gid: 10, codepoint: 0x20ACu32 } // €
+        ]
+        to_unicode_cmap: ""
+    }
+
+    let png_img = DecodedImage {
+        id: 0
+        format: ImageFormat.Png
+        width: 2
+        height: 2
+        bits_per_component: 8
+        color_space: ImageColorSpace.DeviceRGB
+        data: [
+            255u8, 0u8, 0u8, 0u8, 255u8, 0u8,
+            0u8, 0u8, 255u8, 255u8, 255u8, 0u8,
+        ]
+        alpha: [255u8, 128u8, 64u8, 255u8]
+    }
+
+    let jpeg_img = DecodedImage {
+        id: 1
+        format: ImageFormat.Jpeg
+        width: 4
+        height: 4
+        bits_per_component: 8
+        color_space: ImageColorSpace.DeviceRGB
+        data: [0xFFu8, 0xD8u8, 0xFFu8, 0xD9u8]
+        alpha: []
+    }
+
+    let grad = LinearGradient {
+        angle_deg: 90.0
+        stops: [
+            GradientStop { offset: 0.0, color: Color.rgb(220, 38, 38) }
+            GradientStop { offset: 0.5, color: Color.rgb(153, 27, 27) }
+            GradientStop { offset: 1.0, color: Color.rgb(24, 24, 27) }
+        ]
+    }
+
+    let vec_path = VectorPath {
+        ops: [
+            PathOp.MoveTo { x: 40.0, y: 200.0 }
+            PathOp.LineTo { x: 140.0, y: 200.0 }
+            PathOp.CurveTo { x1: 160.0, y1: 200.0, x2: 160.0, y2: 240.0, x: 140.0, y: 240.0 }
+            PathOp.Close
+        ]
+        fill_color: .Some(Color.rgba(220, 38, 38, 200))
+        fill_gradient: .None
+        fill_rule: FillRule.NonZero
+        stroke_color: .Some(Color.rgb(255, 255, 255))
+        stroke_width: 1.5
+        line_cap: LineCap.Round
+        line_join: LineJoin.Round
+        dash_array: [4.0, 2.0]
+        dash_offset: 0.0
+        fill_opacity: 0.9
+        stroke_opacity: 1.0
+    }
+
+    let page1 = PageDisplayList {
+        width: PAGE_A4_WIDTH
+        height: PAGE_A4_HEIGHT
+        commands: [
+            DrawCommand.FillLinearGradient {
+                rect: Rect { x: 30.0, y: 30.0, w: 535.0, h: 60.0 }
+                radii: CornerRadii.uniform(8.0)
+                gradient: move grad
+            }
+            DrawCommand.FillRect {
+                rect: Rect { x: 30.0, y: 110.0, w: 200.0, h: 40.0 }
+                radii: CornerRadii.uniform(6.0)
+                color: Color.rgba(15, 23, 42, 180)
+            }
+            DrawCommand.StrokeRect {
+                rect: Rect { x: 30.0, y: 110.0, w: 200.0, h: 40.0 }
+                radii: CornerRadii.uniform(6.0)
+                color: Color.rgb(220, 38, 38)
+                width: 1.0
+                style: BorderStyle.Dashed
+            }
+            DrawCommand.DrawLine {
+                x1: 30.0
+                y1: 170.0
+                x2: 565.0
+                y2: 170.0
+                color: Color.rgb(100, 116, 139)
+                width: 1.0
+                style: BorderStyle.Dotted
+            }
+            DrawCommand.DrawPath { path: move vec_path }
+            DrawCommand.DrawText {
+                run: TextRun {
+                    x: 40.0
+                    y: 65.0
+                    font_id: 0
+                    font_size: 16.0
+                    color: Color.white()
+                    text: "bloodpdf v1.0.0 — Report"
+                    gids: []
+                    letter_spacing: 0.5
+                    word_spacing: 0.0
+                    width: 200.0
+                }
+            }
+            DrawCommand.DrawText {
+                run: TextRun {
+                    x: 40.0
+                    y: 135.0
+                    font_id: 1
+                    font_size: 12.0
+                    color: Color.white()
+                    text: "ğ₺€"
+                    gids: [1u16, 2u16, 10u16]
+                    letter_spacing: 0.0
+                    word_spacing: 0.0
+                    width: 24.0
+                }
+            }
+            DrawCommand.DrawImage { image_id: 0, rect: Rect { x: 400.0, y: 110.0, w: 40.0, h: 40.0 } }
+            DrawCommand.DrawImage { image_id: 1, rect: Rect { x: 460.0, y: 110.0, w: 40.0, h: 40.0 } }
+            DrawCommand.SaveState
+            DrawCommand.ClipRect { rect: Rect { x: 30.0, y: 300.0, w: 100.0, h: 50.0 }, radii: CornerRadii.zero() }
+            DrawCommand.Transform { matrix: Matrix2D.translate(10.0, 20.0) }
+            DrawCommand.RestoreState
+        ]
+        links: [
+            LinkAnnotation {
+                rect: Rect { x: 40.0, y: 50.0, w: 120.0, h: 20.0 }
+                target: LinkTarget.Uri { url: "https://ilyasakin.dev/bloodpdf/" }
+            }
+            LinkAnnotation {
+                rect: Rect { x: 40.0, y: 80.0, w: 120.0, h: 20.0 }
+                target: LinkTarget.Internal { page_index: 1, y: 40.0 }
+            }
+        ]
+    }
+
+    let page2 = PageDisplayList {
+        width: PAGE_A4_WIDTH
+        height: PAGE_A4_HEIGHT
+        commands: [
+            DrawCommand.DrawText {
+                run: TextRun {
+                    x: 40.0
+                    y: 60.0
+                    font_id: 0
+                    font_size: 14.0
+                    color: Color.black()
+                    text: "Section 2 Target Page"
+                    gids: []
+                    letter_spacing: 0.0
+                    word_spacing: 0.0
+                    width: 160.0
+                }
+            }
+        ]
+        links: []
+    }
+
+    PdfDocument {
+        meta
+        pages: [move page1, move page2]
+        fonts: [move std_font, move tt_font]
+        images: [move png_img, move jpeg_img]
+        outlines: [
+            OutlineEntry { title: "1. Genel Bakış", level: 1, page_index: 0, y: 40.0 }
+            OutlineEntry { title: "1.1 Detaylar", level: 2, page_index: 0, y: 120.0 }
+            OutlineEntry { title: "2. Sonuç", level: 1, page_index: 1, y: 40.0 }
+        ]
+        compress
+    }
+}
+
+test "pdf writer produces valid PDF 1.7 structure with xref, fonts, images, links, outlines" {
+    let doc = build_sample_doc(true)
+    let pdf = write_pdf(doc)?
+    assert pdf.len() > 500
+    assert bytes_contains_ascii(pdf.view_of(), "%PDF-1.7\n")
+    assert bytes_contains_ascii(pdf.view_of(), "/Type /Catalog")
+    assert bytes_contains_ascii(pdf.view_of(), "/Type /Pages")
+    assert bytes_contains_ascii(pdf.view_of(), "/Count 2")
+    assert bytes_contains_ascii(pdf.view_of(), "/Type /Outlines")
+    assert bytes_contains_ascii(pdf.view_of(), "/Subtype /Type0")
+    assert bytes_contains_ascii(pdf.view_of(), "/Encoding /Identity-H")
+    assert bytes_contains_ascii(pdf.view_of(), "/Subtype /CIDFontType2")
+    assert bytes_contains_ascii(pdf.view_of(), "/ToUnicode")
+    assert bytes_contains_ascii(pdf.view_of(), "/Filter /DCTDecode")
+    assert bytes_contains_ascii(pdf.view_of(), "/SMask")
+    assert bytes_contains_ascii(pdf.view_of(), "/ShadingType 2")
+    assert bytes_contains_ascii(pdf.view_of(), "/ExtGState")
+    assert bytes_contains_ascii(pdf.view_of(), "/URI (https://ilyasakin.dev/bloodpdf/)")
+    assert bytes_contains_ascii(pdf.view_of(), "xref\n0 ")
+    assert bytes_contains_ascii(pdf.view_of(), "startxref\n")
+    assert bytes_contains_ascii(pdf.view_of(), "%%EOF\n")
+    // Verify Turkish title encoded as UTF-16BE BOM <FEFF...>
+    assert bytes_contains_ascii(pdf.view_of(), "<FEFF")
+}
+
+test "pdf writer is 100% byte-for-byte deterministic" {
+    let d1 = build_sample_doc(true)
+    let d2 = build_sample_doc(true)
+    let p1 = write_pdf(d1)?
+    let p2 = write_pdf(d2)?
+    assert p1.len() == p2.len()
+    for i in 0..p1.len() {
+        assert p1[i] == p2[i]
+    }
+}
+
+test "pdf uncompressed content stream contains expected operators and Identity-H hex glyphs" {
+    let doc = build_sample_doc(false)
+    let pdf = write_pdf(doc)?
+    assert bytes_contains_ascii(pdf.view_of(), "/F1 12 Tf")
+    assert bytes_contains_ascii(pdf.view_of(), "<00010002000A> Tj")
+    assert bytes_contains_ascii(pdf.view_of(), "/SH0 sh")
+    assert bytes_contains_ascii(pdf.view_of(), "/Im0 Do")
+    assert bytes_contains_ascii(pdf.view_of(), "/Im1 Do")
+    assert bytes_contains_ascii(pdf.view_of(), "beginbfchar")
+    assert bytes_contains_ascii(pdf.view_of(), "<0001> <011F>")
+    assert bytes_contains_ascii(pdf.view_of(), "<0002> <20BA>")
+    assert bytes_contains_ascii(pdf.view_of(), "<000A> <20AC>")
+}
+
+test "pdf writer rejects zero pages cleanly" {
+    let empty_doc = PdfDocument {
+        meta: DocumentMeta.default()
+        pages: []
+        fonts: []
+        images: []
+        outlines: []
+        compress: true
+    }
+    let failed = try {
+        let _ = write_pdf(empty_doc)?
+        false
+    } catch {
+        PdfError { .. } => true
+    }
+    assert failed
+}
+
+priv fn find_ascii_pos(haystack: [u8], needle: str) -> Option<u64> {
+    let nlen = needle.len()
+    if nlen == 0 || haystack.len() < nlen {
+        return .None
+    }
+    let limit = haystack.len() - nlen + 1
+    for i in 0..limit {
+        let matched = true
+        for j in 0..nlen {
+            if haystack[i + j] != needle.byte(j) {
+                matched = false
+                break
+            }
+        }
+        if matched {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+test "pdf xref byte offsets match exact object start positions" {
+    let doc = build_sample_doc(true)
+    let pdf = write_pdf(doc)?
+    let .Some(xref_pos) = find_ascii_pos(pdf.view_of(), "xref\n0 ") else {
+        assert false
+        return
+    }
+    let .Some(sxref_pos) = find_ascii_pos(pdf.view_of(), "startxref\n") else {
+        assert false
+        return
+    }
+    // Parse startxref offset
+    let p = sxref_pos + 10
+    let parsed_xref: u64 = 0
+    while p < pdf.len() && pdf[p] >= 48 && pdf[p] <= 57 {
+        parsed_xref = parsed_xref * 10 + (pdf[p] - 48).to_u64()
+        p += 1
+    }
+    assert parsed_xref == xref_pos
+
+    // Parse object count after "xref\n0 "
+    let q = xref_pos + 7
+    let obj_count: u64 = 0
+    while q < pdf.len() && pdf[q] >= 48 && pdf[q] <= 57 {
+        obj_count = obj_count * 10 + (pdf[q] - 48).to_u64()
+        q += 1
+    }
+    assert obj_count > 10
+    // Skip newline + free entry 0 (20 bytes)
+    let entry_pos = q + 1 + 20
+    let id: u64 = 1
+    while id < obj_count {
+        let off: u64 = 0
+        for d in 0..10u64 {
+            off = off * 10 + (pdf[entry_pos + d] - 48).to_u64()
+        }
+        // Verify exact "<id> 0 obj\n" sits at byte `off`
+        let hdr = std.bytes.Bytes.new()
+        hdr.push_u64(id)
+        hdr.push_str(" 0 obj\n")
+        let hdr_v = std.bytes.Bytes.into_vec(move hdr)
+        for k in 0..hdr_v.len() {
+            assert pdf[off + k] == hdr_v[k]
+        }
+        entry_pos += 20
+        id += 1
+    }
+}

@@ -1,0 +1,104 @@
+namespace bloodpdf
+
+// ============================================================================
+// Unit Tests for core/src/svg.blood
+// ============================================================================
+
+test "svg path parser covers all commands curves and elliptical arcs" {
+    // M, L, H, V, Q, T, C, S, A (packed flags 01!), Z
+    let ops = parse_svg_path_d("M10 20 L30 20 H50 V40 Q60 50 70 40 T90 40 C95 30 105 30 110 40 S125 50 130 40 A20 10 30 01170 40 Z")
+    assert ops.len() >= 10
+    match ops[0] {
+        PathOp.MoveTo { x, y } => {
+            assert std.f64.abs(x - 10.0) < 0.001
+            assert std.f64.abs(y - 20.0) < 0.001
+        }
+        _ => assert false
+    }
+    match ops[ops.len() - 1] {
+        PathOp.Close => {}
+        _ => assert false
+    }
+
+    // Verify exact quadratic -> cubic conversion: M0 0 Q30 60 60 0 => CP1=(20,40), CP2=(40,40), End=(60,0)
+    let qops = parse_svg_path_d("M0 0 Q30 60 60 0")
+    assert qops.len() == 2
+    match qops[1] {
+        PathOp.CurveTo { x1, y1, x2, y2, x, y } => {
+            assert std.f64.abs(x1 - 20.0) < 0.001
+            assert std.f64.abs(y1 - 40.0) < 0.001
+            assert std.f64.abs(x2 - 40.0) < 0.001
+            assert std.f64.abs(y2 - 40.0) < 0.001
+            assert std.f64.abs(x - 60.0) < 0.001
+            assert std.f64.abs(y - 0.0) < 0.001
+        }
+        _ => assert false
+    }
+
+    // Semicircle arc: M0 0 A50 50 0 0 1 100 0 -> splits into 2 cubic segments ending at (100, 0)
+    let aops = parse_svg_path_d("M0 0 A50 50 0 0 1 100 0")
+    assert aops.len() == 3
+    match aops[2] {
+        PathOp.CurveTo { x, y, .. } => {
+            assert std.f64.abs(x - 100.0) < 0.001
+            assert std.f64.abs(y - 0.0) < 0.001
+        }
+        _ => assert false
+    }
+}
+
+test "svg transforms translate scale rotate matrix" {
+    let m1 = parse_svg_transform("translate(10, 20) scale(2)")
+    let p1 = Matrix2D.apply(m1, Point { x: 5.0, y: 3.0 })
+    assert std.f64.abs(p1.x - 20.0) < 0.001
+    assert std.f64.abs(p1.y - 26.0) < 0.001
+
+    // 90-degree rotation around (10, 10) maps (20, 10) -> (10, 20)
+    let m2 = parse_svg_transform("rotate(90 10 10)")
+    let p2 = Matrix2D.apply(m2, Point { x: 20.0, y: 10.0 })
+    assert std.f64.abs(p2.x - 10.0) < 0.001
+    assert std.f64.abs(p2.y - 20.0) < 0.001
+}
+
+test "svg render primitives gradients transforms and text" {
+    let markup = """
+    <svg viewBox="0 0 200 100" width="200" height="100">
+      <defs>
+        <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#111111" />
+          <stop offset="100%" stop-color="#dc143c" />
+        </linearGradient>
+      </defs>
+      <rect x="10" y="10" width="80" height="40" rx="8" fill="url(#g1)" stroke="#000" stroke-width="2" />
+      <g transform="translate(100, 0)" opacity="0.5">
+        <circle cx="40" cy="40" r="20" fill="crimson" />
+        <line x1="0" y1="80" x2="80" y2="80" stroke="currentColor" stroke-dasharray="4 2" />
+        <polygon points="10,70 20,90 0,90" fill="#22c55e" fill-rule="evenodd" />
+      </g>
+      <text x="100" y="95" text-anchor="middle" font-size="14" font-weight="bold" fill="#ffffff">BloodPDF</text>
+    </svg>
+    """
+    let reg = FontRegistry.new()
+    let target = Rect { x: 50.0, y: 50.0, w: 200.0, h: 100.0 }
+    let cmds = render_svg_str(markup, target, mut reg, Color.rgb(30, 40, 50))
+
+    // Expect SaveState + ClipRect + 4 DrawPath (rect, circle, line, polygon) + 1 DrawText + RestoreState = 8
+    assert cmds.len() == 8
+
+    // Check gradient on rect (index 2)
+    match cmds[2] {
+        DrawCommand.DrawPath { path } => {
+            assert path.fill_gradient.is_some()
+            assert path.stroke_color.is_some()
+        }
+        _ => assert false
+    }
+    // Check text command (index 6)
+    match cmds[6] {
+        DrawCommand.DrawText { run } => {
+            assert run.text == "BloodPDF"
+            assert run.font_id == 1 // Helvetica-Bold
+        }
+        _ => assert false
+    }
+}

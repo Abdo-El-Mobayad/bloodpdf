@@ -1,0 +1,2357 @@
+namespace bloodpdf
+
+// ============================================================================
+// Pure-Blood Typography, Standard 14 AFM, TrueType (.ttf) Parser & Subsetter,
+// /ToUnicode CMap Generator & Font Registry (caps: [], zero unsafe)
+// ============================================================================
+
+// ============================================================================
+// Standard 14 PDF Fonts — Exact Adobe AFM Widths & WinAnsi Encoding
+// ============================================================================
+
+pub fn std14_name(font: Standard14Font) -> str {
+    match font {
+        Standard14Font.Helvetica => "Helvetica"
+        Standard14Font.HelveticaBold => "Helvetica-Bold"
+        Standard14Font.HelveticaOblique => "Helvetica-Oblique"
+        Standard14Font.HelveticaBoldOblique => "Helvetica-BoldOblique"
+        Standard14Font.TimesRoman => "Times-Roman"
+        Standard14Font.TimesBold => "Times-Bold"
+        Standard14Font.TimesItalic => "Times-Italic"
+        Standard14Font.TimesBoldItalic => "Times-BoldItalic"
+        Standard14Font.Courier => "Courier"
+        Standard14Font.CourierBold => "Courier-Bold"
+        Standard14Font.CourierOblique => "Courier-Oblique"
+        Standard14Font.CourierBoldOblique => "Courier-BoldOblique"
+        Standard14Font.Symbol => "Symbol"
+        Standard14Font.ZapfDingbats => "ZapfDingbats"
+    }
+}
+
+pub fn std14_by_id(id: u32) -> Standard14Font {
+    if id == 0 { Standard14Font.Helvetica }
+    else if id == 1 { Standard14Font.HelveticaBold }
+    else if id == 2 { Standard14Font.HelveticaOblique }
+    else if id == 3 { Standard14Font.HelveticaBoldOblique }
+    else if id == 4 { Standard14Font.TimesRoman }
+    else if id == 5 { Standard14Font.TimesBold }
+    else if id == 6 { Standard14Font.TimesItalic }
+    else if id == 7 { Standard14Font.TimesBoldItalic }
+    else if id == 8 { Standard14Font.Courier }
+    else if id == 9 { Standard14Font.CourierBold }
+    else if id == 10 { Standard14Font.CourierOblique }
+    else if id == 11 { Standard14Font.CourierBoldOblique }
+    else if id == 12 { Standard14Font.Symbol }
+    else if id == 13 { Standard14Font.ZapfDingbats }
+    else { Standard14Font.Helvetica }
+}
+
+pub fn std14_metrics(font: Standard14Font) -> FontMetrics {
+    match font {
+        Standard14Font.Helvetica => FontMetrics {
+            units_per_em: 1000, ascent: 718, descent: -207, line_gap: 0,
+            cap_height: 718, x_height: 523, italic_angle: 0.0,
+            bbox_min_x: -166, bbox_min_y: -225, bbox_max_x: 1000, bbox_max_y: 931,
+            flags: 32, stem_v: 88
+        }
+        Standard14Font.HelveticaBold => FontMetrics {
+            units_per_em: 1000, ascent: 718, descent: -207, line_gap: 0,
+            cap_height: 718, x_height: 532, italic_angle: 0.0,
+            bbox_min_x: -170, bbox_min_y: -228, bbox_max_x: 1003, bbox_max_y: 962,
+            flags: 32, stem_v: 140
+        }
+        Standard14Font.HelveticaOblique => FontMetrics {
+            units_per_em: 1000, ascent: 718, descent: -207, line_gap: 0,
+            cap_height: 718, x_height: 523, italic_angle: -12.0,
+            bbox_min_x: -170, bbox_min_y: -225, bbox_max_x: 1116, bbox_max_y: 931,
+            flags: 96, stem_v: 88
+        }
+        Standard14Font.HelveticaBoldOblique => FontMetrics {
+            units_per_em: 1000, ascent: 718, descent: -207, line_gap: 0,
+            cap_height: 718, x_height: 532, italic_angle: -12.0,
+            bbox_min_x: -174, bbox_min_y: -228, bbox_max_x: 1114, bbox_max_y: 962,
+            flags: 96, stem_v: 140
+        }
+        Standard14Font.TimesRoman => FontMetrics {
+            units_per_em: 1000, ascent: 683, descent: -217, line_gap: 0,
+            cap_height: 662, x_height: 450, italic_angle: 0.0,
+            bbox_min_x: -168, bbox_min_y: -218, bbox_max_x: 1000, bbox_max_y: 898,
+            flags: 34, stem_v: 84
+        }
+        Standard14Font.TimesBold => FontMetrics {
+            units_per_em: 1000, ascent: 683, descent: -217, line_gap: 0,
+            cap_height: 676, x_height: 461, italic_angle: 0.0,
+            bbox_min_x: -168, bbox_min_y: -218, bbox_max_x: 1000, bbox_max_y: 935,
+            flags: 34, stem_v: 139
+        }
+        Standard14Font.TimesItalic => FontMetrics {
+            units_per_em: 1000, ascent: 683, descent: -217, line_gap: 0,
+            cap_height: 653, x_height: 441, italic_angle: -15.5,
+            bbox_min_x: -169, bbox_min_y: -217, bbox_max_x: 1010, bbox_max_y: 883,
+            flags: 98, stem_v: 76
+        }
+        Standard14Font.TimesBoldItalic => FontMetrics {
+            units_per_em: 1000, ascent: 683, descent: -217, line_gap: 0,
+            cap_height: 669, x_height: 462, italic_angle: -15.0,
+            bbox_min_x: -200, bbox_min_y: -218, bbox_max_x: 996, bbox_max_y: 921,
+            flags: 98, stem_v: 121
+        }
+        Standard14Font.Courier => FontMetrics {
+            units_per_em: 1000, ascent: 629, descent: -157, line_gap: 0,
+            cap_height: 562, x_height: 426, italic_angle: 0.0,
+            bbox_min_x: -23, bbox_min_y: -250, bbox_max_x: 715, bbox_max_y: 805,
+            flags: 33, stem_v: 51
+        }
+        Standard14Font.CourierBold => FontMetrics {
+            units_per_em: 1000, ascent: 629, descent: -157, line_gap: 0,
+            cap_height: 562, x_height: 439, italic_angle: 0.0,
+            bbox_min_x: -113, bbox_min_y: -250, bbox_max_x: 749, bbox_max_y: 801,
+            flags: 33, stem_v: 106
+        }
+        Standard14Font.CourierOblique => FontMetrics {
+            units_per_em: 1000, ascent: 629, descent: -157, line_gap: 0,
+            cap_height: 562, x_height: 426, italic_angle: -12.0,
+            bbox_min_x: -27, bbox_min_y: -250, bbox_max_x: 849, bbox_max_y: 805,
+            flags: 97, stem_v: 51
+        }
+        Standard14Font.CourierBoldOblique => FontMetrics {
+            units_per_em: 1000, ascent: 629, descent: -157, line_gap: 0,
+            cap_height: 562, x_height: 439, italic_angle: -12.0,
+            bbox_min_x: -57, bbox_min_y: -250, bbox_max_x: 869, bbox_max_y: 801,
+            flags: 97, stem_v: 106
+        }
+        Standard14Font.Symbol => FontMetrics {
+            units_per_em: 1000, ascent: 800, descent: -200, line_gap: 0,
+            cap_height: 673, x_height: 500, italic_angle: 0.0,
+            bbox_min_x: -180, bbox_min_y: -293, bbox_max_x: 1090, bbox_max_y: 1010,
+            flags: 4, stem_v: 85
+        }
+        Standard14Font.ZapfDingbats => FontMetrics {
+            units_per_em: 1000, ascent: 800, descent: -200, line_gap: 0,
+            cap_height: 700, x_height: 500, italic_angle: 0.0,
+            bbox_min_x: -1, bbox_min_y: -143, bbox_max_x: 981, bbox_max_y: 820,
+            flags: 4, stem_v: 90
+        }
+    }
+}
+
+pub fn std14_unicode_to_winansi(cp: u32) -> Option<u8> {
+    if cp >= 0x20 && cp <= 0x7E {
+        return .Some(cp.to_u8())
+    }
+    if cp >= 0xA0 && cp <= 0xFF {
+        return .Some(cp.to_u8())
+    }
+    if cp == 0x20AC { return .Some(0x80) } // €
+    if cp == 0x201A { return .Some(0x82) } // ‚
+    if cp == 0x0192 { return .Some(0x83) } // ƒ
+    if cp == 0x201E { return .Some(0x84) } // „
+    if cp == 0x2026 { return .Some(0x85) } // …
+    if cp == 0x2020 { return .Some(0x86) } // †
+    if cp == 0x2021 { return .Some(0x87) } // ‡
+    if cp == 0x02C6 { return .Some(0x88) } // ˆ
+    if cp == 0x2030 { return .Some(0x89) } // ‰
+    if cp == 0x0160 { return .Some(0x8A) } // Š
+    if cp == 0x2039 { return .Some(0x8B) } // ‹
+    if cp == 0x0152 { return .Some(0x8C) } // Œ
+    if cp == 0x017D { return .Some(0x8E) } // Ž
+    if cp == 0x2018 { return .Some(0x91) } // ‘
+    if cp == 0x2019 { return .Some(0x92) } // ’
+    if cp == 0x201C { return .Some(0x93) } // “
+    if cp == 0x201D { return .Some(0x94) } // ”
+    if cp == 0x2022 { return .Some(0x95) } // •
+    if cp == 0x2013 { return .Some(0x96) } // –
+    if cp == 0x2014 { return .Some(0x97) } // —
+    if cp == 0x02DC { return .Some(0x98) } // ˜
+    if cp == 0x2122 { return .Some(0x99) } // ™
+    if cp == 0x0161 { return .Some(0x9A) } // š
+    if cp == 0x203A { return .Some(0x9B) } // ›
+    if cp == 0x0153 { return .Some(0x9C) } // œ
+    if cp == 0x017E { return .Some(0x9E) } // ž
+    if cp == 0x0178 { return .Some(0x9F) } // Ÿ
+    .None
+}
+
+// Adobe AFM exact widths for WinAnsi 32..255 (224 entries)
+priv const FONT_W_HELVETICA: [u16; 224] = [
+    // 32..47
+    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
+    // 48..63
+    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+    // 64..79
+    1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+    // 80..95
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+    // 96..111
+    333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
+    // 112..127
+    556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584, 350,
+    // 128..143 (WinAnsi 0x80..0x8F)
+    556, 350, 222, 556, 333, 1000, 556, 556, 333, 1000, 667, 333, 1000, 350, 611, 350,
+    // 144..159 (WinAnsi 0x90..0x9F)
+    350, 222, 222, 333, 333, 350, 556, 1000, 333, 1000, 500, 333, 944, 350, 500, 667,
+    // 160..175 (0xA0..0xAF)
+    278, 333, 556, 556, 556, 556, 260, 556, 333, 737, 370, 556, 584, 333, 737, 333,
+    // 176..191 (0xB0..0xBF)
+    400, 584, 333, 333, 333, 556, 537, 278, 333, 333, 365, 556, 834, 834, 834, 611,
+    // 192..207 (0xC0..0xCF)
+    667, 667, 667, 667, 667, 667, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278,
+    // 208..223 (0xD0..0xDF)
+    722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611,
+    // 224..239 (0xE0..0xEF)
+    556, 556, 556, 556, 556, 556, 889, 500, 556, 556, 556, 556, 278, 278, 278, 278,
+    // 240..255 (0xF0..0xFF)
+    556, 556, 556, 556, 556, 556, 556, 584, 611, 556, 556, 556, 556, 500, 556, 500
+]
+
+priv const FONT_W_HELVETICA_BOLD: [u16; 224] = [
+    // 32..47
+    278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278,
+    // 48..63
+    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611,
+    // 64..79
+    975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778,
+    // 80..95
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556,
+    // 96..111
+    333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611,
+    // 112..127
+    611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584, 350,
+    // 128..143
+    556, 350, 278, 556, 500, 1000, 556, 556, 333, 1000, 667, 333, 1000, 350, 611, 350,
+    // 144..159
+    350, 278, 278, 500, 500, 350, 556, 1000, 333, 1000, 556, 333, 944, 350, 500, 667,
+    // 160..175
+    278, 333, 556, 556, 556, 556, 280, 556, 333, 737, 370, 556, 584, 333, 737, 333,
+    // 176..191
+    400, 584, 333, 333, 333, 611, 556, 278, 333, 333, 365, 556, 834, 834, 834, 611,
+    // 192..207
+    722, 722, 722, 722, 722, 722, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278,
+    // 208..223
+    722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611,
+    // 224..239
+    556, 556, 556, 556, 556, 556, 889, 556, 556, 556, 556, 556, 278, 278, 278, 278,
+    // 240..255
+    611, 611, 611, 611, 611, 611, 611, 584, 611, 611, 611, 611, 611, 556, 611, 556
+]
+
+priv const FONT_W_TIMES_ROMAN: [u16; 224] = [
+    // 32..47
+    250, 333, 408, 500, 500, 833, 778, 180, 333, 333, 500, 564, 250, 333, 250, 278,
+    // 48..63
+    500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 278, 278, 564, 564, 564, 444,
+    // 64..79
+    921, 722, 667, 667, 722, 611, 556, 722, 722, 333, 389, 722, 611, 889, 722, 722,
+    // 80..95
+    556, 722, 667, 556, 611, 722, 722, 944, 722, 722, 611, 333, 278, 333, 469, 500,
+    // 96..111
+    333, 444, 500, 444, 500, 444, 333, 500, 500, 278, 278, 500, 278, 778, 500, 500,
+    // 112..127
+    500, 500, 333, 389, 278, 500, 500, 722, 500, 500, 444, 480, 200, 480, 541, 350,
+    // 128..143
+    500, 350, 333, 500, 444, 1000, 500, 500, 333, 1000, 556, 333, 889, 350, 611, 350,
+    // 144..159
+    350, 333, 333, 444, 444, 350, 500, 1000, 333, 980, 389, 333, 722, 350, 444, 722,
+    // 160..175
+    250, 333, 500, 500, 500, 500, 200, 500, 333, 760, 276, 500, 564, 333, 760, 333,
+    // 176..191
+    400, 564, 300, 300, 333, 500, 453, 250, 333, 300, 310, 500, 750, 750, 750, 444,
+    // 192..207
+    722, 722, 722, 722, 722, 722, 889, 667, 611, 611, 611, 611, 333, 333, 333, 333,
+    // 208..223
+    722, 722, 722, 722, 722, 722, 722, 564, 722, 722, 722, 722, 722, 722, 556, 500,
+    // 224..239
+    444, 444, 444, 444, 444, 444, 667, 444, 444, 444, 444, 444, 278, 278, 278, 278,
+    // 240..255
+    500, 500, 500, 500, 500, 500, 500, 564, 500, 500, 500, 500, 500, 500, 500, 500
+]
+
+priv const FONT_W_TIMES_BOLD: [u16; 224] = [
+    // 32..47
+    250, 333, 555, 500, 500, 1000, 833, 278, 333, 333, 500, 570, 250, 333, 250, 278,
+    // 48..63
+    500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 333, 333, 570, 570, 570, 500,
+    // 64..79
+    930, 722, 667, 722, 722, 667, 611, 778, 778, 389, 500, 778, 667, 944, 722, 778,
+    // 80..95
+    611, 778, 722, 556, 667, 722, 722, 1000, 722, 722, 667, 333, 278, 333, 581, 500,
+    // 96..111
+    333, 500, 556, 444, 556, 444, 333, 500, 556, 278, 333, 556, 278, 833, 556, 500,
+    // 112..127
+    556, 556, 444, 389, 333, 556, 500, 722, 500, 500, 444, 394, 220, 394, 520, 350,
+    // 128..143
+    500, 350, 333, 500, 500, 1000, 500, 500, 333, 1000, 556, 333, 1000, 350, 667, 350,
+    // 144..159
+    350, 333, 333, 500, 500, 350, 500, 1000, 333, 1000, 389, 333, 722, 350, 444, 722,
+    // 160..175
+    250, 333, 500, 500, 500, 500, 220, 500, 333, 747, 300, 500, 570, 333, 747, 333,
+    // 176..191
+    400, 570, 300, 300, 333, 556, 540, 250, 333, 300, 330, 500, 750, 750, 750, 500,
+    // 192..207
+    722, 722, 722, 722, 722, 722, 1000, 722, 667, 667, 667, 667, 389, 389, 389, 389,
+    // 208..223
+    722, 722, 778, 778, 778, 778, 778, 570, 778, 722, 722, 722, 722, 722, 611, 556,
+    // 224..239
+    500, 500, 500, 500, 500, 500, 722, 444, 444, 444, 444, 444, 278, 278, 278, 278,
+    // 240..255
+    500, 556, 500, 500, 500, 500, 500, 570, 500, 556, 556, 556, 556, 500, 556, 500
+]
+
+priv const FONT_W_TIMES_ITALIC: [u16; 224] = [
+    // 32..47
+    250, 333, 420, 500, 500, 833, 778, 214, 333, 333, 500, 675, 250, 333, 250, 278,
+    // 48..63
+    500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 333, 333, 675, 675, 675, 500,
+    // 64..79
+    920, 611, 611, 667, 722, 611, 611, 722, 722, 333, 444, 667, 556, 833, 667, 722,
+    // 80..95
+    611, 722, 611, 500, 556, 722, 611, 833, 611, 556, 556, 389, 278, 389, 422, 500,
+    // 96..111
+    333, 500, 500, 444, 500, 444, 278, 500, 500, 278, 278, 444, 278, 722, 500, 500,
+    // 112..127
+    500, 500, 389, 389, 278, 500, 444, 667, 444, 444, 389, 400, 275, 400, 541, 350,
+    // 128..143
+    500, 350, 333, 500, 556, 889, 500, 500, 333, 1000, 500, 333, 944, 350, 556, 350,
+    // 144..159
+    350, 333, 333, 556, 556, 350, 500, 889, 333, 980, 389, 333, 667, 350, 389, 556,
+    // 160..175
+    250, 389, 500, 500, 500, 500, 275, 500, 333, 760, 276, 500, 675, 333, 760, 333,
+    // 176..191
+    400, 675, 300, 300, 333, 500, 523, 250, 333, 300, 310, 500, 750, 750, 750, 500,
+    // 192..207
+    611, 611, 611, 611, 611, 611, 889, 667, 611, 611, 611, 611, 333, 333, 333, 333,
+    // 208..223
+    722, 667, 722, 722, 722, 722, 722, 675, 722, 722, 722, 722, 722, 556, 611, 500,
+    // 224..239
+    500, 500, 500, 500, 500, 500, 667, 444, 444, 444, 444, 444, 278, 278, 278, 278,
+    // 240..255
+    500, 500, 500, 500, 500, 500, 500, 675, 500, 500, 500, 500, 500, 444, 500, 444
+]
+
+priv const FONT_W_TIMES_BOLD_ITALIC: [u16; 224] = [
+    // 32..47
+    250, 389, 555, 500, 500, 833, 778, 278, 333, 333, 500, 570, 250, 333, 250, 278,
+    // 48..63
+    500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 333, 333, 570, 570, 570, 500,
+    // 64..79
+    832, 667, 667, 667, 722, 667, 667, 722, 778, 389, 500, 667, 611, 889, 722, 722,
+    // 80..95
+    611, 722, 667, 556, 611, 722, 667, 889, 667, 611, 611, 333, 278, 333, 570, 500,
+    // 96..111
+    333, 500, 500, 444, 500, 444, 333, 500, 556, 278, 278, 500, 278, 778, 556, 500,
+    // 112..127
+    500, 500, 389, 389, 278, 556, 444, 667, 500, 444, 389, 348, 220, 348, 570, 350,
+    // 128..143
+    500, 350, 333, 500, 500, 1000, 500, 500, 333, 1000, 556, 333, 944, 350, 611, 350,
+    // 144..159
+    350, 333, 333, 500, 500, 350, 500, 1000, 333, 1000, 389, 333, 722, 350, 389, 611,
+    // 160..175
+    250, 389, 500, 500, 500, 500, 220, 500, 333, 747, 266, 500, 606, 333, 747, 333,
+    // 176..191
+    400, 570, 300, 300, 333, 576, 500, 250, 333, 300, 300, 500, 750, 750, 750, 500,
+    // 192..207
+    667, 667, 667, 667, 667, 667, 944, 667, 667, 667, 667, 667, 389, 389, 389, 389,
+    // 208..223
+    722, 722, 722, 722, 722, 722, 722, 570, 722, 722, 722, 722, 722, 611, 611, 500,
+    // 224..239
+    500, 500, 500, 500, 500, 500, 722, 444, 444, 444, 444, 444, 278, 278, 278, 278,
+    // 240..255
+    500, 556, 500, 500, 500, 500, 500, 570, 500, 556, 556, 556, 556, 444, 500, 444
+]
+
+pub fn std14_glyph_width(font: Standard14Font, cp: u32) -> u16 {
+    if cp == 9 { // tab -> 4 spaces
+        return std14_glyph_width(font, 32) * 4
+    }
+    if cp < 32 {
+        return 0
+    }
+    match font {
+        Standard14Font.Courier | Standard14Font.CourierBold
+            | Standard14Font.CourierOblique | Standard14Font.CourierBoldOblique => {
+            return 600
+        }
+        Standard14Font.Symbol => {
+            if cp == 32 { return 250 }
+            return 556
+        }
+        Standard14Font.ZapfDingbats => {
+            if cp == 32 { return 278 }
+            return 788
+        }
+        _ => {}
+    }
+
+    let win_byte: u8 = if std14_unicode_to_winansi(cp) is .Some(b) {
+        b
+    } else if cp == 0x011E || cp == 0x011F { // Ğ/ğ -> G/g width approximation
+        if cp == 0x011E { 71 } else { 103 }
+    } else if cp == 0x0130 || cp == 0x0131 { // İ/ı -> I/i
+        if cp == 0x0130 { 73 } else { 105 }
+    } else if cp == 0x015E || cp == 0x015F { // Ş/ş -> S/s
+        if cp == 0x015E { 83 } else { 115 }
+    } else if cp == 0x20BA { // ₺
+        55
+    } else {
+        63 // '?'
+    }
+
+    let idx = if win_byte >= 32 { (win_byte - 32).to_u64() } else { 0u64 }
+    match font {
+        Standard14Font.Helvetica | Standard14Font.HelveticaOblique => FONT_W_HELVETICA[idx]
+        Standard14Font.HelveticaBold | Standard14Font.HelveticaBoldOblique => FONT_W_HELVETICA_BOLD[idx]
+        Standard14Font.TimesRoman => FONT_W_TIMES_ROMAN[idx]
+        Standard14Font.TimesBold => FONT_W_TIMES_BOLD[idx]
+        Standard14Font.TimesItalic => FONT_W_TIMES_ITALIC[idx]
+        Standard14Font.TimesBoldItalic => FONT_W_TIMES_BOLD_ITALIC[idx]
+        _ => 556
+    }
+}
+
+// ============================================================================
+// Pure-Blood TrueType (.ttf) Parser
+// ============================================================================
+
+@derive(Copy, Eq, Show)
+pub struct TtfTableRecord {
+    pub tag: u32
+    pub checksum: u32
+    pub offset: u32
+    pub length: u32
+}
+
+@derive(Copy)
+pub struct CmapFmt4Segment {
+    pub start_code: u16
+    pub end_code: u16
+    pub id_delta: i16
+    pub id_range_offset: u16
+    pub range_pos: u32
+}
+
+@derive(Copy)
+pub struct CmapFmt12Group {
+    pub start_char: u32
+    pub end_char: u32
+    pub start_glyph: u32
+}
+
+pub struct ParsedTrueType {
+    pub raw_bytes: Vec<u8>
+    pub tables: Vec<TtfTableRecord>
+    pub family_name: str
+    pub ps_name: str
+    pub units_per_em: u16
+    pub index_to_loc_format: i16
+    pub num_glyphs: u16
+    pub number_of_hmetrics: u16
+    pub weight_class: u16
+    pub is_italic: bool
+    pub metrics: FontMetrics
+    pub advance_widths: Vec<u16>
+    pub lsbs: Vec<i16>
+    pub glyph_offsets: Vec<u32>
+    pub glyf_offset: u32
+    pub glyf_length: u32
+    pub cmap_fmt4: Vec<CmapFmt4Segment>
+    pub cmap_fmt12: Vec<CmapFmt12Group>
+    pub cmap_fmt0: Vec<u8>
+    pub kern_pairs: Map<u32, i16>
+}
+
+priv fn font_tag(a: u8, b: u8, c: u8, d: u8) -> u32 {
+    (a.to_u32() << 24) | (b.to_u32() << 16) | (c.to_u32() << 8) | d.to_u32()
+}
+
+priv fn font_u16_be(b: [u8], off: u64) -> u16 {
+    (b[off].to_u16() << 8) | b[off + 1].to_u16()
+}
+
+priv fn font_i16_be(b: [u8], off: u64) -> i16 {
+    let u = font_u16_be(b, off)
+    if u >= 0x8000u16 {
+        (u.to_i32() - 65536).to_i16()
+    } else {
+        u.to_i16()
+    }
+}
+
+priv fn font_u32_be(b: [u8], off: u64) -> u32 {
+    (b[off].to_u32() << 24)
+        | (b[off + 1].to_u32() << 16)
+        | (b[off + 2].to_u32() << 8)
+        | b[off + 3].to_u32()
+}
+
+priv fn font_i32_be(b: [u8], off: u64) -> i32 {
+    let u = font_u32_be(b, off)
+    if u >= 0x8000_0000u32 {
+        (u.to_i64() - 4294967296).to_i32()
+    } else {
+        u.to_i32()
+    }
+}
+
+priv fn font_find_table(tables: [TtfTableRecord], tag: u32) -> Option<TtfTableRecord> {
+    for i in 0..tables.len() {
+        if tables[i].tag == tag {
+            return .Some(tables[i])
+        }
+    }
+    .None
+}
+
+priv fn font_scale_1000(val: i16, upem: u16) -> i16 {
+    if upem == 0 {
+        return val
+    }
+    let scaled = (val.to_f64() * 1000.0) / upem.to_f64()
+    std.f64.round(scaled).to_i16()
+}
+
+priv fn font_scale_width_1000(adv: u16, upem: u16) -> u16 {
+    if upem == 0 {
+        return adv
+    }
+    let scaled = (adv.to_f64() * 1000.0) / upem.to_f64()
+    let r = std.f64.round(scaled)
+    if r < 0.0 { 0 } else if r > 65535.0 { 65535 } else { r.to_u16() }
+}
+
+priv fn font_decode_utf16be(b: [u8], off: u64, len: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(len)
+    let i: u64 = 0
+    while i + 1 < len && off + i + 1 < b.len() {
+        let cu = font_u16_be(b, off + i).to_u32()
+        if cu >= 0x20 && cu < 0xD800 || cu >= 0xE000 {
+            let _ = out.push_scalar(cu)
+        }
+        i += 2
+    }
+    out.into_str_lossy()
+}
+
+priv fn font_decode_macroman_ascii(b: [u8], off: u64, len: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(len)
+    for i in 0..len {
+        if off + i < b.len() {
+            let ch = b[off + i]
+            if ch >= 0x20 && ch < 0x7F {
+                out.push_byte(ch)
+            }
+        }
+    }
+    out.into_str_lossy()
+}
+
+priv fn font_parse_name_table(b: [u8], rec: TtfTableRecord) -> (str, str) {
+    let off = rec.offset.to_u64()
+    let len = rec.length.to_u64()
+    if len < 6 || off + len > b.len() {
+        return ("", "")
+    }
+    let count = font_u16_be(b, off + 2).to_u64()
+    let str_off = off + font_u16_be(b, off + 4).to_u64()
+    let family = ""
+    let ps = ""
+    for i in 0..count {
+        let r_off = off + 6 + i * 12
+        if r_off + 12 > off + len {
+            break
+        }
+        let pid = font_u16_be(b, r_off)
+        let eid = font_u16_be(b, r_off + 2)
+        let name_id = font_u16_be(b, r_off + 6)
+        let slen = font_u16_be(b, r_off + 8).to_u64()
+        let soff = str_off + font_u16_be(b, r_off + 10).to_u64()
+        if soff + slen > b.len() {
+            continue
+        }
+        if name_id == 1 || name_id == 6 {
+            let decoded = if pid == 3 && (eid == 1 || eid == 10) {
+                font_decode_utf16be(b, soff, slen)
+            } else if pid == 0 {
+                font_decode_utf16be(b, soff, slen)
+            } else if pid == 1 && eid == 0 {
+                font_decode_macroman_ascii(b, soff, slen)
+            } else {
+                ""
+            }
+            if !decoded.is_empty() {
+                if name_id == 1 && (family.is_empty() || pid == 3) {
+                    family = decoded
+                } else if name_id == 6 && (ps.is_empty() || pid == 3) {
+                    ps = decoded
+                }
+            }
+        }
+    }
+    (family, ps)
+}
+
+priv fn font_parse_cmap(
+    b: [u8],
+    rec: TtfTableRecord,
+    mut fmt4: Vec<CmapFmt4Segment>,
+    mut fmt12: Vec<CmapFmt12Group>,
+    mut fmt0: Vec<u8>,
+) fails { PdfError } {
+    let off = rec.offset.to_u64()
+    let len = rec.length.to_u64()
+    if len < 4 || off + len > b.len() {
+        fail PdfError { message: "truncated TTF cmap table" }
+    }
+    let num_tables = font_u16_be(b, off + 2).to_u64()
+
+    let best_fmt12_off: u64 = 0
+    let best_fmt4_off: u64 = 0
+    let best_fmt0_off: u64 = 0
+    let best_fmt4_prio: u32 = 0
+    let best_fmt12_prio: u32 = 0
+
+    for i in 0..num_tables {
+        let e_off = off + 4 + i * 8
+        if e_off + 8 > off + len {
+            break
+        }
+        let pid = font_u16_be(b, e_off)
+        let eid = font_u16_be(b, e_off + 2)
+        let sub_rel = font_u32_be(b, e_off + 4).to_u64()
+        let sub_off = off + sub_rel
+        if sub_off + 4 > b.len() {
+            continue
+        }
+        let format = font_u16_be(b, sub_off)
+        if format == 12 {
+            let prio: u32 = if pid == 3 && eid == 10 { 3 } else if pid == 0 && eid == 4 { 2 } else { 1 }
+            if prio > best_fmt12_prio {
+                best_fmt12_prio = prio
+                best_fmt12_off = sub_off
+            }
+        } else if format == 4 {
+            let prio: u32 = if pid == 3 && eid == 1 { 3 } else if pid == 0 && eid == 3 { 2 } else { 1 }
+            if prio > best_fmt4_prio {
+                best_fmt4_prio = prio
+                best_fmt4_off = sub_off
+            }
+        } else if format == 0 && best_fmt0_off == 0 {
+            best_fmt0_off = sub_off
+        }
+    }
+
+    if best_fmt12_off > 0 && best_fmt12_off + 16 <= b.len() {
+        let num_groups = font_u32_be(b, best_fmt12_off + 12).to_u64()
+        let g_start = best_fmt12_off + 16
+        for i in 0..num_groups {
+            let goff = g_start + i * 12
+            if goff + 12 > b.len() {
+                break
+            }
+            fmt12.push(CmapFmt12Group {
+                start_char: font_u32_be(b, goff)
+                end_char: font_u32_be(b, goff + 4)
+                start_glyph: font_u32_be(b, goff + 8)
+            })
+        }
+    }
+
+    if best_fmt4_off > 0 && best_fmt4_off + 14 <= b.len() {
+        let seg_count_x2 = font_u16_be(b, best_fmt4_off + 6).to_u64()
+        let seg_count = seg_count_x2 / 2
+        let end_off = best_fmt4_off + 14
+        let start_off = end_off + seg_count_x2 + 2
+        let delta_off = start_off + seg_count_x2
+        let range_off = delta_off + seg_count_x2
+        if range_off + seg_count_x2 <= b.len() {
+            for i in 0..seg_count {
+                let ec = font_u16_be(b, end_off + i * 2)
+                let sc = font_u16_be(b, start_off + i * 2)
+                let delta = font_i16_be(b, delta_off + i * 2)
+                let ro = font_u16_be(b, range_off + i * 2)
+                fmt4.push(CmapFmt4Segment {
+                    start_code: sc
+                    end_code: ec
+                    id_delta: delta
+                    id_range_offset: ro
+                    range_pos: (range_off + i * 2).to_u32()
+                })
+            }
+        }
+    }
+
+    if best_fmt0_off > 0 && best_fmt0_off + 262 <= b.len() {
+        for i in 0u64..256u64 {
+            fmt0.push(b[best_fmt0_off + 6 + i])
+        }
+    }
+}
+
+priv fn font_parse_kern(b: [u8], rec: TtfTableRecord) -> Map<u32, i16> {
+    let pairs = Map.new<u32, i16>()
+    let off = rec.offset.to_u64()
+    let len = rec.length.to_u64()
+    if len < 4 || off + len > b.len() {
+        return pairs
+    }
+    let version = font_u16_be(b, off)
+    if version != 0 {
+        return pairs
+    }
+    let n_tables = font_u16_be(b, off + 2).to_u64()
+    let pos = off + 4
+    for _ in 0..n_tables {
+        if pos + 6 > off + len {
+            break
+        }
+        let sub_len = font_u16_be(b, pos + 2).to_u64()
+        let coverage = font_u16_be(b, pos + 4)
+        let format = (coverage >> 8) & 0xFFu16
+        let is_horizontal = (coverage & 1u16) != 0
+        let is_cross = (coverage & 4u16) != 0
+        if format == 0 && is_horizontal && !is_cross && pos + 14 <= off + len {
+            let n_pairs = font_u16_be(b, pos + 6).to_u64()
+            let p_off = pos + 14
+            for k in 0..n_pairs {
+                let entry_off = p_off + k * 6
+                if entry_off + 6 > off + len || entry_off + 6 > b.len() {
+                    break
+                }
+                let left = font_u16_be(b, entry_off).to_u32()
+                let right = font_u16_be(b, entry_off + 2).to_u32()
+                let val = font_i16_be(b, entry_off + 4)
+                if val != 0 {
+                    pairs.insert((left << 16) | right, val)
+                }
+            }
+        }
+        if sub_len < 6 {
+            break
+        }
+        pos += sub_len
+    }
+    pairs
+}
+
+pub fn parse_truetype(bytes: Vec<u8>) -> ParsedTrueType fails { PdfError } {
+    let b = bytes.view_of()
+    if b.len() < 12 {
+        fail PdfError { message: "TTF data too short" }
+    }
+    let sfnt = font_u32_be(b, 0)
+    // TrueType (0x00010000 or 'true'), OpenType CFF ('OTTO' rejected for glyf subsetting unless TrueType)
+    if sfnt != 0x0001_0000u32 && sfnt != 0x7472_7565u32 {
+        fail PdfError { message: "unsupported SFNT version (expected TrueType .ttf)" }
+    }
+    let num_tables = font_u16_be(b, 4).to_u64()
+    if 12 + num_tables * 16 > b.len() {
+        fail PdfError { message: "truncated TTF table directory" }
+    }
+
+    let tables: Vec<TtfTableRecord> = Vec.with_capacity<TtfTableRecord>(num_tables)
+    for i in 0..num_tables {
+        let toff = 12 + i * 16
+        let tag = font_u32_be(b, toff)
+        let checksum = font_u32_be(b, toff + 4)
+        let offset = font_u32_be(b, toff + 8)
+        let length = font_u32_be(b, toff + 12)
+        tables.push(TtfTableRecord { tag, checksum, offset, length })
+    }
+
+    let tv = tables.view_of()
+    let head_rec = font_find_table(tv, font_tag(104, 101, 97, 100)) // head
+    let .Some(head) = head_rec else {
+        fail PdfError { message: "TTF missing required 'head' table" }
+    }
+    let hhea_rec = font_find_table(tv, font_tag(104, 104, 101, 97)) // hhea
+    let .Some(hhea) = hhea_rec else {
+        fail PdfError { message: "TTF missing required 'hhea' table" }
+    }
+    let maxp_rec = font_find_table(tv, font_tag(109, 97, 120, 112)) // maxp
+    let .Some(maxp) = maxp_rec else {
+        fail PdfError { message: "TTF missing required 'maxp' table" }
+    }
+    let hmtx_rec = font_find_table(tv, font_tag(104, 109, 116, 120)) // hmtx
+    let .Some(hmtx) = hmtx_rec else {
+        fail PdfError { message: "TTF missing required 'hmtx' table" }
+    }
+    let cmap_rec = font_find_table(tv, font_tag(99, 109, 97, 112)) // cmap
+    let .Some(cmap) = cmap_rec else {
+        fail PdfError { message: "TTF missing required 'cmap' table" }
+    }
+    let loca_rec = font_find_table(tv, font_tag(108, 111, 99, 97)) // loca
+    let .Some(loca) = loca_rec else {
+        fail PdfError { message: "TTF missing required 'loca' table" }
+    }
+    let glyf_rec = font_find_table(tv, font_tag(103, 108, 121, 102)) // glyf
+    let .Some(glyf) = glyf_rec else {
+        fail PdfError { message: "TTF missing required 'glyf' table" }
+    }
+
+    // Parse head (54 bytes)
+    let ho = head.offset.to_u64()
+    if head.length < 54 || ho + 54 > b.len() {
+        fail PdfError { message: "truncated TTF 'head' table" }
+    }
+    let units_per_em = font_u16_be(b, ho + 18)
+    if units_per_em == 0 {
+        fail PdfError { message: "invalid TTF unitsPerEm = 0" }
+    }
+    let bbox_min_x = font_i16_be(b, ho + 36)
+    let bbox_min_y = font_i16_be(b, ho + 38)
+    let bbox_max_x = font_i16_be(b, ho + 40)
+    let bbox_max_y = font_i16_be(b, ho + 42)
+    let mac_style = font_u16_be(b, ho + 44)
+    let index_to_loc_format = font_i16_be(b, ho + 50)
+
+    // Parse hhea (36 bytes)
+    let hho = hhea.offset.to_u64()
+    if hhea.length < 36 || hho + 36 > b.len() {
+        fail PdfError { message: "truncated TTF 'hhea' table" }
+    }
+    let ascent = font_i16_be(b, hho + 4)
+    let descent = font_i16_be(b, hho + 6)
+    let line_gap = font_i16_be(b, hho + 8)
+    let number_of_hmetrics = font_u16_be(b, hho + 34)
+
+    // Parse maxp (at least 6 bytes)
+    let mo = maxp.offset.to_u64()
+    if maxp.length < 6 || mo + 6 > b.len() {
+        fail PdfError { message: "truncated TTF 'maxp' table" }
+    }
+    let num_glyphs = font_u16_be(b, mo + 4)
+    if num_glyphs == 0 {
+        fail PdfError { message: "TTF has 0 glyphs" }
+    }
+
+    // Optional OS/2 table
+    let cap_height: i16 = (ascent.to_i32() * 7 / 10).to_i16()
+    let x_height: i16 = (ascent.to_i32() / 2).to_i16()
+    let weight_class: u16 = if (mac_style & 1u16) != 0 { 700 } else { 400 }
+    let os2_italic = (mac_style & 2u16) != 0
+    let stem_v: i16 = if (mac_style & 1u16) != 0 { 130 } else { 80 }
+    if font_find_table(tv, font_tag(79, 83, 47, 50)) is .Some(os2) { // OS/2
+        let oo = os2.offset.to_u64()
+        let ol = os2.length.to_u64()
+        if ol >= 78 && oo + ol <= b.len() {
+            let os2_ver = font_u16_be(b, oo)
+            let wc = font_u16_be(b, oo + 4)
+            if wc >= 100 && wc <= 1000 {
+                weight_class = wc
+            }
+            if weight_class >= 600 {
+                stem_v = 135
+            }
+            let fs_sel = font_u16_be(b, oo + 62)
+            if (fs_sel & 1u16) != 0 {
+                os2_italic = true
+            }
+            if (fs_sel & 32u16) != 0 && weight_class < 600 {
+                weight_class = 700
+            }
+            if os2_ver >= 2 && ol >= 90 {
+                let sxh = font_i16_be(b, oo + 86)
+                let sch = font_i16_be(b, oo + 88)
+                if sxh > 0 { x_height = sxh }
+                if sch > 0 { cap_height = sch }
+            }
+        }
+    }
+
+    // Optional post table
+    let italic_angle: f64 = 0.0
+    let is_fixed_pitch = false
+    if font_find_table(tv, font_tag(112, 111, 115, 116)) is .Some(post) { // post
+        let po = post.offset.to_u64()
+        if post.length >= 16 && po + 16 <= b.len() {
+            let fixed = font_i32_be(b, po + 4)
+            italic_angle = fixed.to_f64() / 65536.0
+            is_fixed_pitch = font_u32_be(b, po + 12) != 0
+        }
+    }
+
+    // Optional name table
+    let family_name = ""
+    let ps_name = ""
+    if font_find_table(tv, font_tag(110, 97, 109, 101)) is .Some(name_rec) { // name
+        let (fam, psn) = font_parse_name_table(b, name_rec)
+        family_name = fam
+        ps_name = psn
+    }
+
+    // Parse hmtx
+    let hm_off = hmtx.offset.to_u64()
+    let ng = num_glyphs.to_u64()
+    let nhm = number_of_hmetrics.to_u64()
+    let advance_widths = Vec.filled<u16>(ng, 0)
+    let lsbs = Vec.filled<i16>(ng, 0)
+    let last_adv: u16 = 0
+    for i in 0..ng {
+        if i < nhm {
+            let entry_off = hm_off + i * 4
+            if entry_off + 4 <= b.len() {
+                last_adv = font_u16_be(b, entry_off)
+                advance_widths[i] = last_adv
+                lsbs[i] = font_i16_be(b, entry_off + 2)
+            }
+        } else {
+            advance_widths[i] = last_adv
+            let lsb_off = hm_off + nhm * 4 + (i - nhm) * 2
+            if lsb_off + 2 <= b.len() {
+                lsbs[i] = font_i16_be(b, lsb_off)
+            }
+        }
+    }
+
+    // Parse loca (short or long format)
+    let lo = loca.offset.to_u64()
+    let glyph_offsets = Vec.filled<u32>(ng + 1, 0)
+    if index_to_loc_format == 0 {
+        for i in 0..(ng + 1) {
+            let pos = lo + i * 2
+            if pos + 2 <= b.len() {
+                glyph_offsets[i] = font_u16_be(b, pos).to_u32() * 2
+            }
+        }
+    } else {
+        for i in 0..(ng + 1) {
+            let pos = lo + i * 4
+            if pos + 4 <= b.len() {
+                glyph_offsets[i] = font_u32_be(b, pos)
+            }
+        }
+    }
+
+    // Parse cmap
+    let cmap_fmt4: Vec<CmapFmt4Segment> = []
+    let cmap_fmt12: Vec<CmapFmt12Group> = []
+    let cmap_fmt0: Vec<u8> = []
+    font_parse_cmap(b, cmap, mut cmap_fmt4, mut cmap_fmt12, mut cmap_fmt0)?
+
+    // Optional kern table
+    let kern_pairs = if font_find_table(tv, font_tag(107, 101, 114, 110)) is .Some(kern_rec) {
+        font_parse_kern(b, kern_rec)
+    } else {
+        Map.new<u32, i16>()
+    }
+
+    let is_italic = os2_italic || italic_angle != 0.0
+    let flags: u32 = 32u32
+        | (if is_fixed_pitch { 1u32 } else { 0u32 })
+        | (if is_italic { 64u32 } else { 0u32 })
+
+    // Normalized 1000-unit FontMetrics
+    let metrics = FontMetrics {
+        units_per_em: 1000
+        ascent: font_scale_1000(ascent, units_per_em)
+        descent: font_scale_1000(descent, units_per_em)
+        line_gap: font_scale_1000(line_gap, units_per_em)
+        cap_height: font_scale_1000(cap_height, units_per_em)
+        x_height: font_scale_1000(x_height, units_per_em)
+        italic_angle
+        bbox_min_x: font_scale_1000(bbox_min_x, units_per_em)
+        bbox_min_y: font_scale_1000(bbox_min_y, units_per_em)
+        bbox_max_x: font_scale_1000(bbox_max_x, units_per_em)
+        bbox_max_y: font_scale_1000(bbox_max_y, units_per_em)
+        flags
+        stem_v
+    }
+
+    ParsedTrueType {
+        raw_bytes: bytes.clone()
+        tables
+        family_name
+        ps_name
+        units_per_em
+        index_to_loc_format
+        num_glyphs
+        number_of_hmetrics
+        weight_class
+        is_italic
+        metrics
+        advance_widths
+        lsbs
+        glyph_offsets
+        glyf_offset: glyf.offset
+        glyf_length: glyf.length
+        cmap_fmt4
+        cmap_fmt12
+        cmap_fmt0
+        kern_pairs
+    }
+}
+
+@overflow(wrap)
+pub fn ttf_cmap_lookup(ttf: ParsedTrueType, cp: u32) -> u16 {
+    // 1. Format 12 (full Unicode, binary search)
+    if !ttf.cmap_fmt12.is_empty() {
+        let lo: u64 = 0
+        let hi: u64 = ttf.cmap_fmt12.len()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let g = ttf.cmap_fmt12[mid]
+            if cp < g.start_char {
+                hi = mid
+            } else if cp > g.end_char {
+                lo = mid + 1
+            } else {
+                let gid = g.start_glyph + (cp - g.start_char)
+                return if gid < ttf.num_glyphs.to_u32() { gid.to_u16() } else { 0 }
+            }
+        }
+        return 0
+    }
+
+    // 2. Format 4 (BMP, binary search)
+    if cp <= 0xFFFF && !ttf.cmap_fmt4.is_empty() {
+        let c16 = cp.to_u16()
+        let lo: u64 = 0
+        let hi: u64 = ttf.cmap_fmt4.len()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let seg = ttf.cmap_fmt4[mid]
+            if c16 > seg.end_code {
+                lo = mid + 1
+            } else if c16 < seg.start_code {
+                hi = mid
+            } else {
+                if seg.id_range_offset == 0 {
+                    let gid = (c16.to_i32() + seg.id_delta.to_i32()) & 0xFFFF
+                    return if gid.to_u32() < ttf.num_glyphs.to_u32() { gid.to_u16() } else { 0 }
+                } else {
+                    let idx_off = seg.range_pos.to_u64()
+                        + seg.id_range_offset.to_u64()
+                        + (c16 - seg.start_code).to_u64() * 2
+                    if idx_off + 2 <= ttf.raw_bytes.len() {
+                        let raw_gid = font_u16_be(ttf.raw_bytes.view_of(), idx_off)
+                        if raw_gid == 0 {
+                            return 0
+                        }
+                        let gid = (raw_gid.to_i32() + seg.id_delta.to_i32()) & 0xFFFF
+                        return if gid.to_u32() < ttf.num_glyphs.to_u32() { gid.to_u16() } else { 0 }
+                    }
+                    return 0
+                }
+            }
+        }
+        return 0
+    }
+
+    // 3. Format 0 fallback
+    if cp < 256 && ttf.cmap_fmt0.len() == 256 {
+        return ttf.cmap_fmt0[cp.to_u64()].to_u16()
+    }
+
+    0
+}
+
+pub fn ttf_glyph_advance_1000(ttf: ParsedTrueType, orig_gid: u16) -> u16 {
+    let idx = orig_gid.to_u64()
+    if idx < ttf.advance_widths.len() {
+        font_scale_width_1000(ttf.advance_widths[idx], ttf.units_per_em)
+    } else {
+        500
+    }
+}
+
+pub fn ttf_kerning_1000(ttf: ParsedTrueType, left_gid: u16, right_gid: u16) -> f64 {
+    let key = (left_gid.to_u32() << 16) | right_gid.to_u32()
+    if ttf.kern_pairs.lookup(key) is .Some(kv) {
+        (kv.to_f64() * 1000.0) / ttf.units_per_em.to_f64()
+    } else {
+        0.0
+    }
+}
+
+// ============================================================================
+// Pure-Blood TrueType Subsetter (Composite Glyphs, Checksums, Compact GIDs)
+// ============================================================================
+
+pub struct SubsetTrueTypeResult {
+    pub ttf_bytes: Vec<u8>
+    pub old_to_new: Map<u16, u16>
+    pub widths: Vec<GlyphWidthEntry>
+    pub to_unicode_entries: Vec<GlyphUnicodeEntry>
+    pub to_unicode_cmap: str
+}
+
+// Extract direct component GIDs if orig_gid is a composite glyph in glyf
+priv fn font_composite_components(ttf: ParsedTrueType, orig_gid: u16) -> Vec<u16> {
+    let comps: Vec<u16> = []
+    let idx = orig_gid.to_u64()
+    if idx + 1 >= ttf.glyph_offsets.len() {
+        return comps
+    }
+    let g_start = ttf.glyph_offsets[idx].to_u64()
+    let g_end = ttf.glyph_offsets[idx + 1].to_u64()
+    if g_end <= g_start || g_end - g_start < 10 {
+        return comps
+    }
+    let abs_start = ttf.glyf_offset.to_u64() + g_start
+    let abs_end = ttf.glyf_offset.to_u64() + g_end
+    let b = ttf.raw_bytes.view_of()
+    if abs_end > b.len() {
+        return comps
+    }
+    let num_contours = font_i16_be(b, abs_start)
+    if num_contours >= 0 {
+        return comps
+    }
+
+    let pos = abs_start + 10
+    while pos + 4 <= abs_end {
+        let flags = font_u16_be(b, pos)
+        let comp_gid = font_u16_be(b, pos + 2)
+        comps.push(comp_gid)
+        pos += 4
+
+        // ARG_1_AND_2_ARE_WORDS (0x0001)
+        if (flags & 0x0001u16) != 0 {
+            pos += 4
+        } else {
+            pos += 2
+        }
+        // WE_HAVE_A_SCALE (0x0008), AN_X_AND_Y_SCALE (0x0040), TWO_BY_TWO (0x0080)
+        if (flags & 0x0008u16) != 0 {
+            pos += 2
+        } else if (flags & 0x0040u16) != 0 {
+            pos += 4
+        } else if (flags & 0x0080u16) != 0 {
+            pos += 8
+        }
+        // MORE_COMPONENTS (0x0020)
+        if (flags & 0x0020u16) == 0 {
+            break
+        }
+    }
+    comps
+}
+
+// Copy a glyph's raw glyf bytes, rewriting composite component GIDs via old_to_new
+priv fn font_rewrite_glyph_bytes(
+    ttf: ParsedTrueType,
+    orig_gid: u16,
+    old_to_new: Map<u16, u16>,
+    mut out: std.bytes.Bytes,
+) {
+    let idx = orig_gid.to_u64()
+    if idx + 1 >= ttf.glyph_offsets.len() {
+        return
+    }
+    let g_start = ttf.glyph_offsets[idx].to_u64()
+    let g_end = ttf.glyph_offsets[idx + 1].to_u64()
+    if g_end <= g_start {
+        return
+    }
+    let abs_start = ttf.glyf_offset.to_u64() + g_start
+    let abs_end = ttf.glyf_offset.to_u64() + g_end
+    let b = ttf.raw_bytes.view_of()
+    if abs_end > b.len() {
+        return
+    }
+    let out_start = out.len()
+    out.push_bytes(b[abs_start..abs_end])
+
+    if g_end - g_start >= 10 {
+        let num_contours = font_i16_be(b, abs_start)
+        if num_contours < 0 {
+            let rel: u64 = 10
+            let glen = g_end - g_start
+            while rel + 4 <= glen {
+                let flags = font_u16_be(b, abs_start + rel)
+                let old_comp = font_u16_be(b, abs_start + rel + 2)
+                let new_comp: u16 = if old_to_new.lookup(old_comp) is .Some(ng) { ng } else { 0 }
+                out.put_u16_be(out_start + rel + 2, new_comp)
+                rel += 4
+                if (flags & 0x0001u16) != 0 {
+                    rel += 4
+                } else {
+                    rel += 2
+                }
+                if (flags & 0x0008u16) != 0 {
+                    rel += 2
+                } else if (flags & 0x0040u16) != 0 {
+                    rel += 4
+                } else if (flags & 0x0080u16) != 0 {
+                    rel += 8
+                }
+                if (flags & 0x0020u16) == 0 {
+                    break
+                }
+            }
+        }
+    }
+
+    // 4-byte align each glyph in glyf
+    while (out.len() & 3u64) != 0 {
+        out.push_byte(0)
+    }
+}
+
+@overflow(wrap)
+priv fn font_calc_table_checksum(data: [u8]) -> u32 {
+    let sum: u32 = 0
+    let n = data.len()
+    let i: u64 = 0
+    while i + 4 <= n {
+        sum += font_u32_be(data, i)
+        i += 4
+    }
+    if i < n {
+        let tail: u32 = 0
+        let rem = n - i
+        if rem >= 1 { tail |= data[i].to_u32() << 24 }
+        if rem >= 2 { tail |= data[i + 1].to_u32() << 16 }
+        if rem >= 3 { tail |= data[i + 2].to_u32() << 8 }
+        sum += tail
+    }
+    sum
+}
+
+priv struct FontOutTable {
+    tag: u32
+    data: Vec<u8>
+}
+
+// Build valid subset cmap table (Format 4 BMP + optional Format 12 non-BMP)
+priv fn font_build_subset_cmap(entries: [GlyphUnicodeEntry]) -> Vec<u8> {
+    // Sort entries by codepoint ascending (deduplicated)
+    let pairs: Vec<GlyphUnicodeEntry> = Vec.with_capacity<GlyphUnicodeEntry>(entries.len())
+    for i in 0..entries.len() {
+        pairs.push(entries[i])
+    }
+    // Insertion sort (subset size is typically < 500 glyphs)
+    for i in 1..pairs.len() {
+        let key = pairs[i]
+        let j = i
+        while j > 0 && pairs[j - 1].codepoint > key.codepoint {
+            pairs[j] = pairs[j - 1]
+            j -= 1
+        }
+        pairs[j] = key
+    }
+
+    // Deduplicate by codepoint
+    let unique: Vec<GlyphUnicodeEntry> = []
+    for i in 0..pairs.len() {
+        if unique.is_empty() || unique[unique.len() - 1].codepoint != pairs[i].codepoint {
+            unique.push(pairs[i])
+        }
+    }
+
+    // Split BMP pairs for Format 4
+    let bmp: Vec<GlyphUnicodeEntry> = []
+    let has_non_bmp = false
+    for i in 0..unique.len() {
+        if unique[i].codepoint <= 0xFFFE {
+            bmp.push(unique[i])
+        } else {
+            has_non_bmp = true
+        }
+    }
+
+    // Build contiguous Format 4 segments (where consecutive cp and gid both increment by 1)
+    let seg_starts: Vec<u16> = []
+    let seg_ends: Vec<u16> = []
+    let seg_deltas: Vec<i16> = []
+    let bi: u64 = 0
+    while bi < bmp.len() {
+        let start_cp = bmp[bi].codepoint.to_u16()
+        let start_gid = bmp[bi].gid
+        let end_cp = start_cp
+        let expected_gid = start_gid
+        bi += 1
+        while bi < bmp.len()
+            && bmp[bi].codepoint.to_u16() == end_cp + 1
+            && bmp[bi].gid == expected_gid + 1
+        {
+            end_cp += 1
+            expected_gid += 1
+            bi += 1
+        }
+        let delta = ((start_gid.to_i32() - start_cp.to_i32()) & 0xFFFF).to_u16()
+        let delta_i16 = if delta >= 0x8000u16 { (delta.to_i32() - 65536).to_i16() } else { delta.to_i16() }
+        seg_starts.push(start_cp)
+        seg_ends.push(end_cp)
+        seg_deltas.push(delta_i16)
+    }
+    // Mandatory 0xFFFF terminator segment
+    seg_starts.push(0xFFFFu16)
+    seg_ends.push(0xFFFFu16)
+    seg_deltas.push(1i16)
+
+    let seg_count = seg_starts.len()
+    let seg_count_x2 = (seg_count * 2).to_u16()
+    let search_range: u16 = 2
+    let entry_selector: u16 = 0
+    while (search_range.to_u64() * 2) <= seg_count_x2.to_u64() {
+        search_range *= 2
+        entry_selector += 1
+    }
+    let range_shift = seg_count_x2 - search_range
+
+    let fmt4 = std.bytes.Bytes.new()
+    let fmt4_len = (16 + seg_count * 8).to_u16()
+    fmt4.push_u16_be(4u16)
+    fmt4.push_u16_be(fmt4_len)
+    fmt4.push_u16_be(0u16)
+    fmt4.push_u16_be(seg_count_x2)
+    fmt4.push_u16_be(search_range)
+    fmt4.push_u16_be(entry_selector)
+    fmt4.push_u16_be(range_shift)
+    for i in 0..seg_count { fmt4.push_u16_be(seg_ends[i]) }
+    fmt4.push_u16_be(0u16) // reservedPad
+    for i in 0..seg_count { fmt4.push_u16_be(seg_starts[i]) }
+    for i in 0..seg_count {
+        let d = seg_deltas[i]
+        let du: u16 = if d < 0 { (d.to_i32() + 65536).to_u16() } else { d.to_u16() }
+        fmt4.push_u16_be(du)
+    }
+    for _ in 0..seg_count { fmt4.push_u16_be(0u16) } // idRangeOffset = 0
+
+    let fmt4_bytes = fmt4.into_vec()
+
+    // Optional Format 12 subtable if non-BMP codepoints are used
+    let fmt12_bytes: Vec<u8> = if has_non_bmp {
+        let g_starts: Vec<u32> = []
+        let g_ends: Vec<u32> = []
+        let g_gids: Vec<u32> = []
+        let ui: u64 = 0
+        while ui < unique.len() {
+            let scp = unique[ui].codepoint
+            let sgid = unique[ui].gid.to_u32()
+            let ecp = scp
+            let egid = sgid
+            ui += 1
+            while ui < unique.len()
+                && unique[ui].codepoint == ecp + 1
+                && unique[ui].gid.to_u32() == egid + 1
+            {
+                ecp += 1
+                egid += 1
+                ui += 1
+            }
+            g_starts.push(scp)
+            g_ends.push(ecp)
+            g_gids.push(sgid)
+        }
+        let f12 = std.bytes.Bytes.new()
+        let ng = g_starts.len()
+        f12.push_u16_be(12u16)
+        f12.push_u16_be(0u16)
+        f12.push_u32_be((16 + ng * 12).to_u32())
+        f12.push_u32_be(0u32)
+        f12.push_u32_be(ng.to_u32())
+        for i in 0..ng {
+            f12.push_u32_be(g_starts[i])
+            f12.push_u32_be(g_ends[i])
+            f12.push_u32_be(g_gids[i])
+        }
+        f12.into_vec()
+    } else {
+        []
+    }
+
+    let num_subtables: u16 = if has_non_bmp { 2 } else { 1 }
+    let header_size: u32 = 4 + num_subtables.to_u32() * 8
+    let out = std.bytes.Bytes.new()
+    out.push_u16_be(0u16) // version
+    out.push_u16_be(num_subtables)
+    // Platform 3, Encoding 1 (Windows BMP)
+    out.push_u16_be(3u16)
+    out.push_u16_be(1u16)
+    out.push_u32_be(header_size)
+    if has_non_bmp {
+        // Platform 3, Encoding 10 (Windows UCS-4)
+        out.push_u16_be(3u16)
+        out.push_u16_be(10u16)
+        out.push_u32_be(header_size + fmt4_bytes.len().to_u32())
+    }
+    out.push_bytes(fmt4_bytes.view_of())
+    if has_non_bmp {
+        out.push_bytes(fmt12_bytes.view_of())
+    }
+    out.into_vec()
+}
+
+// Build minimal valid 'name' table (Platform 3, Encoding 1, English US)
+priv fn font_build_minimal_name(family: str, ps_name: str) -> Vec<u8> {
+    let fam = if !family.is_empty() { family.clone() } else { "BloodPDF" }
+    let ps = if !ps_name.is_empty() { ps_name.clone() } else { "BloodPDF-Subset" }
+    let sub = "Regular"
+
+    let strings = std.bytes.Bytes.new()
+    let rec_ids: Vec<u16> = [1u16, 2u16, 4u16, 6u16]
+    let rec_strs: Vec<str> = [fam.clone(), sub, fam, ps]
+    let rec_offs: Vec<u16> = []
+    let rec_lens: Vec<u16> = []
+
+    for i in 0..rec_strs.len() {
+        let start = strings.len().to_u16()
+        for cp in rec_strs[i].chars() {
+            if cp <= 0xFFFF {
+                strings.push_u16_be(cp.to_u16())
+            }
+        }
+        rec_offs.push(start)
+        rec_lens.push(strings.len().to_u16() - start)
+    }
+
+    let str_bytes = strings.into_vec()
+    let count = rec_ids.len().to_u16()
+    let storage_off = (6 + rec_ids.len() * 12).to_u16()
+    let out = std.bytes.Bytes.new()
+    out.push_u16_be(0u16)
+    out.push_u16_be(count)
+    out.push_u16_be(storage_off)
+    for i in 0..rec_ids.len() {
+        out.push_u16_be(3u16)      // Windows
+        out.push_u16_be(1u16)      // Unicode BMP
+        out.push_u16_be(0x0409u16) // en-US
+        out.push_u16_be(rec_ids[i])
+        out.push_u16_be(rec_lens[i])
+        out.push_u16_be(rec_offs[i])
+    }
+    out.push_bytes(str_bytes.view_of())
+    out.into_vec()
+}
+
+// Build compact Format 3.0 'post' table (32 bytes, ideal for PDF subsets)
+priv fn font_build_subset_post(ttf: ParsedTrueType) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(0x0003_0000u32) // version 3.0
+    if font_find_table(ttf.tables.view_of(), font_tag(112, 111, 115, 116)) is .Some(rec) {
+        let po = rec.offset.to_u64()
+        if rec.length >= 32 && po + 32 <= ttf.raw_bytes.len() {
+            out.push_bytes(ttf.raw_bytes.view_of()[po + 4..po + 32])
+            return out.into_vec()
+        }
+    }
+    for _ in 0..28 {
+        out.push_byte(0)
+    }
+    out.into_vec()
+}
+
+// Assemble SFNT binary with sorted tables, 4-byte padding, checksums & head.checkSumAdjustment
+@overflow(wrap)
+priv fn font_assemble_sfnt(mut out_tables: Vec<FontOutTable>) -> Vec<u8> {
+    // Sort tables by ascending 4-byte tag
+    for i in 1..out_tables.len() {
+        let j = i
+        while j > 0 && out_tables[j - 1].tag > out_tables[j].tag {
+            let tmp_a = std.mem.replace(mut out_tables[j - 1], FontOutTable { tag: 0, data: [] })
+            let tmp_b = std.mem.replace(mut out_tables[j], move tmp_a)
+            let _ = std.mem.replace(mut out_tables[j - 1], move tmp_b)
+            j -= 1
+        }
+    }
+
+    let n = out_tables.len()
+    let search_range: u16 = 16
+    let entry_selector: u16 = 0
+    while (search_range.to_u64() * 2) <= n * 16 {
+        search_range *= 2
+        entry_selector += 1
+    }
+    let range_shift = (n * 16).to_u16() - search_range
+
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(0x0001_0000u32)
+    out.push_u16_be(n.to_u16())
+    out.push_u16_be(search_range)
+    out.push_u16_be(entry_selector)
+    out.push_u16_be(range_shift)
+
+    let data_offset: u64 = 12 + n * 16
+    let head_offset: u64 = 0
+    let head_tag = font_tag(104, 101, 97, 100)
+
+    for i in 0..n {
+        let csum = font_calc_table_checksum(out_tables[i].data.view_of())
+        let tlen = out_tables[i].data.len()
+        if out_tables[i].tag == head_tag {
+            head_offset = data_offset
+        }
+        out.push_u32_be(out_tables[i].tag)
+        out.push_u32_be(csum)
+        out.push_u32_be(data_offset.to_u32())
+        out.push_u32_be(tlen.to_u32())
+        data_offset += (tlen + 3) & 0xFFFF_FFFF_FFFF_FFFCu64
+    }
+
+    for i in 0..n {
+        out.push_bytes(out_tables[i].data.view_of())
+        while (out.len() & 3u64) != 0 {
+            out.push_byte(0)
+        }
+    }
+
+    // Compute whole-font checksum and patch head.checkSumAdjustment at head_offset + 8
+    if head_offset > 0 && head_offset + 12 <= out.len() {
+        let total_sum = font_calc_table_checksum(out.view_of())
+        let adjustment = 0xB1B0_AFBAu32 - total_sum
+        out.put_u32_be(head_offset + 8, adjustment)
+    }
+
+    out.into_vec()
+}
+
+// Build a compact subset TrueType font given explicit ordered new_to_orig GID list and to_unicode entries
+priv fn font_build_subset_from_mapping(
+    ttf: ParsedTrueType,
+    new_to_orig: [u16],
+    old_to_new: Map<u16, u16>,
+    to_unicode_entries: [GlyphUnicodeEntry],
+) -> Vec<u8> fails { PdfError } {
+    let k = new_to_orig.len()
+    if k == 0 || k > 65535 {
+        fail PdfError { message: "invalid subset glyph count" }
+    }
+    let tv = ttf.tables.view_of()
+    let b = ttf.raw_bytes.view_of()
+
+    // 1. glyf + loca (format 1 long offsets)
+    let glyf_buf = std.bytes.Bytes.new()
+    let loca_buf = std.bytes.Bytes.with_capacity((k + 1) * 4)
+    for new_gid in 0..k {
+        loca_buf.push_u32_be(glyf_buf.len().to_u32())
+        font_rewrite_glyph_bytes(ttf, new_to_orig[new_gid], old_to_new, mut glyf_buf)
+    }
+    loca_buf.push_u32_be(glyf_buf.len().to_u32())
+    if glyf_buf.is_empty() {
+        glyf_buf.push_u32_be(0u32)
+    }
+
+    // 2. hmtx (K * 4 bytes)
+    let hmtx_buf = std.bytes.Bytes.with_capacity(k * 4)
+    for new_gid in 0..k {
+        let orig = new_to_orig[new_gid].to_u64()
+        let adv: u16 = if orig < ttf.advance_widths.len() { ttf.advance_widths[orig] } else { 0 }
+        let lsb: i16 = if orig < ttf.lsbs.len() { ttf.lsbs[orig] } else { 0 }
+        let lsb_u16: u16 = if lsb < 0 { (lsb.to_i32() + 65536).to_u16() } else { lsb.to_u16() }
+        hmtx_buf.push_u16_be(adv)
+        hmtx_buf.push_u16_be(lsb_u16)
+    }
+
+    // 3. head (copy original, zero checkSumAdjustment, set indexToLocFormat = 1)
+    let .Some(head_rec) = font_find_table(tv, font_tag(104, 101, 97, 100)) else {
+        fail PdfError { message: "TTF missing head table" }
+    }
+    let head_buf = std.bytes.Bytes.with_capacity(54)
+    head_buf.push_bytes(b[head_rec.offset.to_u64()..head_rec.offset.to_u64() + 54])
+    head_buf.put_u32_be(8, 0u32)  // checkSumAdjustment = 0 before calculation
+    head_buf.put_u16_be(50, 1u16) // indexToLocFormat = 1 (32-bit long offsets)
+    head_buf.put_u16_be(52, 0u16) // glyphDataFormat = 0
+
+    // 4. hhea (copy original, update numberOfHMetrics = K)
+    let .Some(hhea_rec) = font_find_table(tv, font_tag(104, 104, 101, 97)) else {
+        fail PdfError { message: "TTF missing hhea table" }
+    }
+    let hhea_buf = std.bytes.Bytes.with_capacity(36)
+    hhea_buf.push_bytes(b[hhea_rec.offset.to_u64()..hhea_rec.offset.to_u64() + 36])
+    hhea_buf.put_u16_be(34, k.to_u16())
+
+    // 5. maxp (copy original, update numGlyphs = K)
+    let .Some(maxp_rec) = font_find_table(tv, font_tag(109, 97, 120, 112)) else {
+        fail PdfError { message: "TTF missing maxp table" }
+    }
+    let maxp_len = maxp_rec.length.to_u64()
+    let maxp_buf = std.bytes.Bytes.with_capacity(maxp_len)
+    maxp_buf.push_bytes(b[maxp_rec.offset.to_u64()..maxp_rec.offset.to_u64() + maxp_len])
+    maxp_buf.put_u16_be(4, k.to_u16())
+
+    // 6. cmap, name, post, optional OS/2, cvt, fpgm, prep
+    let out_tables: Vec<FontOutTable> = []
+    out_tables.push(FontOutTable { tag: font_tag(104, 101, 97, 100), data: head_buf.into_vec() }) // head
+    out_tables.push(FontOutTable { tag: font_tag(104, 104, 101, 97), data: hhea_buf.into_vec() }) // hhea
+    out_tables.push(FontOutTable { tag: font_tag(109, 97, 120, 112), data: maxp_buf.into_vec() }) // maxp
+    out_tables.push(FontOutTable { tag: font_tag(104, 109, 116, 120), data: hmtx_buf.into_vec() }) // hmtx
+    out_tables.push(FontOutTable { tag: font_tag(108, 111, 99, 97), data: loca_buf.into_vec() })  // loca
+    out_tables.push(FontOutTable { tag: font_tag(103, 108, 121, 102), data: glyf_buf.into_vec() }) // glyf
+    out_tables.push(FontOutTable {
+        tag: font_tag(99, 109, 97, 112), // cmap
+        data: font_build_subset_cmap(to_unicode_entries)
+    })
+    out_tables.push(FontOutTable {
+        tag: font_tag(110, 97, 109, 101), // name
+        data: font_build_minimal_name(ttf.family_name, ttf.ps_name)
+    })
+    out_tables.push(FontOutTable {
+        tag: font_tag(112, 111, 115, 116), // post
+        data: font_build_subset_post(ttf)
+    })
+
+    // Copy OS/2, cvt , fpgm, prep verbatim if present
+    let copy_tags: [u32; 4] = [
+        font_tag(79, 83, 47, 50),   // OS/2
+        font_tag(99, 118, 116, 32), // cvt 
+        font_tag(102, 112, 103, 109), // fpgm
+        font_tag(112, 114, 101, 112)  // prep
+    ]
+    for ci in 0u64..4u64 {
+        let ct = copy_tags[ci]
+        if font_find_table(tv, ct) is .Some(rec) {
+            let ro = rec.offset.to_u64()
+            let rl = rec.length.to_u64()
+            if ro + rl <= b.len() && rl > 0 {
+                let cp_buf = std.bytes.Bytes.with_capacity(rl)
+                cp_buf.push_bytes(b[ro..ro + rl])
+                out_tables.push(FontOutTable { tag: ct, data: cp_buf.into_vec() })
+            }
+        }
+    }
+
+    font_assemble_sfnt(mut out_tables)
+}
+
+// Standalone TrueType subsetter given a list of used Unicode codepoints
+pub fn subset_truetype(ttf: ParsedTrueType, used_codepoints: Vec<u32>) -> SubsetTrueTypeResult fails { PdfError } {
+    let old_to_new = Map.new<u16, u16>()
+    let new_to_orig: Vec<u16> = []
+    let to_unicode: Vec<GlyphUnicodeEntry> = []
+    let mapped_gids = Set.new<u16>()
+
+    // GID 0 (.notdef) is always first
+    old_to_new.insert(0u16, 0u16)
+    new_to_orig.push(0u16)
+
+    // Assign compact GIDs for all used codepoints + composite component closure
+    let worklist: Vec<u16> = []
+    for i in 0..used_codepoints.len() {
+        let cp = used_codepoints[i]
+        let orig_gid = ttf_cmap_lookup(ttf, cp)
+        let new_gid: u16 = if old_to_new.lookup(orig_gid) is .Some(existing) {
+            existing
+        } else {
+            let ng = new_to_orig.len().to_u16()
+            old_to_new.insert(orig_gid, ng)
+            new_to_orig.push(orig_gid)
+            worklist.push(orig_gid)
+            ng
+        }
+        if new_gid != 0 && !mapped_gids.contains(new_gid) {
+            let _ = mapped_gids.insert(new_gid)
+            to_unicode.push(GlyphUnicodeEntry { gid: new_gid, codepoint: cp })
+        }
+    }
+
+    // BFS closure over composite glyph components
+    let wi: u64 = 0
+    while wi < worklist.len() {
+        let parent_orig = worklist[wi]
+        wi += 1
+        let comps = font_composite_components(ttf, parent_orig)
+        for ci in 0..comps.len() {
+            let c_orig = comps[ci]
+            if !old_to_new.contains(c_orig) && c_orig < ttf.num_glyphs {
+                let ng = new_to_orig.len().to_u16()
+                old_to_new.insert(c_orig, ng)
+                new_to_orig.push(c_orig)
+                worklist.push(c_orig)
+            }
+        }
+    }
+
+    let ttf_bytes = font_build_subset_from_mapping(
+        ttf,
+        new_to_orig.view_of(),
+        old_to_new,
+        to_unicode.view_of(),
+    )?
+
+    let widths: Vec<GlyphWidthEntry> = Vec.with_capacity<GlyphWidthEntry>(new_to_orig.len())
+    for new_gid in 0..new_to_orig.len() {
+        widths.push(GlyphWidthEntry {
+            gid: new_gid.to_u16()
+            width: ttf_glyph_advance_1000(ttf, new_to_orig[new_gid])
+        })
+    }
+
+    let cmap_str = build_to_unicode_cmap(to_unicode.view_of())
+    SubsetTrueTypeResult {
+        ttf_bytes
+        old_to_new
+        widths
+        to_unicode_entries: to_unicode
+        to_unicode_cmap: cmap_str
+    }
+}
+
+// ============================================================================
+// PDF /ToUnicode CMap Generator (100-entry chunks, UTF-16BE Surrogates)
+// ============================================================================
+
+priv fn font_push_hex4(mut out: std.bytes.Bytes, v: u16) {
+    let hex = "0123456789ABCDEF"
+    out.push_byte(hex.byte(((v >> 12) & 0xFu16).to_u64()))
+    out.push_byte(hex.byte(((v >> 8) & 0xFu16).to_u64()))
+    out.push_byte(hex.byte(((v >> 4) & 0xFu16).to_u64()))
+    out.push_byte(hex.byte((v & 0xFu16).to_u64()))
+}
+
+pub fn build_to_unicode_cmap(entries: [GlyphUnicodeEntry]) -> str {
+    // Sort by GID ascending for determinism
+    let sorted: Vec<GlyphUnicodeEntry> = Vec.with_capacity<GlyphUnicodeEntry>(entries.len())
+    for i in 0..entries.len() {
+        sorted.push(entries[i])
+    }
+    for i in 1..sorted.len() {
+        let key = sorted[i]
+        let j = i
+        while j > 0 && sorted[j - 1].gid > key.gid {
+            sorted[j] = sorted[j - 1]
+            j -= 1
+        }
+        sorted[j] = key
+    }
+
+    let out = std.bytes.Bytes.with_capacity(512 + sorted.len() * 20)
+    out.push_str("/CIDInit /ProcSet findresource begin\n")
+    out.push_str("12 dict begin\n")
+    out.push_str("begincmap\n")
+    out.push_str("/CIDSystemInfo <<\n")
+    out.push_str("  /Registry (Adobe)\n")
+    out.push_str("  /Ordering (UCS)\n")
+    out.push_str("  /Supplement 0\n")
+    out.push_str(">> def\n")
+    out.push_str("/CMapName /Adobe-Identity-UCS def\n")
+    out.push_str("/CMapType 2 def\n")
+    out.push_str("1 begincodespacerange\n")
+    out.push_str("<0000> <FFFF>\n")
+    out.push_str("endcodespacerange\n")
+
+    // Emit in chunks of at most 100 entries (Adobe TN #5411 / ISO 32000-1 limit)
+    let n = sorted.len()
+    let i: u64 = 0
+    while i < n {
+        let end = if i + 100 < n { i + 100 } else { n }
+        let chunk_n = end - i
+        out.push_u64(chunk_n)
+        out.push_str(" beginbfchar\n")
+        for k in i..end {
+            let e = sorted[k]
+            out.push_byte(60u8) // '<'
+            font_push_hex4(mut out, e.gid)
+            out.push_str("> <")
+            if e.codepoint <= 0xFFFF {
+                font_push_hex4(mut out, e.codepoint.to_u16())
+            } else {
+                let adj = e.codepoint - 0x10000u32
+                let hi = (0xD800u32 + (adj >> 10)).to_u16()
+                let lo = (0xDC00u32 + (adj & 0x3FFu32)).to_u16()
+                font_push_hex4(mut out, hi)
+                font_push_hex4(mut out, lo)
+            }
+            out.push_str(">\n")
+        }
+        out.push_str("endbfchar\n")
+        i = end
+    }
+
+    out.push_str("endcmap\n")
+    out.push_str("CMapName currentdict /CMap defineresource pop\n")
+    out.push_str("end\n")
+    out.push_str("end\n")
+    out.into_str_lossy()
+}
+
+// ============================================================================
+// Font Registry — CSS Resolution, Measurement, On-Demand Subset GID Assignment
+// ============================================================================
+
+priv struct RegisteredTtf {
+    id: u32
+    family_lower: str
+    family_orig: str
+    weight: u16
+    style: FontStyle
+    is_mono: bool
+    is_serif: bool
+    ttf: ParsedTrueType
+    old_to_new: Map<u16, u16>
+    new_to_orig: Vec<u16>
+    to_unicode: Vec<GlyphUnicodeEntry>
+    mapped_gids: Set<u16>
+    used: bool
+}
+
+pub struct FontRegistry {
+    priv std14_used: Vec<bool>
+    priv ttfs: Vec<RegisteredTtf>
+}
+
+priv fn font_lower_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
+priv fn font_clean_family_name(raw: str) -> str {
+    let t = raw.trim()
+    if t.len() >= 2 {
+        let first = t.byte(0)
+        let last = t.byte(t.len() - 1)
+        if (first == 34 && last == 34) || (first == 39 && last == 39) {
+            return font_lower_ascii(t[1..t.len() - 1].trim())
+        }
+    }
+    font_lower_ascii(t)
+}
+
+priv fn font_sanitize_ps_name(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            || b == 45 || b == 95
+        {
+            out.push_byte(b)
+        }
+    }
+    let s = out.into_str_lossy()
+    if s.is_empty() { "BloodPDF-Font" } else { s }
+}
+
+@overflow(wrap)
+priv fn font_subset_tag(id: u32, count: u64) -> str {
+    let h: u32 = (id * 2654435761u32) ^ (count.to_u32() * 40503u32) ^ 0x5A3C_1B7Eu32
+    let out = std.bytes.Bytes.with_capacity(6)
+    for _ in 0..6 {
+        let ch = (65u32 + (h % 26u32)).to_u8()
+        out.push_byte(ch)
+        h = (h / 26u32) ^ (h >> 5) ^ 0x9E37_79B9u32
+    }
+    out.into_str_lossy()
+}
+
+priv fn font_is_mono_name(lower: str) -> bool {
+    lower.contains("mono")
+        || lower.contains("courier")
+        || lower.contains("code")
+        || lower.contains("consolas")
+        || lower.contains("menlo")
+        || lower.contains("jetbrains")
+        || lower.contains("fira code")
+}
+
+priv fn font_is_serif_name(lower: str) -> bool {
+    (lower.contains("serif") && !lower.contains("sans"))
+        || lower.contains("times")
+        || lower.contains("georgia")
+        || lower.contains("garamond")
+        || lower.contains("palatino")
+        || lower.contains("cambria")
+}
+
+pub fn FontRegistry.new() -> FontRegistry {
+    FontRegistry {
+        std14_used: Vec.filled<bool>(14, false)
+        ttfs: []
+    }
+}
+
+pub fn FontRegistry.register_ttf(mut reg: FontRegistry, input: FontInput) -> u32 fails { PdfError } {
+    let parsed = parse_truetype(input.data)?
+    let id = 14u32 + reg.ttfs.len().to_u32()
+    let fam_was_empty = input.family.trim().is_empty()
+    let fam_orig = if !fam_was_empty {
+        input.family.trim()
+    } else if !parsed.family_name.is_empty() {
+        parsed.family_name.clone()
+    } else {
+        "sans-serif"
+    }
+    let fam_lower = font_clean_family_name(fam_orig)
+    let is_mono = (parsed.metrics.flags & 1u32) != 0 || font_is_mono_name(fam_lower)
+    let is_serif = !is_mono && font_is_serif_name(fam_lower)
+    let weight = if input.weight == 0 || (fam_was_empty && input.weight == 400) {
+        parsed.weight_class
+    } else {
+        input.weight
+    }
+    let style = if fam_was_empty && input.style == FontStyle.Normal && parsed.is_italic {
+        FontStyle.Italic
+    } else {
+        input.style
+    }
+
+    let old_to_new = Map.new<u16, u16>()
+    old_to_new.insert(0u16, 0u16)
+    let new_to_orig: Vec<u16> = [0u16]
+
+    reg.ttfs.push(RegisteredTtf {
+        id
+        family_lower: fam_lower
+        family_orig: fam_orig
+        weight
+        style
+        is_mono
+        is_serif
+        ttf: parsed
+        old_to_new
+        new_to_orig
+        to_unicode: []
+        mapped_gids: Set.new<u16>()
+        used: false
+    })
+    id
+}
+
+pub fn FontRegistry.register_font_faces(mut reg: FontRegistry, faces: Vec<FontFaceRule>) -> Vec<str> {
+    let warnings: Vec<str> = []
+    for i in 0..faces.len() {
+        let face = faces[i]
+        let raw_bytes: Vec<u8> = if !face.src_bytes.is_empty() {
+            face.src_bytes.clone()
+        } else if !face.src_data_uri.is_empty() {
+            try {
+                decode_font_data_uri(face.src_data_uri)?
+            } catch {
+                PdfError { message } => {
+                    warnings.push("@font-face '${face.family}': $message")
+                    continue
+                }
+            }
+        } else {
+            continue
+        }
+        let inp = FontInput {
+            family: face.family.clone()
+            weight: face.weight
+            style: face.style
+            data: raw_bytes
+        }
+        try {
+            let _ = reg.register_ttf(inp)?
+        } catch {
+            PdfError { message } => {
+                warnings.push("@font-face '${face.family}': $message")
+            }
+        }
+    }
+    warnings
+}
+
+priv fn font_style_score(want: FontStyle, got: FontStyle) -> u32 {
+    if want == got {
+        0
+    } else if (want == FontStyle.Italic && got == FontStyle.Oblique)
+        || (want == FontStyle.Oblique && got == FontStyle.Italic)
+    {
+        5
+    } else {
+        50
+    }
+}
+
+priv fn font_weight_diff(a: u16, b: u16) -> u32 {
+    if a >= b { (a - b).to_u32() } else { (b - a).to_u32() }
+}
+
+priv fn font_find_best_ttf_matching(
+    ttfs: [RegisteredTtf],
+    target_family: str,
+    want_generic_mono: bool,
+    want_generic_serif: bool,
+    want_generic_sans: bool,
+    weight: u16,
+    style: FontStyle,
+) -> Option<u32> {
+    let best_id: Option<u32> = .None
+    let best_score: u32 = 1_000_000
+    for i in 0..ttfs.len() {
+        let entry = ttfs[i]
+        let matched = if !target_family.is_empty() {
+            entry.family_lower == target_family
+        } else if want_generic_mono {
+            entry.is_mono
+        } else if want_generic_serif {
+            entry.is_serif
+        } else if want_generic_sans {
+            !entry.is_mono && !entry.is_serif
+        } else {
+            true
+        }
+        if matched {
+            let score = font_style_score(style, entry.style) * 100 + font_weight_diff(weight, entry.weight)
+            if score < best_score {
+                best_score = score
+                best_id = .Some(entry.id)
+            }
+        }
+    }
+    best_id
+}
+
+priv fn font_resolve_std14(family_lower: str, weight: u16, style: FontStyle) -> u32 {
+    let bold = weight >= 600
+    let italic = style == FontStyle.Italic || style == FontStyle.Oblique
+    if family_lower == "symbol" {
+        return 12
+    }
+    if family_lower == "zapfdingbats" {
+        return 13
+    }
+    if family_lower == "monospace" || font_is_mono_name(family_lower) {
+        if bold && italic { return 11 }
+        if bold { return 9 }
+        if italic { return 10 }
+        return 8
+    }
+    if family_lower == "serif" || font_is_serif_name(family_lower) {
+        if bold && italic { return 7 }
+        if bold { return 5 }
+        if italic { return 6 }
+        return 4
+    }
+    // Default: Helvetica (sans-serif)
+    if bold && italic { return 3 }
+    if bold { return 1 }
+    if italic { return 2 }
+    0
+}
+
+pub fn FontRegistry.resolve(reg: FontRegistry, families: Vec<str>, weight: u16, style: FontStyle) -> u32 {
+    let tv = reg.ttfs.view_of()
+
+    // 1. Check requested families in priority order against registered TTFs
+    for i in 0..families.len() {
+        let fam = font_clean_family_name(families[i])
+        if fam.is_empty() {
+            continue
+        }
+        if fam == "monospace" || fam == "ui-monospace" {
+            if font_find_best_ttf_matching(tv, "", true, false, false, weight, style) is .Some(id) {
+                return id
+            }
+            return font_resolve_std14("monospace", weight, style)
+        }
+        if fam == "serif" || fam == "ui-serif" {
+            if font_find_best_ttf_matching(tv, "", false, true, false, weight, style) is .Some(id) {
+                return id
+            }
+            if font_find_best_ttf_matching(tv, "", false, false, true, weight, style) is .Some(id) {
+                return id
+            }
+            return font_resolve_std14("serif", weight, style)
+        }
+        if fam == "sans-serif" || fam == "system-ui" || fam == "-apple-system"
+            || fam == "blinkmacsystemfont" || fam == "ui-sans-serif"
+        {
+            if font_find_best_ttf_matching(tv, "", false, false, true, weight, style) is .Some(id) {
+                return id
+            }
+            return font_resolve_std14("sans-serif", weight, style)
+        }
+        // Exact family match against registered TTFs
+        if font_find_best_ttf_matching(tv, fam, false, false, false, weight, style) is .Some(id) {
+            return id
+        }
+        // Check if this is an explicit Standard 14 family name
+        if fam == "helvetica" || fam == "times" || fam == "times-roman" || fam == "times new roman"
+            || fam == "courier" || fam == "courier new" || fam == "symbol" || fam == "zapfdingbats"
+        {
+            // If a matching TTF is registered for sans/mono/serif, prefer TTF for UTF-8 safety
+            if font_is_mono_name(fam) {
+                if font_find_best_ttf_matching(tv, "", true, false, false, weight, style) is .Some(id) {
+                    return id
+                }
+            } else if !font_is_serif_name(fam) && fam != "symbol" && fam != "zapfdingbats" {
+                if font_find_best_ttf_matching(tv, "", false, false, true, weight, style) is .Some(id) {
+                    return id
+                }
+            }
+            return font_resolve_std14(fam, weight, style)
+        }
+    }
+
+    // 2. Fallback: if any sans-serif TTF (or any TTF at all) is registered, prefer it for full UTF-8
+    if font_find_best_ttf_matching(tv, "", false, false, true, weight, style) is .Some(id) {
+        return id
+    }
+    if font_find_best_ttf_matching(tv, "", false, false, false, weight, style) is .Some(id) {
+        return id
+    }
+
+    // 3. Standard 14 fallback
+    let first_fam = if !families.is_empty() { font_clean_family_name(families[0]) } else { "sans-serif" }
+    font_resolve_std14(first_fam, weight, style)
+}
+
+pub fn FontRegistry.is_truetype(reg: FontRegistry, font_id: u32) -> bool {
+    font_id >= 14 && (font_id - 14).to_u64() < reg.ttfs.len()
+}
+
+pub fn FontRegistry.metrics(reg: FontRegistry, font_id: u32) -> FontMetrics {
+    if font_id >= 14 {
+        let idx = (font_id - 14).to_u64()
+        if idx < reg.ttfs.len() {
+            return reg.ttfs[idx].ttf.metrics
+        }
+    }
+    std14_metrics(std14_by_id(font_id))
+}
+
+pub fn FontRegistry.ascent_pt(reg: FontRegistry, font_id: u32, font_size: f64) -> f64 {
+    let m = reg.metrics(font_id)
+    (m.ascent.to_f64() / 1000.0) * font_size
+}
+
+pub fn FontRegistry.descent_pt(reg: FontRegistry, font_id: u32, font_size: f64) -> f64 {
+    let m = reg.metrics(font_id)
+    (m.descent.to_f64() / 1000.0) * font_size
+}
+
+pub fn FontRegistry.measure_codepoint(reg: FontRegistry, font_id: u32, cp: u32, font_size: f64) -> f64 {
+    if font_id >= 14 {
+        let idx = (font_id - 14).to_u64()
+        if idx < reg.ttfs.len() {
+            let gid = ttf_cmap_lookup(reg.ttfs[idx].ttf, cp)
+            let w1000 = ttf_glyph_advance_1000(reg.ttfs[idx].ttf, gid)
+            return (w1000.to_f64() / 1000.0) * font_size
+        }
+    }
+    let w1000 = std14_glyph_width(std14_by_id(font_id), cp)
+    (w1000.to_f64() / 1000.0) * font_size
+}
+
+pub fn FontRegistry.measure_kerning(
+    reg: FontRegistry,
+    font_id: u32,
+    left_cp: u32,
+    right_cp: u32,
+    font_size: f64,
+) -> f64 {
+    if font_id >= 14 {
+        let idx = (font_id - 14).to_u64()
+        if idx < reg.ttfs.len() {
+            let lg = ttf_cmap_lookup(reg.ttfs[idx].ttf, left_cp)
+            let rg = ttf_cmap_lookup(reg.ttfs[idx].ttf, right_cp)
+            let k1000 = ttf_kerning_1000(reg.ttfs[idx].ttf, lg, rg)
+            return (k1000 / 1000.0) * font_size
+        }
+    }
+    0.0
+}
+
+pub fn FontRegistry.measure_text(
+    reg: FontRegistry,
+    font_id: u32,
+    text: str,
+    font_size: f64,
+    letter_spacing: f64,
+) -> f64 {
+    let total: f64 = 0.0
+    let prev_cp: u32 = 0
+    let has_prev = false
+    for ch in text.chars() {
+        let cp: u32 = ch
+        if has_prev {
+            total += letter_spacing
+            total += reg.measure_kerning(font_id, prev_cp, cp, font_size)
+        }
+        total += reg.measure_codepoint(font_id, cp, font_size)
+        prev_cp = cp
+        has_prev = true
+    }
+    total
+}
+
+priv fn font_assign_subset_gid(mut entry: RegisteredTtf, cp: u32) -> u16 {
+    let orig_gid = ttf_cmap_lookup(entry.ttf, cp)
+    let new_gid: u16 = if entry.old_to_new.lookup(orig_gid) is .Some(existing) {
+        existing
+    } else {
+        let ng = entry.new_to_orig.len().to_u16()
+        entry.old_to_new.insert(orig_gid, ng)
+        entry.new_to_orig.push(orig_gid)
+
+        // Recursively assign composite glyph component GIDs
+        let worklist: Vec<u16> = [orig_gid]
+        let wi: u64 = 0
+        while wi < worklist.len() {
+            let p_orig = worklist[wi]
+            wi += 1
+            let comps = font_composite_components(entry.ttf, p_orig)
+            for ci in 0..comps.len() {
+                let c_orig = comps[ci]
+                if !entry.old_to_new.contains(c_orig) && c_orig < entry.ttf.num_glyphs {
+                    let c_ng = entry.new_to_orig.len().to_u16()
+                    entry.old_to_new.insert(c_orig, c_ng)
+                    entry.new_to_orig.push(c_orig)
+                    worklist.push(c_orig)
+                }
+            }
+        }
+        ng
+    }
+
+    if new_gid != 0 && !entry.mapped_gids.contains(new_gid) {
+        let _ = entry.mapped_gids.insert(new_gid)
+        entry.to_unicode.push(GlyphUnicodeEntry { gid: new_gid, codepoint: cp })
+    }
+    entry.used = true
+    new_gid
+}
+
+pub fn FontRegistry.shape_run(
+    mut reg: FontRegistry,
+    font_id: u32,
+    text: str,
+    font_size: f64,
+    color: Color,
+    x: f64,
+    y: f64,
+    letter_spacing: f64,
+    word_spacing: f64,
+) -> TextRun {
+    let gids: Vec<u16> = []
+    let width: f64 = 0.0
+    let prev_cp: u32 = 0
+    let has_prev = false
+
+    if font_id >= 14 && (font_id - 14).to_u64() < reg.ttfs.len() {
+        let idx = (font_id - 14).to_u64()
+        for ch in text.chars() {
+            let cp: u32 = ch
+            if has_prev {
+                width += letter_spacing
+                let lg = ttf_cmap_lookup(reg.ttfs[idx].ttf, prev_cp)
+                let rg = ttf_cmap_lookup(reg.ttfs[idx].ttf, cp)
+                width += (ttf_kerning_1000(reg.ttfs[idx].ttf, lg, rg) / 1000.0) * font_size
+            }
+            let ng = font_assign_subset_gid(mut reg.ttfs[idx], cp)
+            gids.push(ng)
+            let orig_gid = reg.ttfs[idx].new_to_orig[ng.to_u64()]
+            width += (ttf_glyph_advance_1000(reg.ttfs[idx].ttf, orig_gid).to_f64() / 1000.0) * font_size
+            if cp == 32u32 {
+                width += word_spacing
+            }
+            prev_cp = cp
+            has_prev = true
+        }
+    } else {
+        let sid = if font_id < 14 { font_id } else { 0u32 }
+        reg.std14_used[sid.to_u64()] = true
+        let s14 = std14_by_id(sid)
+        for ch in text.chars() {
+            let cp: u32 = ch
+            if has_prev {
+                width += letter_spacing
+            }
+            width += (std14_glyph_width(s14, cp).to_f64() / 1000.0) * font_size
+            if cp == 32u32 {
+                width += word_spacing
+            }
+            prev_cp = cp
+            has_prev = true
+        }
+    }
+
+    TextRun {
+        x
+        y
+        font_id
+        font_size
+        color
+        text: text.clone()
+        gids
+        letter_spacing
+        word_spacing
+        width
+    }
+}
+
+pub fn FontRegistry.finalize_resources(reg: FontRegistry) -> Vec<PdfFontResource> {
+    let out: Vec<PdfFontResource> = []
+
+    // 1. Standard 14 fonts that were used
+    for i in 0u64..14u64 {
+        if reg.std14_used[i] {
+            let s14 = std14_by_id(i.to_u32())
+            let nm = std14_name(s14)
+            out.push(PdfFontResource {
+                id: i.to_u32()
+                name: nm.clone()
+                is_truetype: false
+                std14_name: nm
+                metrics: std14_metrics(s14)
+                ttf_bytes: []
+                widths: []
+                to_unicode_entries: []
+                to_unicode_cmap: ""
+            })
+        }
+    }
+
+    // 2. Used TrueType fonts — emit compact subset TTF + /W + /ToUnicode CMap
+    for i in 0..reg.ttfs.len() {
+        let entry = reg.ttfs[i]
+        if !entry.used {
+            continue
+        }
+        let subset_bytes: Vec<u8> = try {
+            font_build_subset_from_mapping(
+                entry.ttf,
+                entry.new_to_orig.view_of(),
+                entry.old_to_new,
+                entry.to_unicode.view_of(),
+            )?
+        } catch {
+            PdfError { .. } => entry.ttf.raw_bytes.clone()
+        }
+
+        let widths: Vec<GlyphWidthEntry> = Vec.with_capacity<GlyphWidthEntry>(entry.new_to_orig.len())
+        for new_gid in 0..entry.new_to_orig.len() {
+            widths.push(GlyphWidthEntry {
+                gid: new_gid.to_u16()
+                width: ttf_glyph_advance_1000(entry.ttf, entry.new_to_orig[new_gid])
+            })
+        }
+
+        let base_ps = if !entry.ttf.ps_name.is_empty() {
+            font_sanitize_ps_name(entry.ttf.ps_name)
+        } else {
+            font_sanitize_ps_name(entry.family_orig)
+        }
+        let tag = font_subset_tag(entry.id, entry.new_to_orig.len())
+        let subset_ps = "${tag}+${base_ps}"
+        let cmap_str = build_to_unicode_cmap(entry.to_unicode.view_of())
+
+        out.push(PdfFontResource {
+            id: entry.id
+            name: subset_ps
+            is_truetype: true
+            std14_name: ""
+            metrics: entry.ttf.metrics
+            ttf_bytes: subset_bytes
+            widths
+            to_unicode_entries: entry.to_unicode.clone()
+            to_unicode_cmap: cmap_str
+        })
+    }
+
+    // Guarantee at least Helvetica (id 0) if no text was emitted
+    if out.is_empty() {
+        out.push(PdfFontResource {
+            id: 0
+            name: "Helvetica"
+            is_truetype: false
+            std14_name: "Helvetica"
+            metrics: std14_metrics(Standard14Font.Helvetica)
+            ttf_bytes: []
+            widths: []
+            to_unicode_entries: []
+            to_unicode_cmap: ""
+        })
+    }
+
+    out
+}

@@ -1,0 +1,159 @@
+namespace bloodpdf
+
+// ============================================================================
+// bloodpdf v1.0.0 — Top-Level Render Orchestrator & Public Engine API
+// Pure Blood (caps: [], zero unsafe, 100% deterministic output).
+//
+// Pipeline:
+//   HTML5 -> DOM -> CSS3 + UA + @page + @font-face -> FontRegistry
+//         -> CSS Layout (Block / Inline / Flex / Grid / Table / SVG / Img)
+//         -> Paged-Media Pagination (repeating <thead>, @page margin boxes,
+//            bookmarks, internal/external links, fixed elements)
+//         -> Font Subsetting -> Deterministic PDF 1.7 Bytes
+// ============================================================================
+
+pub fn render_html_to_pdf(html: str, options: RenderOptions) -> RenderResult {
+    let warnings: Vec<str> = []
+
+    // 1. Parse HTML5 into arena-indexed DOM tree (extracts <style>, <title>, <meta>)
+    let dom = parse_html(html)
+
+    // 2. Parse & merge stylesheets in cascade order:
+    //    UA defaults -> inline <style> blocks -> options.extra_css
+    let sheets: Vec<Stylesheet> = []
+    let next_order: u32 = 1000u32
+    sheets.push(ua_stylesheet())
+
+    for i in 0..dom.styles.len() {
+        let (sh, ord) = parse_stylesheet_with_order(dom.styles[i], next_order)
+        sheets.push(move sh)
+        next_order = ord
+    }
+    if !options.extra_css.is_empty() {
+        let (sh, ord) = parse_stylesheet_with_order(options.extra_css, next_order)
+        sheets.push(move sh)
+        next_order = ord
+    }
+    let _ = next_order
+    let sheet = merge_stylesheets(sheets)
+
+    // 3. Resolve first-page geometry from @page rules + RenderOptions defaults
+    let page0 = resolve_page_geometry(sheet, options, 0u32)
+    let viewport_w = page0.width
+    let viewport_h = page0.height
+    let content_w = std.f64.max(36.0, page0.width - page0.margin_left - page0.margin_right)
+    let content_h = std.f64.max(36.0, page0.height - page0.margin_top - page0.margin_bottom)
+
+    // 4. Register fonts: options.fonts first, then CSS @font-face data-URI rules
+    let fonts = FontRegistry.new()
+    for i in 0..options.fonts.len() {
+        let res = try {
+            let _ = fonts.register_ttf(options.fonts[i])?
+            ""
+        } catch {
+            PdfError { message } => message
+        }
+        if !res.is_empty() {
+            warnings.push("font '${options.fonts[i].family}': $res")
+        }
+    }
+    let ff_warnings = fonts.register_font_faces(sheet.font_faces)
+    for w in move ff_warnings {
+        warnings.push(move w)
+    }
+
+    // 5. Compute cascaded & inherited styles for every DOM node (+ ::before / ::after)
+    let styled = compute_styles(dom, sheet, viewport_w, viewport_h)
+    // CSS custom properties (--var) are already resolved during cascade; drop maps to avoid cloning them in layout
+    for st in mut styled.styles {
+        if !st.custom_props.is_empty() {
+            st.custom_props = Map.new<str, str>()
+        }
+    }
+
+    // 6. Capture document metadata before moving DOM into layout
+    let meta = dom.meta.clone()
+    if !options.title.is_empty() {
+        meta.title = options.title.clone()
+    }
+    if !options.author.is_empty() {
+        meta.author = options.author.clone()
+    }
+    if meta.creator.is_empty() {
+        meta.creator = "bloodpdf 1.0.0"
+    }
+    if meta.producer.is_empty() {
+        meta.producer = "bloodpdf 1.0.0 (Pure Blood)"
+    }
+
+    // 7. Run CSS layout engine -> continuous LayoutBox tree + fixed boxes + decoded images
+    let layout_out = layout_document(move dom, move styled, mut fonts, content_w, content_h, viewport_w, viewport_h)
+    for w in move layout_out.warnings {
+        warnings.push(move w)
+    }
+
+    // 8. Paginate into discrete pages, emit repeating <thead>, @page margin boxes, links & outlines
+    let paged = paginate_document(
+        move layout_out.root,
+        layout_out.fixed_boxes.view_of(),
+        sheet,
+        options,
+        meta.title,
+        mut fonts,
+    )
+    let page_count = paged.pages.len().to_u32()
+
+    // 9. Finalize embedded subset TrueType & Standard 14 font resources
+    let font_resources = fonts.finalize_resources()
+
+    // 10. Serialize deterministic PDF 1.7 bytes
+    let doc = PdfDocument {
+        meta
+        pages: move paged.pages
+        fonts: move font_resources
+        images: move layout_out.images
+        outlines: move paged.outlines
+        compress: options.compress
+    }
+
+    let pdf_bytes = try {
+        write_pdf(doc)?
+    } catch {
+        PdfError { message } => {
+            warnings.push("pdf write error: $message")
+            []
+        }
+    }
+
+    RenderResult {
+        pdf_bytes: move pdf_bytes
+        page_count
+        warnings: move warnings
+    }
+}
+
+pub fn render_html_to_pdf_default(html: str) -> RenderResult {
+    render_html_to_pdf(html, RenderOptions.default())
+}
+
+pub fn render_html_with_css(html: str, extra_css: str) -> RenderResult {
+    let opts = RenderOptions.default()
+    opts.extra_css = extra_css.clone()
+    render_html_to_pdf(html, opts)
+}
+
+pub fn render_html_with_fonts(html: str, extra_css: str, fonts: Vec<FontInput>) -> RenderResult {
+    let opts = RenderOptions.default()
+    opts.extra_css = extra_css.clone()
+    opts.fonts = fonts.clone()
+    render_html_to_pdf(html, opts)
+}
+
+pub fn add_font_option(mut options: RenderOptions, family: str, weight: u16, style: FontStyle, data: Vec<u8>) -> () {
+    options.fonts.push(FontInput {
+        family: family.clone()
+        weight
+        style
+        data: data.clone()
+    })
+}

@@ -1,0 +1,86 @@
+namespace bloodpdf
+
+// ============================================================================
+// Unit Tests for core/src/text.blood
+// ============================================================================
+
+test "utf8 decode encode roundtrip and malformed resilience" {
+    let sample = "İstanbul ğüşiöçĞÜŞİÖÇ €₺ — • ✓"
+    let cps = decode_utf8_codepoints(sample)
+    assert encode_utf8_codepoints(cps) == sample
+
+    // Malformed UTF-8 bytes must never panic and emit U+FFFD
+    let bad: Vec<u8> = [0x41, 0xFF, 0xC0, 0x80, 0xE2, 0x28, 0x42]
+    let res = decode_utf8_bytes_lossy(bad.view_of())
+    assert res[0] == 0x41u32
+    assert res[1] == 0xFFFDu32
+    assert res[res.len() - 1] == 0x42u32
+}
+
+test "text transform uppercase lowercase capitalize with turkish chars" {
+    assert transform_text("ğüşöç", TextTransform.Uppercase) == "ĞÜŞÖÇ"
+    assert transform_text("ĞÜŞÖÇ", TextTransform.Lowercase) == "ğüşöç"
+    assert transform_text("hello-world test", TextTransform.Capitalize) == "Hello-World Test"
+}
+
+test "whitespace normalization modes" {
+    assert collapse_whitespace("a   b\n\tc", WhiteSpace.Normal) == "a b c"
+    assert collapse_whitespace("a  b\nc", WhiteSpace.Pre) == "a  b\nc"
+    assert collapse_whitespace("a   b\n  c", WhiteSpace.PreLine) == "a b\nc"
+}
+
+test "word wrapping hyphen break long token break and justification" {
+    let reg = FontRegistry.new()
+    let st = ComputedStyle.default()
+    st.font_size = 10.0
+    st.text_align = TextAlign.Justify
+
+    // Courier (id 8) has exact 6pt per char at 10pt font size -> 60pt fits 10 chars!
+    let lines = wrap_text(reg, 8, "hello world from bloodpdf", 10.0, 66.0, st)
+    assert lines.len() >= 2
+    assert lines[0].text == "hello world"
+    assert !lines[0].is_last
+    assert lines[0].word_spacing >= 0.0
+    assert lines[lines.len() - 1].is_last
+    assert lines[lines.len() - 1].word_spacing == 0.0
+
+    // Long unbroken URL/hash must break cleanly within max_width
+    let long_lines = wrap_text(reg, 8, "abcdefghijklmnopqrstuvwxyz", 10.0, 60.0, st)
+    assert long_lines.len() == 3
+    assert long_lines[0].text == "abcdefghij"
+    assert long_lines[1].text == "klmnopqrst"
+    assert long_lines[2].text == "uvwxyz"
+
+    // Nowrap keeps everything on one line
+    let nw = ComputedStyle.default()
+    nw.white_space = WhiteSpace.Nowrap
+    let nw_lines = wrap_text(reg, 8, "one two three four", 10.0, 30.0, nw)
+    assert nw_lines.len() == 1
+    assert nw_lines[0].text == "one two three four"
+}
+
+test "list style markers and text alignment and decorations" {
+    assert format_list_marker(ListStyleType.None, 1) == ""
+    assert format_list_marker(ListStyleType.Disc, 1) == "• "
+    assert format_list_marker(ListStyleType.Decimal, 7) == "7. "
+    assert format_list_marker(ListStyleType.LowerAlpha, 1) == "a. "
+    assert format_list_marker(ListStyleType.LowerAlpha, 27) == "aa. "
+    assert format_list_marker(ListStyleType.UpperAlpha, 3) == "C. "
+    assert format_list_marker(ListStyleType.LowerRoman, 4) == "iv. "
+    assert format_list_marker(ListStyleType.UpperRoman, 2026) == "MMXXVI. "
+
+    assert align_line_x(10.0, 100.0, 40.0, TextAlign.Left) == 10.0
+    assert align_line_x(10.0, 100.0, 40.0, TextAlign.Center) == 40.0
+    assert align_line_x(10.0, 100.0, 40.0, TextAlign.Right) == 70.0
+
+    let st = ComputedStyle.default()
+    st.text_underline = true
+    st.text_line_through = true
+    st.text_overline = true
+    let run = TextRun {
+        x: 20.0, y: 50.0, font_id: 0, font_size: 12.0, color: Color.black(),
+        text: "Test", gids: [], letter_spacing: 0.0, word_spacing: 0.0, width: 30.0
+    }
+    let decs = build_text_decoration_commands(run, st, std14_metrics(Standard14Font.Helvetica))
+    assert decs.len() == 3
+}

@@ -1,0 +1,27 @@
+Package {
+    name: "bloodpdf.wasm"
+    version: "1.0.0"
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "bloodpdf_abi_version"
+            "bloodpdf_create"
+            "bloodpdf_destroy"
+            "bloodpdf_reset"
+            "bloodpdf_clear_fonts"
+            "bloodpdf_register_font"
+            "bloodpdf_render"
+            "bloodpdf_output_len"
+            "bloodpdf_copy_output"
+            "bloodpdf_free_output"
+            "bloodpdf_page_count"
+            "bloodpdf_warnings_len"
+            "bloodpdf_copy_warnings"
+            "bloodpdf_error_len"
+            "bloodpdf_copy_error"
+        ]
+    }
+    deps: [
+        Dep { name: "bloodpdf", caps: [] }
+    ]
+}

@@ -1,0 +1,558 @@
+namespace bloodpdf.cli
+
+priv const VERSION_STR: str = "bloodpdf 1.0.0"
+
+priv struct FontSpec {
+    family: str
+    weight: u16
+    style: bloodpdf.FontStyle
+    path: str
+}
+
+priv struct CliOptions {
+    input_path: Option<str>
+    output_path: Option<str>
+    use_stdin: bool
+    css_paths: Vec<str>
+    font_specs: Vec<FontSpec>
+    page_width: f64
+    page_height: f64
+    landscape: bool
+    margin_top: Option<f64>
+    margin_right: Option<f64>
+    margin_bottom: Option<f64>
+    margin_left: Option<f64>
+    json_output: bool
+    show_help: bool
+    show_version: bool
+}
+
+priv fn CliOptions.default() -> CliOptions {
+    CliOptions {
+        input_path: .None
+        output_path: .None
+        use_stdin: false
+        css_paths: []
+        font_specs: []
+        page_width: bloodpdf.PAGE_A4_WIDTH
+        page_height: bloodpdf.PAGE_A4_HEIGHT
+        landscape: false
+        margin_top: .None
+        margin_right: .None
+        margin_bottom: .None
+        margin_left: .None
+        json_output: false
+        show_help: false
+        show_version: false
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() {
+            print_usage()?
+            return 2
+        }
+
+        let opts = match parse_args(args) {
+            .Ok(o) => o
+            .Err(msg) => {
+                std.sys.Stdio.eprintln("bloodpdf: error: $msg")
+                return 2
+            }
+        }
+
+        if opts.show_version {
+            std.sys.Stdio.write_out(std.bytes.of_str("$VERSION_STR\n"))?
+            return 0
+        }
+        if opts.show_help {
+            print_usage()?
+            return 0
+        }
+
+        if !opts.use_stdin && opts.input_path.is_none() {
+            std.sys.Stdio.eprintln("bloodpdf: error: missing <input.html> (or pass --stdin)")
+            return 2
+        }
+        if opts.use_stdin && opts.input_path.is_some() {
+            std.sys.Stdio.eprintln("bloodpdf: error: cannot combine <input.html> with --stdin")
+            return 2
+        }
+        let .Some(out_path) = opts.output_path else {
+            std.sys.Stdio.eprintln("bloodpdf: error: missing required -o <output.pdf> option")
+            return 2
+        }
+
+        // Read HTML input
+        let html_str = if opts.use_stdin {
+            let raw = try {
+                std.sys.Stdio.read_all_bytes(64 * 1024 * 1024)?
+            } catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("bloodpdf: error: failed to read HTML from stdin")
+                    return 1
+                }
+            }
+            std.text.from_utf8_lossy(raw.view_of())
+        } else {
+            let .Some(in_path) = opts.input_path else {
+                return 2
+            }
+            let raw = try {
+                std.sys.Fs.read(in_path)?
+            } catch {
+                std.sys.IoError { path, .. } => {
+                    std.sys.Stdio.eprintln("bloodpdf: error: failed to read input '$path'")
+                    return 1
+                }
+            }
+            std.text.from_utf8_lossy(raw.view_of())
+        }
+
+        // Read optional external CSS files
+        let css_buf = std.bytes.Bytes.new()
+        for css_path in opts.css_paths {
+            let css_bytes = try {
+                std.sys.Fs.read(css_path)?
+            } catch {
+                std.sys.IoError { path, .. } => {
+                    std.sys.Stdio.eprintln("bloodpdf: error: failed to read CSS '$path'")
+                    return 1
+                }
+            }
+            if css_buf.len() > 0 {
+                css_buf.push_byte('\n')
+            }
+            css_buf.push_bytes(css_bytes.view_of())
+        }
+        let extra_css = if css_buf.len() > 0 {
+            std.text.from_utf8_lossy(css_buf.view_of())
+        } else {
+            ""
+        }
+
+        // Load custom TTF fonts
+        let fonts: Vec<bloodpdf.FontInput> = []
+        for fs in opts.font_specs {
+            let ttf_bytes = try {
+                std.sys.Fs.read(fs.path)?
+            } catch {
+                std.sys.IoError { path, .. } => {
+                    std.sys.Stdio.eprintln("bloodpdf: error: failed to read font '$path'")
+                    return 1
+                }
+            }
+            if ttf_bytes.is_empty() {
+                std.sys.Stdio.eprintln("bloodpdf: error: font file '${fs.path}' is empty")
+                return 1
+            }
+            fonts.push(bloodpdf.FontInput {
+                family: fs.family.clone()
+                weight: fs.weight
+                style: fs.style
+                data: ttf_bytes
+            })
+        }
+
+        // Assemble RenderOptions
+        let render_opts = bloodpdf.RenderOptions.default()
+        render_opts.page_width = opts.page_width
+        render_opts.page_height = opts.page_height
+        render_opts.landscape = opts.landscape
+        render_opts.extra_css = extra_css
+        render_opts.fonts = fonts
+        if opts.margin_top is .Some(v) { render_opts.margin_top = v }
+        if opts.margin_right is .Some(v) { render_opts.margin_right = v }
+        if opts.margin_bottom is .Some(v) { render_opts.margin_bottom = v }
+        if opts.margin_left is .Some(v) { render_opts.margin_left = v }
+
+        let t0 = std.sys.Clock.now()
+        let result = bloodpdf.render_html_to_pdf(html_str, render_opts)
+        let elapsed_ns: u64 = std.sys.Clock.now() - t0
+
+        let pdf_len = result.pdf_bytes.len()
+        if pdf_len == 0 {
+            std.sys.Stdio.eprintln("bloodpdf: error: render produced empty PDF output")
+            return 1
+        }
+
+        // Write PDF output to file or stdout (`-`)
+        let pdf_to_stdout = out_path == "-"
+        if pdf_to_stdout {
+            std.sys.Stdio.write_out(result.pdf_bytes.view_of())?
+        } else {
+            try {
+                std.sys.Fs.write(out_path, result.pdf_bytes)?
+            } catch {
+                std.sys.IoError { path, .. } => {
+                    std.sys.Stdio.eprintln("bloodpdf: error: failed to write output '$path'")
+                    return 1
+                }
+            }
+        }
+
+        // Emit JSON telemetry cleanly (to stdout normally, or stderr when PDF was written to stdout)
+        if opts.json_output {
+            let ms_whole: u64 = elapsed_ns / 1_000_000
+            let ms_frac: u64 = (elapsed_ns % 1_000_000) / 10_000
+            let out = std.bytes.Bytes.with_capacity(128)
+            out.push_str("{\"bytes\":")
+            out.push_u64(pdf_len)
+            out.push_str(",\"pages\":")
+            out.push_u64(result.page_count.to_u64())
+            out.push_str(",\"render_ms\":")
+            out.push_u64(ms_whole)
+            out.push_byte('.')
+            if ms_frac < 10 {
+                out.push_byte('0')
+            }
+            out.push_u64(ms_frac)
+            out.push_str("}\n")
+            if pdf_to_stdout {
+                std.sys.Stdio.write_err_bytes(out.view_of())?
+            } else {
+                std.sys.Stdio.write_out(out.view_of())?
+            }
+        }
+
+        0
+    }
+}
+
+priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = "$VERSION_STR — pure-Blood deterministic HTML/CSS-to-PDF engine\n"
+    text.push("\n")
+    text.push("USAGE:\n")
+    text.push("  bloodpdf <input.html> -o <output.pdf> [OPTIONS]\n")
+    text.push("  bloodpdf --stdin -o <output.pdf> [OPTIONS]\n")
+    text.push("  bloodpdf --version | --help\n")
+    text.push("\n")
+    text.push("OPTIONS:\n")
+    text.push("  -o, --output <file.pdf>     Output PDF path (use '-' for stdout)\n")
+    text.push("  --stdin                     Read HTML input from stdin\n")
+    text.push("  --css <file.css>            Additional CSS stylesheet (repeatable)\n")
+    text.push("  --font <[Family=]file.ttf>  Embed custom TrueType font for UTF-8 (repeatable)\n")
+    text.push("  --page-size <size>          Page size: A4 (default), Letter, Legal, A3, A5\n")
+    text.push("  --landscape                 Use landscape page orientation\n")
+    text.push("  --margin <value>            Page margins (e.g. '15mm', '20mm,15mm', '10mm,15mm,20mm,15mm')\n")
+    text.push("  --json                      Print JSON metrics {\"bytes\", \"pages\", \"render_ms\"}\n")
+    text.push("  -V, --version               Print version and exit\n")
+    text.push("  -h, --help                  Show this help and exit\n")
+    std.sys.Stdio.write_out(std.bytes.of_str(text))?
+}
+
+priv fn parse_args(args: Vec<str>) -> Result<CliOptions, str> {
+    let opts = CliOptions.default()
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--help" || a == "-h" {
+            opts.show_help = true
+            return .Ok(opts)
+        } else if a == "--version" || a == "-V" {
+            opts.show_version = true
+            return .Ok(opts)
+        } else if a == "--stdin" {
+            opts.use_stdin = true
+            i += 1
+        } else if a == "--landscape" {
+            opts.landscape = true
+            i += 1
+        } else if a == "--json" {
+            opts.json_output = true
+            i += 1
+        } else if a == "-o" || a == "--output" {
+            if i + 1 >= args.len() {
+                return .Err("$a requires an output PDF path")
+            }
+            opts.output_path = .Some(args[i + 1].clone())
+            i += 2
+        } else if a.starts_with("--output=") {
+            opts.output_path = .Some(a[9..a.len()].clone())
+            i += 1
+        } else if a.starts_with("-o=") {
+            opts.output_path = .Some(a[3..a.len()].clone())
+            i += 1
+        } else if a == "--css" {
+            if i + 1 >= args.len() {
+                return .Err("--css requires a stylesheet path")
+            }
+            opts.css_paths.push(args[i + 1].clone())
+            i += 2
+        } else if a.starts_with("--css=") {
+            opts.css_paths.push(a[6..a.len()].clone())
+            i += 1
+        } else if a == "--font" {
+            if i + 1 >= args.len() {
+                return .Err("--font requires a .ttf file path")
+            }
+            opts.font_specs.push(parse_font_spec(args[i + 1]))
+            i += 2
+        } else if a.starts_with("--font=") {
+            opts.font_specs.push(parse_font_spec(a[7..a.len()].clone()))
+            i += 1
+        } else if a == "--page-size" {
+            if i + 1 >= args.len() {
+                return .Err("--page-size requires a size (A4, Letter, Legal, A3, A5)")
+            }
+            let (pw, ph) = parse_page_size(args[i + 1])?
+            opts.page_width = pw
+            opts.page_height = ph
+            i += 2
+        } else if a.starts_with("--page-size=") {
+            let (pw, ph) = parse_page_size(a[12..a.len()].clone())?
+            opts.page_width = pw
+            opts.page_height = ph
+            i += 1
+        } else if a == "--margin" {
+            if i + 1 >= args.len() {
+                return .Err("--margin requires a value (e.g. 15mm or 20mm,15mm)")
+            }
+            let (mt, mr, mb, ml) = parse_margin_arg(args[i + 1])?
+            opts.margin_top = .Some(mt)
+            opts.margin_right = .Some(mr)
+            opts.margin_bottom = .Some(mb)
+            opts.margin_left = .Some(ml)
+            i += 2
+        } else if a.starts_with("--margin=") {
+            let (mt, mr, mb, ml) = parse_margin_arg(a[9..a.len()].clone())?
+            opts.margin_top = .Some(mt)
+            opts.margin_right = .Some(mr)
+            opts.margin_bottom = .Some(mb)
+            opts.margin_left = .Some(ml)
+            i += 1
+        } else if a.starts_with("-") {
+            return .Err("unknown option '$a'")
+        } else if opts.input_path.is_none() {
+            opts.input_path = .Some(a.clone())
+            i += 1
+        } else {
+            return .Err("unexpected extra argument '$a'")
+        }
+    }
+    .Ok(opts)
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            buf.push_byte(b + 32)
+        } else {
+            buf.push_byte(b)
+        }
+        i += 1
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+priv fn str_contains(haystack: str, needle: str) -> bool {
+    if needle.is_empty() {
+        return true
+    }
+    if needle.len() > haystack.len() {
+        return false
+    }
+    let limit = haystack.len() - needle.len()
+    let i: u64 = 0
+    while i <= limit {
+        let matched = true
+        let j: u64 = 0
+        while j < needle.len() {
+            if haystack.byte(i + j) != needle.byte(j) {
+                matched = false
+                break
+            }
+            j += 1
+        }
+        if matched {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn parse_page_size(raw: str) -> Result<(f64, f64), str> {
+    let lower = ascii_lower(raw.trim())
+    if lower == "a4" {
+        .Ok((bloodpdf.PAGE_A4_WIDTH, bloodpdf.PAGE_A4_HEIGHT))
+    } else if lower == "letter" {
+        .Ok((bloodpdf.PAGE_LETTER_WIDTH, bloodpdf.PAGE_LETTER_HEIGHT))
+    } else if lower == "legal" {
+        .Ok((bloodpdf.PAGE_LEGAL_WIDTH, bloodpdf.PAGE_LEGAL_HEIGHT))
+    } else if lower == "a3" {
+        .Ok((841.89, 1190.55))
+    } else if lower == "a5" {
+        .Ok((419.53, 595.28))
+    } else {
+        .Err("unsupported --page-size '$raw' (expected A4, Letter, Legal, A3, or A5)")
+    }
+}
+
+priv fn parse_length_pt(raw: str) -> Result<f64, str> {
+    let s = ascii_lower(raw.trim())
+    if s.is_empty() {
+        return .Err("empty length value")
+    }
+    let scale: f64 = 1.0
+    let num_str = s.clone()
+    if s.len() > 2 && s[s.len() - 2..s.len()] == "mm" {
+        scale = 72.0 / 25.4
+        num_str = s[0..s.len() - 2].trim().clone()
+    } else if s.len() > 2 && s[s.len() - 2..s.len()] == "cm" {
+        scale = 72.0 / 2.54
+        num_str = s[0..s.len() - 2].trim().clone()
+    } else if s.len() > 2 && s[s.len() - 2..s.len()] == "in" {
+        scale = 72.0
+        num_str = s[0..s.len() - 2].trim().clone()
+    } else if s.len() > 2 && s[s.len() - 2..s.len()] == "pt" {
+        scale = 1.0
+        num_str = s[0..s.len() - 2].trim().clone()
+    } else if s.len() > 2 && s[s.len() - 2..s.len()] == "px" {
+        scale = 0.75
+        num_str = s[0..s.len() - 2].trim().clone()
+    }
+    let v = try {
+        std.num.parse_f64(num_str)?
+    } catch {
+        std.Malformed { .. } => return .Err("invalid length value '$raw'")
+    }
+    if v < 0.0 {
+        return .Err("margin length cannot be negative: '$raw'")
+    }
+    .Ok(v * scale)
+}
+
+priv fn parse_margin_arg(raw: str) -> Result<(f64, f64, f64, f64), str> {
+    // Support comma-separated ("20mm,15mm") or whitespace-separated ("20mm 15mm") CSS shorthands
+    let tokens: Vec<str> = []
+    let comma_parts = raw.split(",")
+    for cp in comma_parts {
+        let space_parts = cp.trim().split(" ")
+        for sp in space_parts {
+            let t = sp.trim()
+            if !t.is_empty() {
+                tokens.push(t.clone())
+            }
+        }
+    }
+    if tokens.is_empty() || tokens.len() > 4 {
+        return .Err("invalid --margin '$raw' (expected 1 to 4 lengths)")
+    }
+    let vals: Vec<f64> = []
+    for tok in tokens {
+        vals.push(parse_length_pt(tok)?)
+    }
+    if vals.len() == 1 {
+        .Ok((vals[0], vals[0], vals[0], vals[0]))
+    } else if vals.len() == 2 {
+        .Ok((vals[0], vals[1], vals[0], vals[1]))
+    } else if vals.len() == 3 {
+        .Ok((vals[0], vals[1], vals[2], vals[1]))
+    } else {
+        .Ok((vals[0], vals[1], vals[2], vals[3]))
+    }
+}
+
+priv fn parse_font_spec(raw: str) -> FontSpec {
+    // Allow optional `Family=path/to/font.ttf` override; otherwise infer family/weight/style from filename.
+    let explicit_family = ""
+    let path = raw.clone()
+    let eq_idx: i64 = -1
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw.byte(i) == '=' {
+            eq_idx = i.to_i64()
+            break
+        }
+        i += 1
+    }
+    if eq_idx > 0 {
+        let idx = eq_idx.to_u64()
+        explicit_family = raw[0..idx].trim().clone()
+        path = raw[idx + 1..raw.len()].trim().clone()
+    }
+
+    // Extract basename without directory or extension
+    let slash_idx: i64 = -1
+    let j: u64 = 0
+    while j < path.len() {
+        let b = path.byte(j)
+        if b == '/' || b == '\\' {
+            slash_idx = j.to_i64()
+        }
+        j += 1
+    }
+    let base = if slash_idx >= 0 {
+        path[(slash_idx.to_u64() + 1)..path.len()].clone()
+    } else {
+        path.clone()
+    }
+    let dot_idx: i64 = -1
+    let k: u64 = 0
+    while k < base.len() {
+        if base.byte(k) == '.' {
+            dot_idx = k.to_i64()
+        }
+        k += 1
+    }
+    let stem = if dot_idx > 0 {
+        base[0..dot_idx.to_u64()].clone()
+    } else {
+        base.clone()
+    }
+
+    let lower = ascii_lower(stem)
+    let weight: u16 = if str_contains(lower, "extrabold") || str_contains(lower, "black") {
+        800
+    } else if str_contains(lower, "semibold") || str_contains(lower, "demibold") {
+        600
+    } else if str_contains(lower, "bold") {
+        700
+    } else if str_contains(lower, "medium") {
+        500
+    } else if str_contains(lower, "light") {
+        300
+    } else {
+        400
+    }
+    let style = if str_contains(lower, "italic") {
+        bloodpdf.FontStyle.Italic
+    } else if str_contains(lower, "oblique") {
+        bloodpdf.FontStyle.Oblique
+    } else {
+        bloodpdf.FontStyle.Normal
+    }
+
+    let family = if !explicit_family.is_empty() {
+        explicit_family
+    } else {
+        // Strip `-Regular`, `-Bold`, `-Italic`, etc. suffix from stem
+        let dash_idx: i64 = -1
+        let m: u64 = 0
+        while m < stem.len() {
+            if stem.byte(m) == '-' {
+                dash_idx = m.to_i64()
+                break
+            }
+            m += 1
+        }
+        if dash_idx > 0 {
+            stem[0..dash_idx.to_u64()].clone()
+        } else {
+            stem
+        }
+    }
+
+    FontSpec {
+        family
+        weight
+        style
+        path
+    }
+}

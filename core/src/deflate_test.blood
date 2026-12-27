@@ -1,0 +1,112 @@
+namespace bloodpdf
+
+@overflow(wrap)
+priv fn test_lcg_next(state: u32) -> u32 {
+    state * 1664525u32 + 1013904223u32
+}
+
+test "crc32 standard check vector 123456789" {
+    let input = std.bytes.of_str("123456789")
+    assert crc32(input.view_of()) == 0xCBF4_3926u32
+    let empty: Vec<u8> = []
+    assert crc32(empty.view_of()) == 0u32
+}
+
+test "adler32 standard check vectors" {
+    let empty: Vec<u8> = []
+    assert adler32(empty.view_of()) == 1u32
+    let wiki = std.bytes.of_str("Wikipedia")
+    assert adler32(wiki.view_of()) == 0x11E6_0398u32
+    let digits = std.bytes.of_str("123456789")
+    assert adler32(digits.view_of()) == 0x091E_01DEu32
+}
+
+test "deflate and zlib roundtrip empty and short inputs" {
+    let empty: Vec<u8> = []
+    let z_empty = zlib_compress(empty.view_of())
+    let out_empty = zlib_decompress(z_empty.view_of())?
+    assert out_empty.len() == 0
+
+    let hi = std.bytes.of_str("Hi!")
+    let z_hi = zlib_compress(hi.view_of())
+    let out_hi = zlib_decompress(z_hi.view_of())?
+    assert out_hi.len() == hi.len()
+    for i in 0..hi.len() {
+        assert out_hi[i] == hi[i]
+    }
+}
+
+test "zlib compresses repetitive PDF stream strongly and roundtrips exact" {
+    let b = std.bytes.Bytes.new()
+    for i in 0..200u64 {
+        b.push_str("q 0.12 0.34 0.56 rg 40 ")
+        b.push_u64(i * 12)
+        b.push_str(" 515 10 re f BT /F0 10 Tf 44 ")
+        b.push_u64(i * 12 + 2)
+        b.push_str(" Td (Invoice Item Line) Tj ET Q\n")
+    }
+    let raw = std.bytes.Bytes.into_vec(move b)
+    let compressed = zlib_compress(raw.view_of())
+    // Should achieve > 5x compression on repetitive PDF content streams
+    assert compressed.len() * 5 < raw.len()
+    let restored = zlib_decompress(compressed.view_of())?
+    assert restored.len() == raw.len()
+    for i in 0..raw.len() {
+        assert restored[i] == raw[i]
+    }
+}
+
+test "zlib roundtrip pseudo-random binary and all 256 byte values" {
+    let data: Vec<u8> = Vec.with_capacity<u8>(4096)
+    let state: u32 = 0x1234_5678
+    for i in 0..256u64 {
+        data.push(i.to_u8())
+    }
+    for _ in 0..3840u64 {
+        state = test_lcg_next(state)
+        data.push(((state >> 24) & 0xFF).to_u8())
+    }
+    let z = zlib_compress(data.view_of())
+    let back = zlib_decompress(z.view_of())?
+    assert back.len() == data.len()
+    for i in 0..data.len() {
+        assert back[i] == data[i]
+    }
+}
+
+test "zlib decompress rejects corrupt checksum and bad header" {
+    let sample = std.bytes.of_str("bloodpdf deterministic compression test payload 12345")
+    let z = zlib_compress(sample.view_of())
+    let last = z.len() - 1
+    z[last] = z[last] ^ 0xFFu8
+    let failed = try {
+        let _ = zlib_decompress(z.view_of())?
+        false
+    } catch {
+        PdfError { .. } => true
+    }
+    assert failed
+}
+
+test "zlib decompresses external standard Python zlib dynamic Huffman stream" {
+    let z: Vec<u8> = [
+        120, 156, 75, 202, 201, 207, 79, 41, 72, 73, 83, 40, 40, 45, 74, 213,
+        117, 2, 241, 20, 60, 66, 124, 125, 76, 245, 157, 131, 131, 141, 21, 74,
+        242, 21, 2, 92, 220, 20, 12, 245, 204, 21, 82, 243, 210, 51, 243, 82,
+        21, 21, 146, 70, 117, 208, 80, 135, 129, 161, 145, 177, 137, 169, 153, 185,
+        133, 101, 98, 82, 114, 74, 106, 26, 169, 124, 0, 86, 200, 142, 153,
+    ]
+    let out = zlib_decompress(z.view_of())?
+    let expected = std.bytes.Bytes.new()
+    for _ in 0..8u64 {
+        expected.push_str("bloodpdf pure-Blood HTML5/CSS3 to PDF 1.7 engine! ")
+    }
+    for _ in 0..4u64 {
+        expected.push_str("0123456789abcdef")
+    }
+    let exp_vec = std.bytes.Bytes.into_vec(move expected)
+    assert out.len() == exp_vec.len()
+    for i in 0..exp_vec.len() {
+        assert out[i] == exp_vec[i]
+    }
+}

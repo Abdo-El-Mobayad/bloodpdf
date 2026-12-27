@@ -1,0 +1,144 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: v0.0.23
+
+jobs:
+  verify:
+    name: Build, Test & Security Gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Install native & Wasm linker toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang gcc curl ca-certificates gnupg lsb-release
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+          CODENAME="$(lsb_release -cs)"
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lld-22
+          wasm-ld-22 --version
+
+      - name: Cache Blood toolchain
+        id: blood-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.blood
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-tar
+
+      - name: Install Blood toolchain
+        if: steps.blood-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          VER="${BLOOD_VERSION#v}"
+          ARCHIVE="$RUNNER_TEMP/blood-${VER}-linux-x86_64.tar.gz"
+          EXPECTED="22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
+          curl -fsSL --proto '=https' --proto-redir '=https' --output "$ARCHIVE" \
+            "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/blood-${VER}-linux-x86_64.tar.gz"
+          ACTUAL="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "Blood archive checksum mismatch: got $ACTUAL expected $EXPECTED" >&2
+            exit 1
+          fi
+          mkdir -p "$HOME/.blood"
+          tar -xzf "$ARCHIVE" -C "$HOME/.blood"
+          rm -f "$ARCHIVE"
+
+      - name: Add Blood to PATH
+        run: |
+          BLOOD_BIN="$(find "$HOME/.blood" -maxdepth 3 -type f -name blood -perm -u+x | head -n 1)"
+          test -n "$BLOOD_BIN"
+          dirname "$BLOOD_BIN" >> "$GITHUB_PATH"
+          "$BLOOD_BIN" --version
+
+      - name: Verify caps:[] & zero unsafe invariants in core/ and wasm/
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            for (const f of ["core/package.blood", "wasm/package.blood"]) {
+              const txt = fs.readFileSync(f, "utf8");
+              if (!/caps\s*:\s*\[\s*\]/.test(txt)) {
+                console.error(`FAIL: ${f} must declare caps: []`);
+                process.exit(1);
+              }
+              console.log(`OK: ${f} declares caps: []`);
+            }
+            const scanDir = (dir) => {
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) scanDir(full);
+                else if (entry.name.endsWith(".blood")) {
+                  const lines = fs.readFileSync(full, "utf8").split(/\r?\n/);
+                  lines.forEach((line, idx) => {
+                    const code = line.replace(/\/\/.*$/, "");
+                    if (/\b(unsafe|std\.Unsafe)\b/.test(code)) {
+                      console.error(`FAIL: unsafe usage in ${full}:${idx + 1}: ${line.trim()}`);
+                      process.exit(1);
+                    }
+                  });
+                }
+              }
+            };
+            scanDir("core");
+            scanDir("wasm");
+            console.log("OK: zero unsafe blocks or std.Unsafe references in core/ and wasm/");
+          '
+
+      - name: Verify no committed .wasm or .pdf binaries
+        run: |
+          BAD="$(git ls-files '*.wasm' '*.pdf')"
+          if [ -n "$BAD" ]; then
+            echo "FAIL: binary artifacts tracked in git:" >&2
+            echo "$BAD" >&2
+            exit 1
+          fi
+          echo "OK: no .wasm or .pdf files tracked in git"
+
+      - name: Blood check, test, and lint
+        run: |
+          blood check
+          blood test
+          blood lint
+
+      - name: Build release native CLI & zero-import Wasm
+        run: |
+          ./scripts/build.sh --release
+
+      - name: Verify zero host imports on dist/bloodpdf.wasm
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const mod = new WebAssembly.Module(fs.readFileSync("dist/bloodpdf.wasm"));
+            const imports = WebAssembly.Module.imports(mod);
+            if (imports.length !== 0) {
+              console.error("FAIL: unexpected Wasm imports:", imports);
+              process.exit(1);
+            }
+            console.log(`OK: dist/bloodpdf.wasm has 0 imports (${WebAssembly.Module.exports(mod).length} exports)`);
+          '
+
+      - name: Run JS/TS SDK tests
+        run: |
+          node sdk/js/test.mjs

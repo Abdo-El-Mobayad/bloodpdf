@@ -1,0 +1,758 @@
+/**
+ * bloodpdf JavaScript / TypeScript ESM SDK
+ *
+ * Zero-dependency wrapper around `bloodpdf.wasm` — a pure-Blood (`caps: []`,
+ * zero `unsafe`), zero-import WebAssembly HTML/CSS-to-PDF rendering engine.
+ *
+ * Works seamlessly in Node.js 20+, modern browsers, Cloudflare Workers, Deno, and Bun.
+ */
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+/** Standard page sizes in PDF points (1 in = 72 pt, 1 mm = 72 / 25.4 pt). */
+export const PAGE_SIZES = Object.freeze({
+  A4: Object.freeze({ width: 595.28, height: 841.89 }),
+  Letter: Object.freeze({ width: 612.0, height: 792.0 }),
+  Legal: Object.freeze({ width: 612.0, height: 1008.0 }),
+  A3: Object.freeze({ width: 841.89, height: 1190.55 }),
+  A5: Object.freeze({ width: 419.53, height: 595.28 }),
+});
+
+/**
+ * Error thrown when bloodpdf fails to load Wasm, register fonts, or render a PDF.
+ */
+export class BloodPdfError extends Error {
+  /**
+   * @param {string} message
+   * @param {{ code?: number, warnings?: string[] }} [details]
+   */
+  constructor(message, details = {}) {
+    super(message);
+    this.name = 'BloodPdfError';
+    this.code = details.code ?? -1;
+    this.warnings = details.warnings ?? [];
+  }
+}
+
+function nowMs() {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+    return performance.now();
+  }
+  return Date.now();
+}
+
+/**
+ * Convert a CSS length string (e.g. `"15mm"`, `"0.75in"`, `"2cm"`, `"20px"`, `"42pt"`)
+ * or numeric point value into PDF points (`pt`).
+ * @param {number | string} value
+ * @returns {number}
+ */
+export function parseLengthPt(value) {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new TypeError(`Invalid length value: ${value}`);
+    }
+    return value;
+  }
+  if (typeof value !== 'string') {
+    throw new TypeError(`Expected number or CSS length string, got ${typeof value}`);
+  }
+  const s = value.trim().toLowerCase();
+  const m = /^(-?\d+(?:\.\d+)?)\s*(mm|cm|in|pt|px)?$/.exec(s);
+  if (!m) {
+    throw new TypeError(`Invalid CSS length: "${value}"`);
+  }
+  const n = Number(m[1]);
+  const unit = m[2] || 'pt';
+  switch (unit) {
+    case 'pt':
+      return n;
+    case 'mm':
+      return (n * 72.0) / 25.4;
+    case 'cm':
+      return (n * 72.0) / 2.54;
+    case 'in':
+      return n * 72.0;
+    case 'px':
+      return n * 0.75;
+    default:
+      return n;
+  }
+}
+
+/**
+ * Parse a margin option into `{ top, right, bottom, left }` in PDF points.
+ * Returns `{ top: -1, right: -1, bottom: -1, left: -1 }` when omitted so the engine
+ * uses `@page` CSS rules or its built-in default margin.
+ * @param {number | string | { top?: number | string, right?: number | string, bottom?: number | string, left?: number | string } | undefined | null} margin
+ * @returns {{ top: number, right: number, bottom: number, left: number }}
+ */
+export function parseMargin(margin) {
+  if (margin === undefined || margin === null || margin === '') {
+    return { top: -1, right: -1, bottom: -1, left: -1 };
+  }
+  if (typeof margin === 'number') {
+    const v = parseLengthPt(margin);
+    return { top: v, right: v, bottom: v, left: v };
+  }
+  if (typeof margin === 'string') {
+    const parts = margin
+      .trim()
+      .split(/[\s,]+/)
+      .filter(Boolean)
+      .map(parseLengthPt);
+    if (parts.length === 1) {
+      return { top: parts[0], right: parts[0], bottom: parts[0], left: parts[0] };
+    }
+    if (parts.length === 2) {
+      return { top: parts[0], right: parts[1], bottom: parts[0], left: parts[1] };
+    }
+    if (parts.length === 3) {
+      return { top: parts[0], right: parts[1], bottom: parts[2], left: parts[1] };
+    }
+    if (parts.length === 4) {
+      return { top: parts[0], right: parts[1], bottom: parts[2], left: parts[3] };
+    }
+    throw new TypeError(`Invalid margin specification: "${margin}"`);
+  }
+  if (typeof margin === 'object') {
+    return {
+      top: margin.top !== undefined ? parseLengthPt(margin.top) : -1,
+      right: margin.right !== undefined ? parseLengthPt(margin.right) : -1,
+      bottom: margin.bottom !== undefined ? parseLengthPt(margin.bottom) : -1,
+      left: margin.left !== undefined ? parseLengthPt(margin.left) : -1,
+    };
+  }
+  throw new TypeError(`Unsupported margin option type: ${typeof margin}`);
+}
+
+/**
+ * Resolve page size specification into `{ width, height }` in PDF points.
+ * Returns `{ width: 0, height: 0 }` when omitted (engine default A4 / `@page` size).
+ * @param {string | { width: number | string, height: number | string } | undefined | null} pageSize
+ * @returns {{ width: number, height: number }}
+ */
+export function resolvePageSize(pageSize) {
+  if (pageSize === undefined || pageSize === null || pageSize === '') {
+    return { width: 0, height: 0 };
+  }
+  if (typeof pageSize === 'string') {
+    const key = pageSize.trim().toLowerCase();
+    if (key === 'a4') return { ...PAGE_SIZES.A4 };
+    if (key === 'letter') return { ...PAGE_SIZES.Letter };
+    if (key === 'legal') return { ...PAGE_SIZES.Legal };
+    if (key === 'a3') return { ...PAGE_SIZES.A3 };
+    if (key === 'a5') return { ...PAGE_SIZES.A5 };
+    throw new TypeError(`Unsupported pageSize: "${pageSize}" (expected A4, Letter, Legal, A3, A5, or { width, height })`);
+  }
+  if (typeof pageSize === 'object' && pageSize.width !== undefined && pageSize.height !== undefined) {
+    return {
+      width: parseLengthPt(pageSize.width),
+      height: parseLengthPt(pageSize.height),
+    };
+  }
+  throw new TypeError('Invalid pageSize option');
+}
+
+/**
+ * Normalize binary font/Wasm inputs into a `Uint8Array`.
+ * @param {Uint8Array | ArrayBuffer | ArrayBufferView} input
+ * @returns {Uint8Array}
+ */
+function toUint8Array(input) {
+  if (input instanceof Uint8Array) {
+    return input;
+  }
+  if (input instanceof ArrayBuffer) {
+    return new Uint8Array(input);
+  }
+  if (ArrayBuffer.isView(input)) {
+    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  }
+  throw new TypeError('Expected Uint8Array, ArrayBuffer, or ArrayBufferView');
+}
+
+/**
+ * Normalize CSS font weight to numeric 100..900.
+ * @param {number | string | undefined} weight
+ * @returns {number}
+ */
+function normalizeFontWeight(weight) {
+  if (weight === undefined || weight === null) return 400;
+  if (typeof weight === 'number') {
+    return Math.max(100, Math.min(900, Math.round(weight))) >>> 0;
+  }
+  const s = String(weight).trim().toLowerCase();
+  if (s === 'normal' || s === 'regular') return 400;
+  if (s === 'bold') return 700;
+  const n = Number(s);
+  if (Number.isFinite(n) && n > 0) {
+    return Math.max(100, Math.min(900, Math.round(n))) >>> 0;
+  }
+  return 400;
+}
+
+/**
+ * Normalize CSS font style (`normal` | `italic` | `oblique`) to `0` or `1`.
+ * @param {string | boolean | undefined} style
+ * @returns {number}
+ */
+function normalizeFontItalic(style) {
+  if (typeof style === 'boolean') return style ? 1 : 0;
+  if (typeof style === 'string') {
+    const s = style.trim().toLowerCase();
+    return s === 'italic' || s === 'oblique' ? 1 : 0;
+  }
+  return 0;
+}
+
+/**
+ * Load `bloodpdf.wasm` from bytes, `WebAssembly.Module`, `Response`, `URL`, file path,
+ * or auto-discovered local/bundled path across Node.js, Browser, Cloudflare Workers, Deno, and Bun.
+ * @param {Uint8Array | ArrayBuffer | ArrayBufferView | WebAssembly.Module | URL | Response | string} [source]
+ * @returns {Promise<{ module: WebAssembly.Module, byteLength: number | null }>}
+ */
+async function loadWasmModule(source) {
+  if (source instanceof WebAssembly.Module) {
+    return { module: source, byteLength: null };
+  }
+
+  if (typeof Response !== 'undefined' && source instanceof Response) {
+    if (!source.ok) {
+      throw new BloodPdfError(`Failed to load bloodpdf.wasm Response: HTTP ${source.status}`);
+    }
+    const bytes = new Uint8Array(await source.arrayBuffer());
+    return { module: await WebAssembly.compile(bytes), byteLength: bytes.byteLength };
+  }
+
+  if (source instanceof Uint8Array || source instanceof ArrayBuffer || ArrayBuffer.isView(source)) {
+    const bytes = toUint8Array(source);
+    return { module: await WebAssembly.compile(bytes), byteLength: bytes.byteLength };
+  }
+
+  const isNode =
+    typeof process !== 'undefined' &&
+    Boolean(process.versions && process.versions.node);
+
+  if (source === undefined || source === null) {
+    const bundledUrl = new URL('./bloodpdf.wasm', import.meta.url);
+    if (isNode) {
+      const { readFile } = await import('node:fs/promises');
+      const { fileURLToPath } = await import('node:url');
+      try {
+        const buf = await readFile(fileURLToPath(bundledUrl));
+        const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        return { module: await WebAssembly.compile(bytes), byteLength: bytes.byteLength };
+      } catch {
+        const distUrl = new URL('../../dist/bloodpdf.wasm', import.meta.url);
+        const buf = await readFile(fileURLToPath(distUrl));
+        const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        return { module: await WebAssembly.compile(bytes), byteLength: bytes.byteLength };
+      }
+    }
+    if (typeof fetch === 'function') {
+      const resp = await fetch(bundledUrl);
+      if (!resp.ok) {
+        throw new BloodPdfError(`Failed to fetch ${bundledUrl}: HTTP ${resp.status}`);
+      }
+      const bytes = new Uint8Array(await resp.arrayBuffer());
+      return { module: await WebAssembly.compile(bytes), byteLength: bytes.byteLength };
+    }
+    throw new BloodPdfError(
+      'Unable to auto-load bloodpdf.wasm in this runtime. Pass a WebAssembly.Module, Uint8Array, ArrayBuffer, URL, or Response to createEngine().'
+    );
+  }
+
+  if (source instanceof URL) {
+    if (source.protocol === 'file:' && isNode) {
+      const { readFile } = await import('node:fs/promises');
+      const { fileURLToPath } = await import('node:url');
+      const buf = await readFile(fileURLToPath(source));
+      const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+      return { module: await WebAssembly.compile(bytes), byteLength: bytes.byteLength };
+    }
+    const resp = await fetch(source);
+    if (!resp.ok) {
+      throw new BloodPdfError(`Failed to fetch ${source}: HTTP ${resp.status}`);
+    }
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    return { module: await WebAssembly.compile(bytes), byteLength: bytes.byteLength };
+  }
+
+  if (typeof source === 'string') {
+    if (/^(https?|data|blob):/i.test(source)) {
+      const resp = await fetch(source);
+      if (!resp.ok) {
+        throw new BloodPdfError(`Failed to fetch ${source}: HTTP ${resp.status}`);
+      }
+      const bytes = new Uint8Array(await resp.arrayBuffer());
+      return { module: await WebAssembly.compile(bytes), byteLength: bytes.byteLength };
+    }
+    if (isNode) {
+      const { readFile } = await import('node:fs/promises');
+      const target = source.startsWith('file://')
+        ? (await import('node:url')).fileURLToPath(source)
+        : source;
+      const buf = await readFile(target);
+      const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+      return { module: await WebAssembly.compile(bytes), byteLength: bytes.byteLength };
+    }
+    const resp = await fetch(source);
+    if (!resp.ok) {
+      throw new BloodPdfError(`Failed to fetch ${source}: HTTP ${resp.status}`);
+    }
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    return { module: await WebAssembly.compile(bytes), byteLength: bytes.byteLength };
+  }
+
+  throw new TypeError('Unsupported bloodpdf.wasm source type');
+}
+
+/**
+ * Pure-Blood HTML/CSS-to-PDF rendering engine backed by a zero-import Wasm instance.
+ */
+export class BloodPdfEngine {
+  /**
+   * @param {WebAssembly.Instance} instance
+   * @param {WebAssembly.Module} module
+   * @param {number | null} wasmBytesLength
+   */
+  constructor(instance, module, wasmBytesLength) {
+    this._instance = instance;
+    this._module = module;
+    this._e = instance.exports;
+    this._wasmBytesLength = wasmBytesLength;
+    this._disposed = false;
+
+    this._handle = this._e.bloodpdf_create();
+    if (this._handle === 0n) {
+      throw new BloodPdfError('bloodpdf_create() failed to allocate engine handle');
+    }
+  }
+
+  /**
+   * ABI version reported by `bloodpdf_abi_version()`.
+   * @returns {number}
+   */
+  get abiVersion() {
+    return Number(this._e.bloodpdf_abi_version()) >>> 0;
+  }
+
+  /**
+   * Host imports required by the compiled Wasm module (always empty `[]`).
+   * @returns {WebAssembly.ModuleImportDescriptor[]}
+   */
+  get imports() {
+    return WebAssembly.Module.imports(this._module);
+  }
+
+  /**
+   * Raw byte size of the loaded `bloodpdf.wasm` binary (or `null` if passed as a precompiled `WebAssembly.Module`).
+   * @returns {number | null}
+   */
+  get wasmBytesLength() {
+    return this._wasmBytesLength;
+  }
+
+  _ensureActive() {
+    if (this._disposed || this._handle === 0n) {
+      throw new BloodPdfError('BloodPdfEngine has already been disposed');
+    }
+  }
+
+  /**
+   * Allocate and copy a `Uint8Array` into Wasm linear memory.
+   * Returns `{ ptr: 0, len: 0 }` for empty slices (never calls `blood_alloc(0)`).
+   * @param {Uint8Array} bytes
+   * @returns {{ ptr: number, len: number }}
+   */
+  _writeBytes(bytes) {
+    const len = bytes.byteLength >>> 0;
+    if (len === 0) {
+      return { ptr: 0, len: 0 };
+    }
+    const ptr = this._e.blood_alloc(len, 16) >>> 0;
+    if (ptr === 0) {
+      throw new BloodPdfError(`Wasm blood_alloc(${len}) failed`);
+    }
+    new Uint8Array(this._e.memory.buffer, ptr, len).set(bytes);
+    return { ptr, len };
+  }
+
+  /**
+   * Free a slice allocated via `_writeBytes`.
+   * @param {{ ptr: number, len: number }} slice
+   */
+  _freeSlice(slice) {
+    if (slice.ptr !== 0 && slice.len > 0) {
+      this._e.blood_free(slice.ptr, slice.len);
+    }
+  }
+
+  /**
+   * Register a custom TrueType font on a specific engine handle.
+   * @param {bigint} handle
+   * @param {{ family: string, weight?: number | string, style?: string | boolean, data: Uint8Array | ArrayBuffer | ArrayBufferView }} font
+   * @returns {number}
+   */
+  _registerFontOnHandle(handle, font) {
+    if (!font || typeof font.family !== 'string' || font.family.trim().length === 0) {
+      throw new TypeError('Font registration requires a non-empty `family` string');
+    }
+    const familyBytes = textEncoder.encode(font.family.trim());
+    const dataBytes = toUint8Array(font.data);
+    if (dataBytes.byteLength === 0) {
+      throw new BloodPdfError(`Font "${font.family}" has empty TTF data`);
+    }
+    const weight = normalizeFontWeight(font.weight);
+    const italic = normalizeFontItalic(font.style);
+
+    const famSlice = this._writeBytes(familyBytes);
+    const dataSlice = this._writeBytes(dataBytes);
+    try {
+      const rc = Number(
+        this._e.bloodpdf_register_font(
+          handle,
+          famSlice.ptr,
+          famSlice.len,
+          weight,
+          italic,
+          dataSlice.ptr,
+          dataSlice.len
+        )
+      );
+      if (rc < 0) {
+        const msg = this._readError(handle);
+        throw new BloodPdfError(msg || `bloodpdf_register_font failed (${rc})`, { code: rc });
+      }
+      return rc;
+    } finally {
+      this._freeSlice(dataSlice);
+      this._freeSlice(famSlice);
+    }
+  }
+
+  /**
+   * Read the last UTF-8 error message from a handle.
+   * @param {bigint} handle
+   * @returns {string}
+   */
+  _readError(handle) {
+    const len = Number(this._e.bloodpdf_error_len(handle)) >>> 0;
+    if (len === 0) return '';
+    const ptr = this._e.blood_alloc(len, 16) >>> 0;
+    if (ptr === 0) return '';
+    try {
+      const n = Number(this._e.bloodpdf_copy_error(handle, ptr, len));
+      if (n <= 0) return '';
+      return textDecoder.decode(new Uint8Array(this._e.memory.buffer, ptr, n));
+    } finally {
+      this._e.blood_free(ptr, len);
+    }
+  }
+
+  /**
+   * Read newline-delimited warnings from a handle.
+   * @param {bigint} handle
+   * @returns {string[]}
+   */
+  _readWarnings(handle) {
+    const len = Number(this._e.bloodpdf_warnings_len(handle)) >>> 0;
+    if (len === 0) return [];
+    const ptr = this._e.blood_alloc(len, 16) >>> 0;
+    if (ptr === 0) return [];
+    try {
+      const n = Number(this._e.bloodpdf_copy_warnings(handle, ptr, len));
+      if (n <= 0) return [];
+      const text = textDecoder.decode(new Uint8Array(this._e.memory.buffer, ptr, n));
+      return text.split('\n').filter((line) => line.length > 0);
+    } finally {
+      this._e.blood_free(ptr, len);
+    }
+  }
+
+  /**
+   * Register a custom TrueType (`.ttf`) font persistently on this engine instance.
+   * Registered fonts are reused across subsequent `render()` calls with zero re-copy overhead.
+   * @param {{ family: string, weight?: number | string, style?: string | boolean, data: Uint8Array | ArrayBuffer | ArrayBufferView }} font
+   * @returns {number} Total registered fonts on this engine
+   */
+  registerFont(font) {
+    this._ensureActive();
+    return this._registerFontOnHandle(this._handle, font);
+  }
+
+  /**
+   * Remove all persistently registered custom fonts from this engine instance.
+   */
+  clearFonts() {
+    this._ensureActive();
+    const rc = Number(this._e.bloodpdf_clear_fonts(this._handle));
+    if (rc < 0) {
+      throw new BloodPdfError(`bloodpdf_clear_fonts failed (${rc})`, { code: rc });
+    }
+  }
+
+  /**
+   * Reset this engine instance (clears registered fonts, cached output, and diagnostics).
+   */
+  reset() {
+    this._ensureActive();
+    const rc = Number(this._e.bloodpdf_reset(this._handle));
+    if (rc < 0) {
+      throw new BloodPdfError(`bloodpdf_reset failed (${rc})`, { code: rc });
+    }
+  }
+
+  /**
+   * Render an HTML document to a deterministic PDF 1.7 binary with detailed metrics.
+   * @param {string} html
+   * @param {{
+   *   css?: string | string[],
+   *   fonts?: Array<{ family: string, weight?: number | string, style?: string | boolean, data: Uint8Array | ArrayBuffer | ArrayBufferView }>,
+   *   pageSize?: 'A4' | 'Letter' | 'Legal' | 'A3' | 'A5' | { width: number | string, height: number | string },
+   *   landscape?: boolean,
+   *   margin?: number | string | { top?: number | string, right?: number | string, bottom?: number | string, left?: number | string },
+   * }} [options]
+   * @returns {{ pdf: Uint8Array, pageCount: number, renderMs: number, bytes: number, warnings: string[] }}
+   */
+  renderDetailed(html, options = {}) {
+    this._ensureActive();
+    if (typeof html !== 'string') {
+      throw new TypeError('html must be a string');
+    }
+
+    const t0 = nowMs();
+    const extraCss = Array.isArray(options.css)
+      ? options.css.join('\n')
+      : typeof options.css === 'string'
+        ? options.css
+        : '';
+    const { width: pageW, height: pageH } = resolvePageSize(options.pageSize);
+    const margin = parseMargin(options.margin);
+    const landscape = options.landscape ? 1 : 0;
+
+    // If per-call `options.fonts` are passed, use a dedicated ephemeral handle so
+    // persistent fonts registered via `engine.registerFont()` are never clobbered.
+    const perCallFonts = Array.isArray(options.fonts) && options.fonts.length > 0;
+    const handle = perCallFonts ? this._e.bloodpdf_create() : this._handle;
+    if (handle === 0n) {
+      throw new BloodPdfError('bloodpdf_create() failed for scoped render');
+    }
+
+    const htmlBytes = textEncoder.encode(html);
+    const cssBytes = textEncoder.encode(extraCss);
+    let htmlSlice = { ptr: 0, len: 0 };
+    let cssSlice = { ptr: 0, len: 0 };
+
+    try {
+      if (perCallFonts) {
+        for (const f of options.fonts) {
+          this._registerFontOnHandle(handle, f);
+        }
+      }
+
+      htmlSlice = this._writeBytes(htmlBytes);
+      cssSlice = this._writeBytes(cssBytes);
+
+      const rc = Number(
+        this._e.bloodpdf_render(
+          handle,
+          htmlSlice.ptr,
+          htmlSlice.len,
+          cssSlice.ptr,
+          cssSlice.len,
+          pageW,
+          pageH,
+          margin.top,
+          margin.right,
+          margin.bottom,
+          margin.left,
+          landscape
+        )
+      );
+
+      if (rc < 0) {
+        const errMsg = this._readError(handle);
+        const warnings = this._readWarnings(handle);
+        throw new BloodPdfError(errMsg || `bloodpdf_render failed (${rc})`, {
+          code: rc,
+          warnings,
+        });
+      }
+
+      const outLen = Number(this._e.bloodpdf_output_len(handle)) >>> 0;
+      const pageCount = Number(this._e.bloodpdf_page_count(handle)) >>> 0;
+      const warnings = this._readWarnings(handle);
+
+      let pdf = new Uint8Array(0);
+      if (outLen > 0) {
+        const outPtr = this._e.blood_alloc(outLen, 16) >>> 0;
+        if (outPtr === 0) {
+          throw new BloodPdfError(`Wasm blood_alloc(${outLen}) failed for PDF output`);
+        }
+        try {
+          const copied = Number(this._e.bloodpdf_copy_output(handle, outPtr, outLen));
+          if (copied < 0) {
+            throw new BloodPdfError(`bloodpdf_copy_output failed (${copied})`, { code: copied });
+          }
+          // Copy out of Wasm linear memory into an independent JS Uint8Array.
+          pdf = new Uint8Array(this._e.memory.buffer, outPtr, copied).slice();
+        } finally {
+          this._e.blood_free(outPtr, outLen);
+        }
+      }
+
+      // Immediately release internal PDF buffer in Wasm heap to keep memory footprint low.
+      this._e.bloodpdf_free_output(handle);
+
+      const renderMs = Math.max(0, nowMs() - t0);
+      return {
+        pdf,
+        pageCount,
+        renderMs,
+        bytes: pdf.byteLength,
+        warnings,
+      };
+    } finally {
+      this._freeSlice(cssSlice);
+      this._freeSlice(htmlSlice);
+      if (perCallFonts) {
+        this._e.bloodpdf_destroy(handle);
+      }
+    }
+  }
+
+  /**
+   * Render an HTML document directly to PDF 1.7 bytes (`Uint8Array`).
+   * @param {string} html
+   * @param {Parameters<BloodPdfEngine['renderDetailed']>[1]} [options]
+   * @returns {Uint8Array}
+   */
+  render(html, options = {}) {
+    return this.renderDetailed(html, options).pdf;
+  }
+
+  /**
+   * Release the underlying Wasm engine handle.
+   */
+  dispose() {
+    if (!this._disposed && this._handle !== 0n) {
+      this._e.bloodpdf_destroy(this._handle);
+      this._handle = 0n;
+      this._disposed = true;
+    }
+  }
+}
+
+/**
+ * Load `bloodpdf.wasm`, verify ZERO host imports, and return a ready `BloodPdfEngine`.
+ * @param {Uint8Array | ArrayBuffer | ArrayBufferView | WebAssembly.Module | URL | Response | string} [wasmSource]
+ * @returns {Promise<BloodPdfEngine>}
+ */
+export async function createEngine(wasmSource) {
+  const { module, byteLength } = await loadWasmModule(wasmSource);
+
+  const imports = WebAssembly.Module.imports(module);
+  if (imports.length !== 0) {
+    const names = imports.map((i) => `${i.module}.${i.name}`).join(', ');
+    throw new BloodPdfError(
+      `bloodpdf.wasm must have 0 host imports, found ${imports.length}: ${names}`
+    );
+  }
+
+  const instance = await WebAssembly.instantiate(module, {});
+  const e = instance.exports;
+  const required = [
+    'blood_alloc',
+    'blood_free',
+    'bloodpdf_abi_version',
+    'bloodpdf_create',
+    'bloodpdf_destroy',
+    'bloodpdf_reset',
+    'bloodpdf_clear_fonts',
+    'bloodpdf_register_font',
+    'bloodpdf_render',
+    'bloodpdf_output_len',
+    'bloodpdf_copy_output',
+    'bloodpdf_free_output',
+    'bloodpdf_page_count',
+    'bloodpdf_warnings_len',
+    'bloodpdf_copy_warnings',
+    'bloodpdf_error_len',
+    'bloodpdf_copy_error',
+  ];
+  if (!(e.memory instanceof WebAssembly.Memory)) {
+    throw new BloodPdfError('bloodpdf.wasm is missing exported WebAssembly.Memory');
+  }
+  for (const name of required) {
+    if (typeof e[name] !== 'function') {
+      throw new BloodPdfError(`bloodpdf.wasm is missing required export: ${name}`);
+    }
+  }
+  if (typeof e.__wasm_call_ctors === 'function') {
+    e.__wasm_call_ctors();
+  }
+
+  return new BloodPdfEngine(instance, module, byteLength);
+}
+
+/** @type {Promise<BloodPdfEngine> | null} */
+let defaultEnginePromise = null;
+
+async function getDefaultEngine(wasmSource) {
+  if (wasmSource !== undefined) {
+    return createEngine(wasmSource);
+  }
+  if (!defaultEnginePromise) {
+    defaultEnginePromise = createEngine().catch((err) => {
+      defaultEnginePromise = null;
+      throw err;
+    });
+  }
+  return defaultEnginePromise;
+}
+
+/**
+ * Convenience helper: render HTML (+ optional CSS, fonts, pageSize, landscape, margin)
+ * into a deterministic PDF `Uint8Array` along with page count and render timing metrics.
+ * @param {string} html
+ * @param {Parameters<BloodPdfEngine['renderDetailed']>[1] & { wasmSource?: Parameters<typeof createEngine>[0] }} [options]
+ * @returns {Promise<{ pdf: Uint8Array, pageCount: number, renderMs: number, bytes: number, warnings: string[] }>}
+ */
+export async function renderPdfDetailed(html, options = {}) {
+  const customSource = options && options.wasmSource !== undefined;
+  const engine = await getDefaultEngine(options?.wasmSource);
+  try {
+    return engine.renderDetailed(html, options);
+  } finally {
+    if (customSource) {
+      engine.dispose();
+    }
+  }
+}
+
+/**
+ * Convenience helper: render HTML (+ optional CSS, fonts, pageSize, landscape, margin)
+ * directly to deterministic PDF 1.7 bytes (`Uint8Array`).
+ * @param {string} html
+ * @param {Parameters<typeof renderPdfDetailed>[1]} [options]
+ * @returns {Promise<Uint8Array>}
+ */
+export async function renderPdf(html, options = {}) {
+  const result = await renderPdfDetailed(html, options);
+  return result.pdf;
+}
+
+export default {
+  createEngine,
+  renderPdf,
+  renderPdfDetailed,
+  BloodPdfEngine,
+  BloodPdfError,
+  PAGE_SIZES,
+  parseLengthPt,
+  parseMargin,
+  resolvePageSize,
+};

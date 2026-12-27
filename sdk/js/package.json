@@ -1,0 +1,42 @@
+{
+  "name": "bloodpdf",
+  "version": "1.0.0",
+  "description": "Zero-dependency ESM + TypeScript SDK for bloodpdf — a pure-Blood, zero-import HTML/CSS-to-PDF engine compiled to WebAssembly.",
+  "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs",
+      "default": "./index.mjs"
+    },
+    "./bloodpdf.wasm": "./bloodpdf.wasm"
+  },
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "bloodpdf.wasm",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node ./test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "pdf",
+    "html-to-pdf",
+    "css",
+    "paged-media",
+    "webassembly",
+    "wasm",
+    "cloudflare-workers",
+    "edge",
+    "blood",
+    "zero-dependency",
+    "sandbox"
+  ],
+  "license": "MIT"
+}
