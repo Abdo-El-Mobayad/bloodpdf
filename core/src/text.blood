@@ -258,7 +258,7 @@ pub struct SmallCapsSegment {
     pub font_size: f64
 }
 
-priv fn text_is_lowercase_cp(cp: u32) -> bool {
+pub fn is_small_caps_lowercase_cp(cp: u32) -> bool {
     if cp >= 97 && cp <= 122 {
         return true
     }
@@ -268,20 +268,30 @@ priv fn text_is_lowercase_cp(cp: u32) -> bool {
     text_to_upper_cp(cp) != cp
 }
 
+// Exact Blink FontPlatformData synthetic small-caps size: lroundf(size_px * 0.7f)
+pub fn blink_small_caps_size_pt(font_size: f64) -> f64 {
+    if font_size <= 0.0 {
+        return 0.0
+    }
+    let px = font_size * (96.0 / 72.0)
+    let sc_px = std.f64.floor(px * 0.7 + 0.5)
+    sc_px * 0.75
+}
+
 pub fn split_small_caps_segments(text: str, font_size: f64, lang: str) -> Vec<SmallCapsSegment> {
     let segs: Vec<SmallCapsSegment> = []
     if text.is_empty() {
         return segs
     }
     let turkic = text_is_turkic_lang(lang)
-    let small_size = font_size * 0.78
+    let small_size = blink_small_caps_size_pt(font_size)
     let cur = std.bytes.Bytes.new()
     let cur_small = false
     let has_cur = false
 
     for ch in text.chars() {
         let cp: u32 = ch
-        let is_low = text_is_lowercase_cp(cp)
+        let is_low = is_small_caps_lowercase_cp(cp)
         if has_cur && is_low != cur_small {
             segs.push(SmallCapsSegment {
                 text: cur.into_str_lossy()
@@ -328,7 +338,7 @@ pub fn shape_small_caps_runs(
         let run = reg.shape_run(
             font_id, seg.text, seg.font_size, color, cur_x, y, letter_spacing, word_spacing
         )
-        cur_x += run.width + letter_spacing
+        cur_x += run.width
         runs.push(run)
     }
     runs
@@ -557,10 +567,9 @@ priv fn text_measure_slice(
     for i in from..to {
         let cp = cps[i]
         if i > from {
-            w += letter_spacing
             w += reg.measure_pair_adjust(font_id, cps[i - 1], cp, font_size, letter_spacing == 0.0)
         }
-        w += reg.measure_codepoint(font_id, cp, font_size)
+        w += reg.measure_codepoint(font_id, cp, font_size) + letter_spacing
         if cp == 32u32 {
             w += word_spacing
         }
@@ -700,12 +709,11 @@ priv fn text_wrap_paragraph(
 
         while i < end {
             let cp = cps[i]
-            let step: f64 = reg.measure_codepoint(font_id, cp, font_size)
+            let step: f64 = reg.measure_codepoint(font_id, cp, font_size) + style.letter_spacing
             if cp == 32u32 {
                 step += style.word_spacing
             }
             if i > line_start {
-                step += style.letter_spacing
                 step += reg.measure_pair_adjust(font_id, cps[i - 1], cp, font_size, style.letter_spacing == 0.0)
             }
 
@@ -946,31 +954,42 @@ pub fn build_text_decoration_commands(
         return cmds
     }
     let upem = if metrics.units_per_em > 0 { metrics.units_per_em.to_f64() } else { 1000.0 }
-    let asc_pt = (metrics.ascent.to_f64() / upem) * run.font_size
-    let xh_pt = if metrics.x_height > 0 {
-        (metrics.x_height.to_f64() / upem) * run.font_size
+    let fs_px = run.font_size * (96.0 / 72.0)
+    // Exact Blink FontMetrics integer CSS-px ascent & TextDecorationInfo thickness (verified 6/6 vs Chrome 159)
+    let asc_fixed = std.f64.floor((metrics.ascent.to_f64() * 65536.0) / upem) / 65536.0
+    let asc_px = std.f64.floor(fs_px * asc_fixed + 0.5)
+    let h_px = if style.text_decoration_thickness > 0.0 {
+        style.text_decoration_thickness * (96.0 / 72.0)
     } else {
-        asc_pt * 0.55
+        std.f64.max(1.0, std.f64.floor(fs_px / 12.0 + 0.5))
     }
     let thickness = if style.text_decoration_thickness > 0.0 {
         style.text_decoration_thickness
     } else {
-        std.f64.max(0.5, run.font_size * 0.065)
+        h_px * 0.75
     }
     let dec_style = style.text_decoration_style
     let x1 = run.x
     let x2 = run.x + run.width
 
     if style.text_underline {
-        let uy = run.y + run.font_size * 0.10
+        let up_units = if metrics.underline_position < 0 {
+            -metrics.underline_position.to_f64()
+        } else {
+            upem * 0.095
+        }
+        let u_top_px = std.f64.max(1.0, std.f64.floor(fs_px * (up_units / upem) - (h_px - 1.0) * 0.5))
+        let uy = run.y + (u_top_px + h_px * 0.5) * 0.75
         text_push_decoration_cmd(mut cmds, x1, uy, x2, dec_color, thickness, dec_style)
     }
     if style.text_line_through {
-        let ly = run.y - xh_pt * 0.55
+        let lt_top_px = -std.f64.floor(asc_px * 0.38 + 0.5)
+        let ly = run.y + (lt_top_px + h_px * 0.5) * 0.75
         text_push_decoration_cmd(mut cmds, x1, ly, x2, dec_color, thickness, dec_style)
     }
     if style.text_overline {
-        let oy = run.y - asc_pt * 0.90
+        let ol_top_px = -(asc_px + h_px)
+        let oy = run.y + (ol_top_px + h_px * 0.5) * 0.75
         text_push_decoration_cmd(mut cmds, x1, oy, x2, dec_color, thickness, dec_style)
     }
     cmds

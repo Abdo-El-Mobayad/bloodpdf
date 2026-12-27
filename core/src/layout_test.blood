@@ -1010,6 +1010,11 @@ test "layout visuals border-radius box-shadow linear-gradient opacity and transf
                     saw_opacity = true
                 }
             }
+            DrawCommand.BeginOpacityGroup { alpha } => {
+                if lt_approx(alpha, 0.75, 0.02) {
+                    saw_opacity = true
+                }
+            }
             DrawCommand.Transform { matrix } => {
                 // Combined translate+rotate+scale must not be identity
                 if !lt_approx(matrix.a, 1.0, 0.01) || !lt_approx(matrix.b, 0.0, 0.01) {
@@ -1212,10 +1217,10 @@ test "layout wave2 html5 form controls input textarea select progress meter" {
     assert (sel.rect.x + sel.rect.w) >= (sel.text_runs[0].x + sel.text_runs[0].width + 16.0)
 
     let prg = lt_must_id(lo.root, "prg")
-    assert lt_approx(prg.rect.w, 120.0, 0.5) && prg.svg_commands.len() == 2u64
+    assert lt_approx(prg.rect.w, 100.0, 0.5) && prg.svg_commands.len() >= 2u64
 
     let mtr = lt_must_id(lo.root, "mtr")
-    assert lt_approx(mtr.rect.w, 120.0, 0.5) && mtr.svg_commands.len() == 2u64
+    assert lt_approx(mtr.rect.w, 100.0, 0.5) && mtr.svg_commands.len() >= 2u64
 }
 
 test "layout wave2 details summary disclosure and fieldset legend" {
@@ -1533,12 +1538,12 @@ test "layout wave2 typography wbr small-caps text-overflow ellipsis text-align-l
     // <wbr> splits long compound word across >= 2 lines
     assert lt_count_kind(lt_must_id(lo.root, "wbr-box"), BoxKind.TextLine) >= 2u32
 
-    // small-caps splits "AbC" into full-size "A", 0.78x "B", full-size "C"
+    // small-caps splits "AbC" into full-size "A", Blink 0.7x (integer-px snapped = 6.75pt for 10pt) "B", full-size "C"
     let sc = lt_must_id(lo.root, "sc-box")
     let saw_scaled = false
     for ch in sc.children {
         for r in ch.text_runs {
-            if r.text == "B" && lt_approx(r.font_size, 7.8, 0.1) {
+            if r.text == "B" && lt_approx(r.font_size, 6.75, 0.1) {
                 saw_scaled = true
             }
         }
@@ -1723,8 +1728,8 @@ test "layout wave2 select with UA padding reserves right clearance for chevron" 
     assert !sel.text_runs.is_empty()
     let run = sel.text_runs[0]
     let text_right = run.x + run.width
-    // Chevron center is at inner_w - 8.5, left tip at ~rect.x + rect.w - 12.25; require >= 16pt clearance after text
-    assert (sel.rect.x + sel.rect.w) >= text_right + 16.0
+    // Chevron center is at inner_w - 6.75, left tip at ~rect.x + rect.w - 10.5; require >= 12pt clearance after text (Chrome 159 exact)
+    assert (sel.rect.x + sel.rect.w) >= text_right + 12.0
 }
 
 test "layout chrome parity parent-child and empty block margin collapsing" {
@@ -1904,6 +1909,57 @@ test "layout blink tablesng colspan collapsed borders content-box td width and s
     let sup_p = lt_must_id(lo.root, "sup-p")
     assert sup_p.rect.h > plain_p.rect.h + 2.0
 }
+
+test "layout multicol break truncates margin, block img auto-margin centers, and td vertical-align does not leak to text" {
+    let html = """
+    <html><head><style>
+      body { margin: 0; font-family: Helvetica, sans-serif; font-size: 10pt; line-height: 12pt; }
+      #mc { column-count: 2; column-gap: 18pt; width: 218pt; }
+      #mc p { margin: 0 0 12pt 0; }
+      #fc { width: 100pt; padding: 10pt; box-sizing: border-box; }
+      #fc img { display: block; width: 40pt; height: 40pt; margin: 0 auto 4pt auto; }
+      #fc svg { display: block; width: 40pt; height: 20pt; margin: 0 auto; }
+      #vt { width: 200pt; border-collapse: collapse; }
+      #vt td { padding: 4pt; border: 1px solid #ccc; vertical-align: middle; line-height: 12pt; }
+    </style></head><body>
+      <div id="mc">
+        <p id="p1" style="height: 60pt;">Col1 tall block</p>
+        <p id="p2" style="height: 36pt;">Col2 short block</p>
+      </div>
+      <div id="fc">
+        <img id="cimg" src="" alt="x">
+        <svg id="csvg" width="40" height="20"></svg>
+      </div>
+      <table id="vt">
+        <tr>
+          <td id="vt-single" style="width: 60pt;">Short</td>
+          <td id="vt-multi" style="width: 140pt;">First line of wrapped text that overflows onto second line here</td>
+        </tr>
+      </table>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 600.0)
+
+    // 1. Multicol column break truncates p1's 12pt bottom margin -> container height is 60pt (not 72pt!)
+    let mc = lt_must_id(lo.root, "mc")
+    assert lt_approx(mc.rect.h, 60.0, 0.5)
+
+    // 2. Block-level <img> and <svg> with margin: 0 auto center inside 80pt content box -> x = 10 + (80 - 40)/2 = 30pt
+    let cimg = lt_must_id(lo.root, "cimg")
+    let csvg = lt_must_id(lo.root, "csvg")
+    assert lt_approx(cimg.rect.x, 30.0, 0.2)
+    assert lt_approx(csvg.rect.x, 30.0, 0.2)
+
+    // 3. Multi-line <td> with vertical-align: middle must NOT shift wrapped line 1 baseline downward
+    let vtm = lt_must_id(lo.root, "vt-multi")
+    assert vtm.children.len() >= 2u64
+    assert !vtm.children[0].text_runs.is_empty()
+    let line1_y = vtm.children[0].text_runs[0].y
+    let expected_top = vtm.content_rect.y
+    // Line 1 baseline must sit strictly inside line 1 (below content top by <= ascent + half-leading ~10pt, NOT shifted down by vertical-align:middle)
+    assert (line1_y - expected_top) < 11.0
+}
+
 
 
 

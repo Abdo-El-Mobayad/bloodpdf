@@ -1353,3 +1353,37 @@ test "font registry normal_line_height_pt underline metrics and gpos pairpos ker
     assert font_round_metric_px(24.0, 1025.0, 1000.0) == 25.0
     assert font_round_metric_px(24.0, 275.0, 1000.0) == 7.0
 }
+
+test "blink trailing letter-spacing additivity and ligature ToUnicode expansion" {
+    let reg = FontRegistry.new()
+    // Courier 10pt = 6pt/char; with letter_spacing = 1.5pt:
+    // Blink applies letter-spacing after EVERY glyph (including single space & trailing char)
+    let sp_w = reg.measure_text(8, " ", 10.0, 1.5)
+    assert std.f64.abs(sp_w - 7.5) < 0.001
+    let abcd_w = reg.measure_text(8, "ABCD", 10.0, 1.5)
+    assert std.f64.abs(abcd_w - 30.0) < 0.001 // 4*(6+1.5) = 30.0
+    let run = reg.shape_run(8, "ABCD", 10.0, Color.black(), 0.0, 0.0, 1.5, 0.0)
+    assert std.f64.abs(run.width - abcd_w) < 0.001
+
+    // Same additivity on TrueType font
+    let ttf_id = try {
+        reg.register_ttf(FontInput {
+            family: "LSTest", weight: 400, style: FontStyle.Normal, data: font_test_build_synthetic_ttf()
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let w_a = reg.measure_text(ttf_id, "A", 10.0, 2.0)
+    let w_sp = reg.measure_text(ttf_id, " ", 10.0, 2.0)
+    let w_asp = reg.measure_text(ttf_id, "A ", 10.0, 2.0)
+    assert std.f64.abs((w_a + w_sp) - w_asp) < 0.001
+
+    // Ligature /ToUnicode emits multi-codepoint UTF-16BE for lossless text extraction
+    let entries: Vec<GlyphUnicodeEntry> = [
+        GlyphUnicodeEntry { gid: 5, codepoint: 0xFB01u32 },
+        GlyphUnicodeEntry { gid: 6, codepoint: 0xFB02u32 },
+        GlyphUnicodeEntry { gid: 7, codepoint: 0xFB00u32 },
+    ]
+    let cmap = build_to_unicode_cmap(entries.view_of())
+    assert cmap.contains("<0005> <00660069>")
+    assert cmap.contains("<0006> <0066006C>")
+    assert cmap.contains("<0007> <00660066>")
+}

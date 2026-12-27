@@ -43,6 +43,8 @@ priv struct PageBuilder {
     content_y: f64
     content_w: f64
     content_h: f64
+    margin_left_lu: f64
+    raw_right_x: f64
     boxes: Vec<LayoutBox>
     string_first: Map<str, str>
     string_last: Map<str, str>
@@ -267,10 +269,23 @@ pub fn resolve_named_page_geometry(
     is_blank: bool,
 ) -> ResolvedPageStyle {
     let raw = resolve_named_page_geometry_raw(sheet, options, page_index, page_name, is_blank)
+    let pw = raw.width
+    let ph = raw.height
+    // Chrome 159 lays out @page A4 at full ISO 595.28 x 841.89 pt (in resolve_page_content_area)
+    // and quantizes only the emitted PDF /MediaBox & margin boxes to 300-DPI 594.96 x 841.92 pt.
+    if !sheet.page_rules.is_empty() {
+        if std.f64.abs(pw - PAGE_A4_WIDTH) < 0.05 && std.f64.abs(ph - PAGE_A4_HEIGHT) < 0.05 {
+            pw = 594.96
+            ph = 841.92
+        } else if std.f64.abs(pw - PAGE_A4_HEIGHT) < 0.05 && std.f64.abs(ph - PAGE_A4_WIDTH) < 0.05 {
+            pw = 841.92
+            ph = 594.96
+        }
+    }
     // Blink snaps @page margin box offsets to integer CSS px (pagination_utils.cc)
     ResolvedPageStyle {
-        width: raw.width
-        height: raw.height
+        width: pw
+        height: ph
         margin_top: blink_snap_px_pt(raw.margin_top)
         margin_right: blink_snap_px_pt(raw.margin_right)
         margin_bottom: blink_snap_px_pt(raw.margin_bottom)
@@ -295,13 +310,18 @@ priv fn new_page_builder_named(
     page_name: str,
     is_blank: bool,
 ) -> PageBuilder {
+    let raw = resolve_named_page_geometry_raw(sheet, options, page_index, page_name, is_blank)
     let spec = resolve_named_page_geometry(sheet, options, page_index, page_name, is_blank)
     let (content_w, content_h) = resolve_page_content_area(sheet, options, page_index, page_name, is_blank)
+    let margin_left_lu = blink_layout_unit_trunc_pt(raw.margin_left)
+    let raw_right_x = raw.width - blink_layout_unit_trunc_pt(raw.margin_right)
     PageBuilder {
         content_x: spec.margin_left
         content_y: spec.margin_top
         content_w
         content_h
+        margin_left_lu
+        raw_right_x
         spec
         page_name: page_name.clone()
         is_blank
@@ -1502,9 +1522,11 @@ priv fn Paginator.place_banded_container(mut p: Paginator, move box: LayoutBox, 
 priv fn Paginator.place_table(mut p: Paginator, move table: LayoutBox, x_offset: f64) -> () {
     let children = std.mem.take(mut table.children)
 
+    let top_captions: Vec<LayoutBox> = []
     let headers: Vec<LayoutBox> = []
     let body_rows: Vec<LayoutBox> = []
     let footers: Vec<LayoutBox> = []
+    let bottom_captions: Vec<LayoutBox> = []
 
     for child in move children {
         if child.kind == BoxKind.TableHeaderGroup {
@@ -1523,9 +1545,18 @@ priv fn Paginator.place_table(mut p: Paginator, move table: LayoutBox, x_offset:
         } else if child.kind == BoxKind.TableRow {
             body_rows.push(move child)
         } else {
-            // Caption or other table child: treat as body row
-            body_rows.push(move child)
+            // <caption>: paint top captions BEFORE <thead> and bottom captions AFTER <tfoot>
+            if child.style.caption_side == CaptionSide.Bottom || table.style.caption_side == CaptionSide.Bottom {
+                bottom_captions.push(move child)
+            } else {
+                top_captions.push(move child)
+            }
         }
+    }
+
+    let top_cap_h = 0.0
+    for i in 0..top_captions.len() {
+        top_cap_h = top_cap_h + top_captions[i].margin.top + top_captions[i].rect.h + top_captions[i].margin.bottom
     }
 
     let thead_h = 0.0
@@ -1619,10 +1650,10 @@ priv fn Paginator.place_table(mut p: Paginator, move table: LayoutBox, x_offset:
 
     let first_keep_h = if !row_keep_hs.is_empty() { row_keep_hs[0] } else { 0.0 }
 
-    // Avoid stranding an orphaned <thead> (or <thead> + break-after:avoid header row) at the bottom of a page!
+    // Avoid stranding an orphaned <caption> / <thead> (or <thead> + break-after:avoid header row) at the bottom of a page!
     if !p.page_is_empty
-        && (table_top_inset + thead_h + first_keep_h) > p.remaining_h() + 0.5
-        && (table_top_inset + thead_h + first_keep_h) <= p.page_content_h() + 0.5
+        && (top_cap_h + table_top_inset + thead_h + first_keep_h) > p.remaining_h() + 0.5
+        && (top_cap_h + table_top_inset + thead_h + first_keep_h) <= p.page_content_h() + 0.5
     {
         p.advance_page()
     }
@@ -1630,6 +1661,24 @@ priv fn Paginator.place_table(mut p: Paginator, move table: LayoutBox, x_offset:
     let first_page = p.cur_page
     let first_y = p.page_origin_y() + p.cursor_y
     record_box_own_metadata(mut p, table, first_page, first_y)
+
+    // Emit top <caption> boxes ABOVE <thead> on the first page of the table (CSS 2.1 §17.4)
+    for cap in move top_captions {
+        let cap_mt = std.f64.max(0.0, cap.margin.top)
+        let cap_mb = std.f64.max(0.0, cap.margin.bottom)
+        let cap_h = cap.rect.h
+        let page_idx = p.cur_page
+        let dx = p.page_origin_x() + x_offset
+        let target_y = p.page_origin_y() + p.cursor_y + cap_mt
+        let dy = target_y - cap.rect.y
+        shift_layout_box(mut cap, dx, dy)
+        record_subtree_metadata(mut p, cap, page_idx)
+        p.pages[page_idx.to_u64()].boxes.push(move cap)
+        p.cursor_y = p.cursor_y + cap_mt + cap_h + cap_mb
+        if cap_h > 0.0 {
+            p.page_is_empty = false
+        }
+    }
 
     let draw_table_chrome = has_visible_chrome(table)
     let table_started_on_empty_page = p.page_is_empty
@@ -1655,8 +1704,9 @@ priv fn Paginator.place_table(mut p: Paginator, move table: LayoutBox, x_offset:
         let can_break_here = rows_on_page > 0u64 || (!p.page_is_empty && !table_started_on_empty_page)
 
         if (need_break_before || !fits_here) && can_break_here {
-            // Repeat <tfoot> at the bottom of the current page fragment (Blink/Chrome parity!)
-            if repeat_tfoot && rows_on_page > 0u64 {
+            // Repeat <tfoot> at the bottom of the current page fragment (Blink/Chrome parity,
+            // including page 1 when <caption> + <thead> + <tfoot> fit before first tbody row overflows!)
+            if repeat_tfoot && (rows_on_page > 0u64 || thead_h > 0.0) {
                 emit_table_group_list(mut p, footers, x_offset, spacing_v, false)
             }
             // Close table chrome on the current page before advancing
@@ -1684,13 +1734,30 @@ priv fn Paginator.place_table(mut p: Paginator, move table: LayoutBox, x_offset:
             slice_start_y = p.cursor_y
             slice_box_start_idx = p.pages[slice_start_page.to_u64()].boxes.len()
             rows_on_page = 0u64
-
-            // AUTOMATICALLY REPEAT <thead> AT THE TOP OF EVERY CONTINUATION PAGE!
             if table.style.border_collapse == BorderCollapse.Collapse && table.border.top > 0.0 {
                 p.cursor_y = p.cursor_y + table.border.top
             }
+
+            // AUTOMATICALLY REPEAT <thead> AT THE TOP OF EVERY CONTINUATION PAGE!
             if thead_h > 0.0 && thead_h < p.page_content_h() * 0.65 {
                 emit_table_group_list(mut p, headers, x_offset, spacing_v, false)
+            }
+        }
+
+        // On continuation pages of border-collapse tables, restore the first tbody row's collapsed
+        // top border (cleared during continuous pre-pagination resolution against the prior row's
+        // bottom border) so it paints cleanly over repeated <thead>'s bottom edge per Chrome Blink!
+        if !is_first_table_page
+            && rows_on_page == 0u64
+            && table.style.border_collapse == BorderCollapse.Collapse
+            && thead_h > 0.0
+        {
+            for ci in 0..row.children.len() {
+                if row.children[ci].style.border_top.style == BorderStyle.None
+                    && row.children[ci].style.border_bottom.style != BorderStyle.None
+                {
+                    row.children[ci].style.border_top = row.children[ci].style.border_bottom
+                }
             }
         }
 
@@ -1789,6 +1856,27 @@ priv fn Paginator.place_table(mut p: Paginator, move table: LayoutBox, x_offset:
             is_first_table_page,
             true,
         )
+    }
+
+    // Emit bottom <caption> boxes AFTER <tfoot> & table chrome
+    for cap in move bottom_captions {
+        let cap_mt = std.f64.max(0.0, cap.margin.top)
+        let cap_mb = std.f64.max(0.0, cap.margin.bottom)
+        let cap_h = cap.rect.h
+        if (cap_mt + cap_h) > p.remaining_h() + 0.5 && !p.page_is_empty {
+            p.advance_page()
+        }
+        let page_idx = p.cur_page
+        let dx = p.page_origin_x() + x_offset
+        let target_y = p.page_origin_y() + p.cursor_y + cap_mt
+        let dy = target_y - cap.rect.y
+        shift_layout_box(mut cap, dx, dy)
+        record_subtree_metadata(mut p, cap, page_idx)
+        p.pages[page_idx.to_u64()].boxes.push(move cap)
+        p.cursor_y = p.cursor_y + cap_mt + cap_h + cap_mb
+        if cap_h > 0.0 {
+            p.page_is_empty = false
+        }
     }
 }
 
@@ -2002,24 +2090,39 @@ priv fn paint_box_shadows(mut cmds: Vec<DrawCommand>, rect: Rect, radii: CornerR
             let srad = expand_radii(radii, sh.spread)
             cmds.push(DrawCommand.FillRect { rect: sr, radii: srad, color: sh.color })
         } else {
-            // Smooth 6-shell Gaussian approximation matched to Skia/Blink blur radius (sigma = blur * 0.5)
-            let steps: u32 = 6u32
+            // Exact 10-shell Gaussian CDF approximation matched to Skia SkMaskFilter blur (sigma = blur * 0.5):
+            // shells span from +2.0*sigma (outer) down to -1.6*sigma (inner) so alpha = 0.5 * base_alpha at spread edge.
+            let sigma = sh.blur * 0.5
+            let z_vals: [f64; 10] = [2.00, 1.50, 1.10, 0.75, 0.40, 0.05, -0.30, -0.65, -1.05, -1.60]
+            let cdf_vals: [f64; 10] = [0.0228, 0.0668, 0.1357, 0.2266, 0.3446, 0.4801, 0.6179, 0.7422, 0.8531, 0.9452]
             let base_alpha = sh.color.alpha_f64()
-            for step in 0..steps {
-                let t = (steps - step).to_f64() / steps.to_f64()
-                let expand = sh.spread + sh.blur * t * 0.65
-                let weight = (1.0 - t * 0.82) * (1.0 - t * 0.5)
-                let layer_a = base_alpha * weight / 2.9
-                let alpha_u8 = std.f64.clamp(layer_a * 255.0, 1.0, 255.0).to_u8()
-                let layer_col = Color.rgba(sh.color.r, sh.color.g, sh.color.b, alpha_u8)
-                let sr = Rect {
-                    x: rect.x + sh.offset_x - expand
-                    y: rect.y + sh.offset_y - expand
-                    w: std.f64.max(0.0, rect.w + expand * 2.0)
-                    h: std.f64.max(0.0, rect.h + expand * 2.0)
+            let acc_alpha = 0.0
+            for step in 0..10u64 {
+                let target_a = base_alpha * cdf_vals[step]
+                let step_a = if acc_alpha < 0.999 && target_a > acc_alpha {
+                    (target_a - acc_alpha) / (1.0 - acc_alpha)
+                } else {
+                    0.0
                 }
-                let srad = expand_radii(radii, expand)
-                cmds.push(DrawCommand.FillRect { rect: sr, radii: srad, color: layer_col })
+                let alpha_u8 = std.f64.floor(std.f64.clamp(step_a * 255.0 + 0.5, 0.0, 255.0)).to_u8()
+                if alpha_u8 > 0u8 {
+                    let eff_a = alpha_u8.to_f64() / 255.0
+                    acc_alpha = acc_alpha + eff_a * (1.0 - acc_alpha)
+                    let expand = sh.spread + sigma * z_vals[step]
+                    let sw = rect.w + expand * 2.0
+                    let sh_h = rect.h + expand * 2.0
+                    if sw > 0.0 && sh_h > 0.0 {
+                        let layer_col = Color.rgba(sh.color.r, sh.color.g, sh.color.b, alpha_u8)
+                        let sr = Rect {
+                            x: rect.x + sh.offset_x - expand
+                            y: rect.y + sh.offset_y - expand
+                            w: sw
+                            h: sh_h
+                        }
+                        let srad = expand_radii(radii, expand)
+                        cmds.push(DrawCommand.FillRect { rect: sr, radii: srad, color: layer_col })
+                    }
+                }
             }
         }
     }
@@ -2288,47 +2391,9 @@ priv fn paint_text_decorations(
     style: ComputedStyle,
     fonts: FontRegistry,
 ) -> () {
-    let deco_col = if style.text_decoration_color is .Some(c) { c } else { run.color }
-    if deco_col.is_transparent() || run.width <= 0.0 {
-        return
-    }
-    let metrics = fonts.metrics(run.font_id)
-    let upem = std.f64.max(1.0, metrics.units_per_em.to_f64())
-    let thick = if style.text_decoration_thickness > 0.0 {
-        style.text_decoration_thickness
-    } else {
-        fonts.underline_thickness_pt(run.font_id, run.font_size)
-    }
-    let ascent = (metrics.ascent.to_f64() / upem) * run.font_size
-    let cap_h = if metrics.cap_height > 0i16 {
-        (metrics.cap_height.to_f64() / upem) * run.font_size
-    } else {
-        ascent * 0.72
-    }
-    let x_h = if metrics.x_height > 0i16 {
-        (metrics.x_height.to_f64() / upem) * run.font_size
-    } else {
-        ascent * 0.52
-    }
-    let dstyle = style.text_decoration_style
-    if style.text_underline {
-        let u_off = fonts.underline_position_pt(run.font_id, run.font_size)
-        let uy = run.y + std.f64.max(0.6, u_off)
-        cmds.push(DrawCommand.DrawTextDecoration {
-            x1: run.x, y1: uy, x2: run.x + run.width, y2: uy, color: deco_col, width: thick, style: dstyle
-        })
-    }
-    if style.text_line_through {
-        let ly = run.y - x_h * 0.55
-        cmds.push(DrawCommand.DrawTextDecoration {
-            x1: run.x, y1: ly, x2: run.x + run.width, y2: ly, color: deco_col, width: thick, style: dstyle
-        })
-    }
-    if style.text_overline {
-        let oy = run.y - std.f64.max(cap_h + thick, ascent * 0.78)
-        cmds.push(DrawCommand.DrawTextDecoration {
-            x1: run.x, y1: oy, x2: run.x + run.width, y2: oy, color: deco_col, width: thick, style: dstyle
-        })
+    let dec_cmds = build_text_decoration_commands(run, style, fonts.metrics(run.font_id))
+    for dc in move dec_cmds {
+        cmds.push(move dc)
     }
 }
 
@@ -2410,6 +2475,15 @@ priv fn clamp_border_side(b: BorderSide) -> BorderSide {
     }
 }
 
+// Blink ToPixelSnappedRect: snap outer box corners to integer CSS pixels (round(px) * 0.75pt).
+priv fn snap_rect_px(r: Rect) -> Rect {
+    let x0 = blink_snap_px_pt(r.x)
+    let y0 = blink_snap_px_pt(r.y)
+    let x1 = blink_snap_px_pt(r.x + r.w)
+    let y1 = blink_snap_px_pt(r.y + r.h)
+    Rect { x: x0, y: y0, w: std.f64.max(0.0, x1 - x0), h: std.f64.max(0.0, y1 - y0) }
+}
+
 priv fn paint_collapsed_cell_borders(
     mut cmds: Vec<DrawCommand>,
     rect: Rect,
@@ -2424,69 +2498,73 @@ priv fn paint_collapsed_cell_borders(
     let bl = clamp_border_side(border_left_in)
 
     // In Blink TableBorders::Paint, collapsed borders are centered on the cell grid edge
-    // (spanning half inside the cell and half into the neighbor/outer table half-border).
+    // (spanning half inside the cell and half into the neighbor/outer table half-border)
+    // and snapped to integer CSS pixels.
+    let x_l_edge = if bl.width > 0.0 { blink_snap_px_pt(rect.x - bl.width * 0.5) } else { blink_snap_px_pt(rect.x) }
+    let x_r_edge = if br.width > 0.0 { blink_snap_px_pt(rect.x + rect.w - br.width * 0.5) + br.width } else { blink_snap_px_pt(rect.x + rect.w) }
+    let y_t_edge = if bt.width > 0.0 { blink_snap_px_pt(rect.y - bt.width * 0.5) } else { blink_snap_px_pt(rect.y) }
+    let y_b_edge = if bb.width > 0.0 { blink_snap_px_pt(rect.y + rect.h - bb.width * 0.5) + bb.width } else { blink_snap_px_pt(rect.y + rect.h) }
+
     if bt.width > 0.0 && !bt.color.is_transparent() {
         let w = bt.width
-        let hl = if bl.width > 0.0 { bl.width * 0.5 } else { 0.0 }
-        let hr = if br.width > 0.0 { br.width * 0.5 } else { 0.0 }
+        let yt = blink_snap_px_pt(rect.y - w * 0.5)
         if bt.style == BorderStyle.Solid {
             cmds.push(DrawCommand.FillRect {
-                rect: Rect { x: rect.x - hl, y: rect.y - w * 0.5, w: rect.w + hl + hr, h: w }
+                rect: Rect { x: x_l_edge, y: yt, w: std.f64.max(0.0, x_r_edge - x_l_edge), h: w }
                 radii: CornerRadii.zero()
                 color: bt.color
             })
         } else {
             cmds.push(DrawCommand.DrawLine {
-                x1: rect.x - hl, y1: rect.y, x2: rect.x + rect.w + hr, y2: rect.y
+                x1: x_l_edge, y1: yt + w * 0.5, x2: x_r_edge, y2: yt + w * 0.5
                 color: bt.color, width: w, style: bt.style
             })
         }
     }
     if bb.width > 0.0 && !bb.color.is_transparent() {
         let w = bb.width
-        let hl = if bl.width > 0.0 { bl.width * 0.5 } else { 0.0 }
-        let hr = if br.width > 0.0 { br.width * 0.5 } else { 0.0 }
-        let y = rect.y + rect.h
+        let yb = blink_snap_px_pt(rect.y + rect.h - w * 0.5)
         if bb.style == BorderStyle.Solid {
             cmds.push(DrawCommand.FillRect {
-                rect: Rect { x: rect.x - hl, y: y - w * 0.5, w: rect.w + hl + hr, h: w }
+                rect: Rect { x: x_l_edge, y: yb, w: std.f64.max(0.0, x_r_edge - x_l_edge), h: w }
                 radii: CornerRadii.zero()
                 color: bb.color
             })
         } else {
             cmds.push(DrawCommand.DrawLine {
-                x1: rect.x - hl, y1: y, x2: rect.x + rect.w + hr, y2: y
+                x1: x_l_edge, y1: yb + w * 0.5, x2: x_r_edge, y2: yb + w * 0.5
                 color: bb.color, width: w, style: bb.style
             })
         }
     }
     if bl.width > 0.0 && !bl.color.is_transparent() {
         let w = bl.width
+        let xl = blink_snap_px_pt(rect.x - w * 0.5)
         if bl.style == BorderStyle.Solid {
             cmds.push(DrawCommand.FillRect {
-                rect: Rect { x: rect.x - w * 0.5, y: rect.y, w, h: rect.h }
+                rect: Rect { x: xl, y: y_t_edge, w, h: std.f64.max(0.0, y_b_edge - y_t_edge) }
                 radii: CornerRadii.zero()
                 color: bl.color
             })
         } else {
             cmds.push(DrawCommand.DrawLine {
-                x1: rect.x, y1: rect.y, x2: rect.x, y2: rect.y + rect.h
+                x1: xl + w * 0.5, y1: y_t_edge, x2: xl + w * 0.5, y2: y_b_edge
                 color: bl.color, width: w, style: bl.style
             })
         }
     }
     if br.width > 0.0 && !br.color.is_transparent() {
         let w = br.width
-        let x = rect.x + rect.w
+        let xr = blink_snap_px_pt(rect.x + rect.w - w * 0.5)
         if br.style == BorderStyle.Solid {
             cmds.push(DrawCommand.FillRect {
-                rect: Rect { x: x - w * 0.5, y: rect.y, w, h: rect.h }
+                rect: Rect { x: xr, y: y_t_edge, w, h: std.f64.max(0.0, y_b_edge - y_t_edge) }
                 radii: CornerRadii.zero()
                 color: br.color
             })
         } else {
             cmds.push(DrawCommand.DrawLine {
-                x1: x, y1: rect.y, x2: x, y2: rect.y + rect.h
+                x1: xr + w * 0.5, y1: y_t_edge, x2: xr + w * 0.5, y2: y_b_edge
                 color: br.color, width: w, style: br.style
             })
         }
@@ -2538,9 +2616,203 @@ priv fn paint_borders_sides(
     }
 
     let clip_radius = !radii.is_zero()
+    let bt = if border_top.style != BorderStyle.None { border_top.width } else { 0.0 }
+    let br = if border_right.style != BorderStyle.None { border_right.width } else { 0.0 }
+    let bb = if border_bottom.style != BorderStyle.None { border_bottom.width } else { 0.0 }
+    let bl = if border_left.style != BorderStyle.None { border_left.width } else { 0.0 }
+
     if clip_radius {
+        // Clip mixed borders to exact outer-minus-inner rounded ring (EvenOdd) with mitered corner joins!
+        let r_out = clamp_radii_to_rect(radii, rect)
+        let inner_w = std.f64.max(0.0, rect.w - bl - br)
+        let inner_h = std.f64.max(0.0, rect.h - bt - bb)
+        let inner_r = Rect { x: rect.x + bl, y: rect.y + bt, w: inner_w, h: inner_h }
+        let tl_y = if r_out.tl_y < 0.0f32 { r_out.tl } else { r_out.tl_y.to_f64() }
+        let tr_y = if r_out.tr_y < 0.0f32 { r_out.tr } else { r_out.tr_y.to_f64() }
+        let br_y = if r_out.br_y < 0.0f32 { r_out.br } else { r_out.br_y.to_f64() }
+        let bl_y = if r_out.bl_y < 0.0f32 { r_out.bl } else { r_out.bl_y.to_f64() }
+        let r_in = clamp_radii_to_rect(
+            CornerRadii.elliptical(
+                std.f64.max(0.0, r_out.tl - bl),
+                std.f64.max(0.0, r_out.tr - br),
+                std.f64.max(0.0, r_out.br - br),
+                std.f64.max(0.0, r_out.bl - bl),
+                std.f64.max(0.0, tl_y - bt),
+                std.f64.max(0.0, tr_y - bt),
+                std.f64.max(0.0, br_y - bb),
+                std.f64.max(0.0, bl_y - bb),
+            ),
+            inner_r,
+        )
+        let ring_ops: Vec<PathOp> = []
+        push_rounded_rect_path_ops(mut ring_ops, rect, r_out)
+        if inner_w > 0.0 && inner_h > 0.0 {
+            push_rounded_rect_path_ops(mut ring_ops, inner_r, r_in)
+        }
         cmds.push(DrawCommand.SaveState)
-        cmds.push(DrawCommand.ClipRect { rect, radii })
+        cmds.push(DrawCommand.ClipPath { ops: move ring_ops, fill_rule: FillRule.EvenOdd })
+
+        // Compute corner miter split points (extend proportional border slope across curved corner box)
+        let rx_tl = std.f64.max(bl, r_out.tl)
+        let ry_tl = std.f64.max(bt, tl_y)
+        let rx_tr = std.f64.max(br, r_out.tr)
+        let ry_tr = std.f64.max(bt, tr_y)
+        let rx_br = std.f64.max(br, r_out.br)
+        let ry_br = std.f64.max(bb, br_y)
+        let rx_bl = std.f64.max(bl, r_out.bl)
+        let ry_bl = std.f64.max(bb, bl_y)
+        let x0 = rect.x
+        let y0 = rect.y
+        let x1 = rect.x + rect.w
+        let y1 = rect.y + rect.h
+
+        // Top side mitered polygon
+        if bt > 0.0 && !border_top.color.is_transparent() {
+            if border_top.style == BorderStyle.Solid {
+                let p = VectorPath.empty()
+                let tl_ix = if bl > 0.0 { x0 + rx_tl } else { x0 }
+                let tr_ix = if br > 0.0 { x1 - rx_tr } else { x1 }
+                p.ops = [
+                    PathOp.MoveTo { x: x0, y: y0 }
+                    PathOp.LineTo { x: x1, y: y0 }
+                    PathOp.LineTo { x: x1, y: y0 + ry_tr }
+                    PathOp.LineTo { x: tr_ix, y: y0 + ry_tr }
+                    PathOp.LineTo { x: tr_ix, y: y0 + bt }
+                    PathOp.LineTo { x: tl_ix, y: y0 + bt }
+                    PathOp.LineTo { x: tl_ix, y: y0 + ry_tl }
+                    PathOp.LineTo { x: x0, y: y0 + ry_tl }
+                    PathOp.Close
+                ]
+                // When adjacent side also exists, use clean diagonal corner join (x0,y0)->(tl_ix,y0+ry_tl)
+                if bl > 0.0 || br > 0.0 {
+                    let top_ops: Vec<PathOp> = [
+                        PathOp.MoveTo { x: x0, y: y0 }
+                        PathOp.LineTo { x: x1, y: y0 }
+                    ]
+                    if br > 0.0 {
+                        top_ops.push(PathOp.LineTo { x: x1 - rx_tr, y: y0 + ry_tr })
+                    } else {
+                        top_ops.push(PathOp.LineTo { x: x1, y: y0 + ry_tr })
+                    }
+                    top_ops.push(PathOp.LineTo { x: x1 - rx_tr, y: y0 + bt })
+                    top_ops.push(PathOp.LineTo { x: x0 + rx_tl, y: y0 + bt })
+                    if bl > 0.0 {
+                        top_ops.push(PathOp.LineTo { x: x0 + rx_tl, y: y0 + ry_tl })
+                    } else {
+                        top_ops.push(PathOp.LineTo { x: x0, y: y0 + ry_tl })
+                    }
+                    top_ops.push(PathOp.Close)
+                    p.ops = move top_ops
+                }
+                p.fill_color = .Some(border_top.color)
+                cmds.push(DrawCommand.DrawPath { path: move p })
+            } else {
+                let y = y0 + bt * 0.5
+                cmds.push(DrawCommand.DrawLine {
+                    x1: x0, y1: y, x2: x1, y2: y
+                    color: border_top.color, width: bt, style: border_top.style
+                })
+            }
+        }
+        // Bottom side mitered polygon
+        if bb > 0.0 && !border_bottom.color.is_transparent() {
+            if border_bottom.style == BorderStyle.Solid {
+                let p = VectorPath.empty()
+                let bot_ops: Vec<PathOp> = [
+                    PathOp.MoveTo { x: x0, y: y1 }
+                    PathOp.LineTo { x: x1, y: y1 }
+                ]
+                if br > 0.0 {
+                    bot_ops.push(PathOp.LineTo { x: x1 - rx_br, y: y1 - ry_br })
+                } else {
+                    bot_ops.push(PathOp.LineTo { x: x1, y: y1 - ry_br })
+                }
+                bot_ops.push(PathOp.LineTo { x: x1 - rx_br, y: y1 - bb })
+                bot_ops.push(PathOp.LineTo { x: x0 + rx_bl, y: y1 - bb })
+                if bl > 0.0 {
+                    bot_ops.push(PathOp.LineTo { x: x0 + rx_bl, y: y1 - ry_bl })
+                } else {
+                    bot_ops.push(PathOp.LineTo { x: x0, y: y1 - ry_bl })
+                }
+                bot_ops.push(PathOp.Close)
+                p.ops = move bot_ops
+                p.fill_color = .Some(border_bottom.color)
+                cmds.push(DrawCommand.DrawPath { path: move p })
+            } else {
+                let y = y1 - bb * 0.5
+                cmds.push(DrawCommand.DrawLine {
+                    x1: x0, y1: y, x2: x1, y2: y
+                    color: border_bottom.color, width: bb, style: border_bottom.style
+                })
+            }
+        }
+        // Left side mitered polygon
+        if bl > 0.0 && !border_left.color.is_transparent() {
+            if border_left.style == BorderStyle.Solid {
+                let p = VectorPath.empty()
+                let left_ops: Vec<PathOp> = [
+                    PathOp.MoveTo { x: x0, y: y0 }
+                ]
+                if bt > 0.0 {
+                    left_ops.push(PathOp.LineTo { x: x0 + rx_tl, y: y0 + ry_tl })
+                } else {
+                    left_ops.push(PathOp.LineTo { x: x0 + rx_tl, y: y0 })
+                }
+                left_ops.push(PathOp.LineTo { x: x0 + bl, y: y0 + ry_tl })
+                left_ops.push(PathOp.LineTo { x: x0 + bl, y: y1 - ry_bl })
+                if bb > 0.0 {
+                    left_ops.push(PathOp.LineTo { x: x0 + rx_bl, y: y1 - ry_bl })
+                } else {
+                    left_ops.push(PathOp.LineTo { x: x0 + rx_bl, y: y1 })
+                }
+                left_ops.push(PathOp.LineTo { x: x0, y: y1 })
+                left_ops.push(PathOp.Close)
+                p.ops = move left_ops
+                p.fill_color = .Some(border_left.color)
+                cmds.push(DrawCommand.DrawPath { path: move p })
+            } else {
+                let x = x0 + bl * 0.5
+                cmds.push(DrawCommand.DrawLine {
+                    x1: x, y1: y0, x2: x, y2: y1
+                    color: border_left.color, width: bl, style: border_left.style
+                })
+            }
+        }
+        // Right side mitered polygon
+        if br > 0.0 && !border_right.color.is_transparent() {
+            if border_right.style == BorderStyle.Solid {
+                let p = VectorPath.empty()
+                let right_ops: Vec<PathOp> = [
+                    PathOp.MoveTo { x: x1, y: y0 }
+                ]
+                if bt > 0.0 {
+                    right_ops.push(PathOp.LineTo { x: x1 - rx_tr, y: y0 + ry_tr })
+                } else {
+                    right_ops.push(PathOp.LineTo { x: x1 - rx_tr, y: y0 })
+                }
+                right_ops.push(PathOp.LineTo { x: x1 - br, y: y0 + ry_tr })
+                right_ops.push(PathOp.LineTo { x: x1 - br, y: y1 - ry_br })
+                if bb > 0.0 {
+                    right_ops.push(PathOp.LineTo { x: x1 - rx_br, y: y1 - ry_br })
+                } else {
+                    right_ops.push(PathOp.LineTo { x: x1 - rx_br, y: y1 })
+                }
+                right_ops.push(PathOp.LineTo { x: x1, y: y1 })
+                right_ops.push(PathOp.Close)
+                p.ops = move right_ops
+                p.fill_color = .Some(border_right.color)
+                cmds.push(DrawCommand.DrawPath { path: move p })
+            } else {
+                let x = x1 - br * 0.5
+                cmds.push(DrawCommand.DrawLine {
+                    x1: x, y1: y0, x2: x, y2: y1
+                    color: border_right.color, width: br, style: border_right.style
+                })
+            }
+        }
+
+        cmds.push(DrawCommand.RestoreState)
+        return
     }
 
     if border_top.width > 0.0 && border_top.style != BorderStyle.None && !border_top.color.is_transparent() {
@@ -2706,59 +2978,87 @@ priv fn run_paint_stack(
                 }
                 let pushed_opacity = b.style.opacity < 0.999
                 if pushed_opacity {
-                    cmds.push(DrawCommand.SaveState)
                     let alpha = std.f64.clamp(b.style.opacity, 0.0, 1.0)
-                    cmds.push(DrawCommand.SetOpacity { fill_alpha: alpha, stroke_alpha: alpha })
+                    cmds.push(DrawCommand.BeginOpacityGroup { alpha })
                 }
 
+                let visible = b.style.visibility != Visibility.Hidden
+                let is_collapsed_cell = b.kind == BoxKind.TableCell && b.style.border_collapse == BorderCollapse.Collapse
+                let paint_r = snap_rect_px(b.rect)
+
                 let pushed_transform = !b.style.transforms.is_empty()
+                let is_pure_translate = false
                 if pushed_transform {
                     cmds.push(DrawCommand.SaveState)
-                    let mat = compose_transforms(b.style.transforms.view_of(), b.rect, b.style.transform_origin)
+                    let mat = compose_transforms(b.style.transforms.view_of(), paint_r, b.style.transform_origin)
+                    if mat.a == 1.0 && mat.b == 0.0 && mat.c == 0.0 && mat.d == 1.0 {
+                        is_pure_translate = true
+                        mat.e = blink_snap_px_pt(mat.e)
+                        mat.f = blink_snap_px_pt(mat.f)
+                    }
                     cmds.push(DrawCommand.Transform { matrix: mat })
                 }
 
-                let pushed_clip_path = if b.rect.w > 0.0 && b.rect.h > 0.0 {
-                    emit_clip_path(mut cmds, b.style.clip_path, b.rect)
+                let pushed_clip_path = if paint_r.w > 0.0 && paint_r.h > 0.0 {
+                    emit_clip_path(mut cmds, b.style.clip_path, paint_r)
                 } else {
                     false
                 }
 
-                let visible = b.style.visibility != Visibility.Hidden
-                let radii = clamp_radii_to_rect(b.style.border_radius, b.rect)
+                let radii = clamp_radii_to_rect(b.style.border_radius, paint_r)
 
-                if visible && b.rect.w > 0.0 && b.rect.h > 0.0 {
+                if visible && paint_r.w > 0.0 && paint_r.h > 0.0 {
                     if !b.style.box_shadows.is_empty() {
-                        paint_box_shadows(mut cmds, b.rect, radii, b.style.box_shadows.view_of())
+                        paint_box_shadows(mut cmds, paint_r, radii, b.style.box_shadows.view_of())
+                    }
+                    // On rounded boxes with opaque solid uniform border, inset background fill to the border
+                    // centerline (bw/2) per Chrome SkPDF so background never bleeds 1px outside curved corners!
+                    let bg_r = paint_r
+                    let bg_rad = radii
+                    if !radii.is_zero() && !is_collapsed_cell {
+                        let cbt = clamp_border_side(b.style.border_top)
+                        let cbr = clamp_border_side(b.style.border_right)
+                        let cbb = clamp_border_side(b.style.border_bottom)
+                        let cbl = clamp_border_side(b.style.border_left)
+                        if borders_sides_are_uniform(cbt, cbr, cbb, cbl)
+                            && cbt.style == BorderStyle.Solid
+                            && cbt.color.a == 255u8
+                            && paint_r.w > cbt.width
+                            && paint_r.h > cbt.width
+                        {
+                            let ins = cbt.width * 0.5
+                            bg_r = Rect { x: paint_r.x + ins, y: paint_r.y + ins, w: paint_r.w - cbt.width, h: paint_r.h - cbt.width }
+                            bg_rad = shrink_radii(radii, ins)
+                        }
                     }
                     if !b.style.background_color.is_transparent() {
                         cmds.push(DrawCommand.FillRect {
-                            rect: b.rect
-                            radii
+                            rect: bg_r
+                            radii: bg_rad
                             color: b.style.background_color
                         })
                     }
                     let grad_opt = std.mem.take(mut b.style.background_gradient)
                     if grad_opt is .Some(grad) {
                         cmds.push(DrawCommand.FillLinearGradient {
-                            rect: b.rect
-                            radii
+                            rect: bg_r
+                            radii: bg_rad
                             gradient: move grad
                         })
                     }
                     let rgrad_opt = std.mem.take(mut b.style.background_radial_gradient)
                     if rgrad_opt is .Some(rgrad) {
                         cmds.push(DrawCommand.FillRadialGradient {
-                            rect: b.rect
-                            radii
+                            rect: bg_r
+                            radii: bg_rad
                             gradient: move rgrad
                         })
                     }
                     if b.background_image_id is .Some(bg_img_id) {
-                        paint_background_image(mut cmds, bg_img_id, b.rect, radii, b.style, images)
+                        paint_background_image(mut cmds, bg_img_id, paint_r, radii, b.style, images)
                     }
                     if !b.style.box_shadows.is_empty() {
-                        paint_inset_box_shadows(mut cmds, b.rect, radii, b.style.box_shadows.view_of())
+                        paint_inset_box_shadows(mut cmds, paint_r, radii, b.style.box_shadows.view_of())
                     }
                 }
 
@@ -2767,23 +3067,34 @@ priv fn run_paint_stack(
                         && (!radii.is_zero()
                             || b.style.object_fit == ObjectFit.Cover
                             || b.style.object_fit == ObjectFit.None)))
-                    && b.rect.w > 0.0
-                    && b.rect.h > 0.0
+                    && paint_r.w > 0.0
+                    && paint_r.h > 0.0
                 if clip_overflow {
                     cmds.push(DrawCommand.SaveState)
-                    cmds.push(DrawCommand.ClipRect { rect: b.rect, radii })
+                    cmds.push(DrawCommand.ClipRect { rect: paint_r, radii })
                 }
 
                 if visible {
                     if b.image_id is .Some(img_id) {
-                        cmds.push(DrawCommand.DrawImage { image_id: img_id, rect: b.content_rect })
+                        let img_r = if pushed_transform { b.content_rect } else { snap_rect_px(b.content_rect) }
+                        cmds.push(DrawCommand.DrawImage { image_id: img_id, rect: img_r })
                     }
 
                     let svg_cmds = std.mem.take(mut b.svg_commands)
                     if !svg_cmds.is_empty() {
                         cmds.push(DrawCommand.SaveState)
+                        let sx = if pushed_transform && !is_pure_translate {
+                            b.content_rect.x
+                        } else {
+                            blink_snap_px_pt(b.content_rect.x)
+                        }
+                        let sy = if pushed_transform && !is_pure_translate {
+                            b.content_rect.y
+                        } else {
+                            blink_snap_px_pt(b.content_rect.y)
+                        }
                         cmds.push(DrawCommand.Transform {
-                            matrix: Matrix2D.translate(b.content_rect.x, b.content_rect.y)
+                            matrix: Matrix2D.translate(sx, sy)
                         })
                         for sc in move svg_cmds {
                             cmds.push(move sc)
@@ -2795,8 +3106,15 @@ priv fn run_paint_stack(
                     let runs = std.mem.take(mut b.text_runs)
                     for run in move runs {
                         // Blink/Skia snaps non-transformed TTF text baselines to integer CSS px
+                        // (Round(line_top) + Floor(asc + half_leading)), preserving fractional
+                        // sub/sup shifts and padded inline <code> span baselines.
                         if !pushed_transform && fonts.is_truetype(run.font_id) {
-                            run.y = blink_snap_px_pt(run.y)
+                            if b.kind == BoxKind.Inline && b.padding.top > 0.0 {
+                                let asc = fonts.ascent_pt(run.font_id, run.font_size)
+                                run.y = paint_r.y + b.border.top + b.padding.top + asc
+                            } else if run.snap_y {
+                                run.y = blink_snap_px_pt(run.y)
+                            }
                         }
                         if has_deco {
                             let run_for_deco = run.clone()
@@ -2828,11 +3146,11 @@ priv fn run_paint_stack(
                     }
                 }
 
-                let is_collapsed_cell = b.kind == BoxKind.TableCell && b.style.border_collapse == BorderCollapse.Collapse
                 let is_table_box = b.kind == BoxKind.Table
+                let exit_rect = if is_collapsed_cell { b.rect } else { paint_r }
                 let kids = std.mem.take(mut b.children)
                 stack.push(PaintTask.Exit {
-                    rect: b.rect
+                    rect: exit_rect
                     radii
                     visible
                     clip_overflow
@@ -2914,7 +3232,7 @@ priv fn run_paint_stack(
                     cmds.push(DrawCommand.RestoreState)
                 }
                 if pushed_opacity {
-                    cmds.push(DrawCommand.RestoreState)
+                    cmds.push(DrawCommand.EndOpacityGroup)
                 }
             }
         }
@@ -3028,29 +3346,38 @@ priv fn evaluate_content_tokens(
     out
 }
 
-priv fn margin_box_region(kind: MarginBoxKind, spec: ResolvedPageStyle) -> Rect {
+priv fn margin_box_region(
+    kind: MarginBoxKind,
+    spec: ResolvedPageStyle,
+    content_w: f64,
+    content_h: f64,
+    margin_left_lu: f64,
+    raw_right_x: f64,
+) -> Rect {
     let ml = spec.margin_left
     let mr = spec.margin_right
     let mt = spec.margin_top
     let mb = spec.margin_bottom
-    let cw = std.f64.max(1.0, spec.width - ml - mr)
-    let ch = std.f64.max(1.0, spec.height - mt - mb)
+    let cw = std.f64.max(1.0, content_w)
+    let ch = std.f64.max(1.0, content_h)
+    let left_x = std.f64.min(margin_left_lu, ml)
+    let right_x = std.f64.max(ml + cw, raw_right_x)
     match kind {
         MarginBoxKind.TopLeftCorner => Rect { x: 0.0, y: 0.0, w: ml, h: mt }
-        MarginBoxKind.TopRightCorner => Rect { x: spec.width - mr, y: 0.0, w: mr, h: mt }
+        MarginBoxKind.TopRightCorner => Rect { x: right_x, y: 0.0, w: mr, h: mt }
         MarginBoxKind.BottomLeftCorner => Rect { x: 0.0, y: spec.height - mb, w: ml, h: mb }
-        MarginBoxKind.BottomRightCorner => Rect { x: spec.width - mr, y: spec.height - mb, w: mr, h: mb }
-        MarginBoxKind.TopLeft | MarginBoxKind.TopCenter | MarginBoxKind.TopRight => {
-            Rect { x: ml, y: 0.0, w: cw, h: mt }
-        }
-        MarginBoxKind.BottomLeft | MarginBoxKind.BottomCenter | MarginBoxKind.BottomRight => {
-            Rect { x: ml, y: spec.height - mb, w: cw, h: mb }
-        }
+        MarginBoxKind.BottomRightCorner => Rect { x: right_x, y: spec.height - mb, w: mr, h: mb }
+        MarginBoxKind.TopLeft => Rect { x: left_x, y: 0.0, w: std.f64.max(1.0, right_x - left_x), h: mt }
+        MarginBoxKind.BottomLeft => Rect { x: left_x, y: spec.height - mb, w: std.f64.max(1.0, right_x - left_x), h: mb }
+        MarginBoxKind.TopCenter => Rect { x: left_x, y: 0.0, w: std.f64.max(1.0, right_x - left_x), h: mt }
+        MarginBoxKind.BottomCenter => Rect { x: left_x, y: spec.height - mb, w: std.f64.max(1.0, right_x - left_x), h: mb }
+        MarginBoxKind.TopRight => Rect { x: ml, y: 0.0, w: std.f64.max(1.0, right_x - ml), h: mt }
+        MarginBoxKind.BottomRight => Rect { x: ml, y: spec.height - mb, w: std.f64.max(1.0, right_x - ml), h: mb }
         MarginBoxKind.LeftTop | MarginBoxKind.LeftMiddle | MarginBoxKind.LeftBottom => {
             Rect { x: 0.0, y: mt, w: ml, h: ch }
         }
         MarginBoxKind.RightTop | MarginBoxKind.RightMiddle | MarginBoxKind.RightBottom => {
-            Rect { x: spec.width - mr, y: mt, w: mr, h: ch }
+            Rect { x: right_x, y: mt, w: mr, h: ch }
         }
     }
 }
@@ -3058,6 +3385,10 @@ priv fn margin_box_region(kind: MarginBoxKind, spec: ResolvedPageStyle) -> Rect 
 priv fn paint_margin_boxes(
     mut cmds: Vec<DrawCommand>,
     spec: ResolvedPageStyle,
+    content_w: f64,
+    content_h: f64,
+    margin_left_lu: f64,
+    raw_right_x: f64,
     page_num: u32,
     total_pages: u32,
     doc_title: str,
@@ -3090,7 +3421,7 @@ priv fn paint_margin_boxes(
             continue
         }
 
-        let mrect = margin_box_region(mb.kind, spec)
+        let mrect = margin_box_region(mb.kind, spec, content_w, content_h, margin_left_lu, raw_right_x)
         if mrect.w <= 2.0 || mrect.h <= 2.0 {
             continue
         }
@@ -3195,6 +3526,9 @@ priv fn paint_margin_boxes(
         } else {
             // Blink default vertical-align: middle inside the @page margin box!
             box_rect.y + box_rect.h * 0.5 + (ascent - descent) * 0.5
+        }
+        if fonts.is_truetype(font_id) {
+            ty = blink_snap_px_pt(ty)
         }
         let run = fonts.shape_run(font_id, text, font_size, mb.color, tx, ty, 0.0, 0.0)
         cmds.push(DrawCommand.DrawText { run: move run })
@@ -3366,6 +3700,10 @@ pub fn paginate_document_with_images(
         paint_margin_boxes(
             mut cmds,
             pb.spec,
+            pb.content_w,
+            pb.content_h,
+            pb.margin_left_lu,
+            pb.raw_right_x,
             (pg_u + 1u64).to_u32(),
             total_pages,
             doc_title,

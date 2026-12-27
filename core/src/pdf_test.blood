@@ -813,7 +813,7 @@ test "pdf dashed dotted strokes vector path caps joins and fill rules" {
     let pdf = write_pdf(doc)?
     let _ = verify_all_xref_offsets(pdf.view_of())
     assert bytes_contains_ascii(pdf.view_of(), "0 J [6 4] 0 d\n")
-    assert bytes_contains_ascii(pdf.view_of(), "1 J [0.01 2.2] 0 d\n")
+    assert bytes_contains_ascii(pdf.view_of(), "0 J [1 1] 0 d\n")
     assert bytes_contains_ascii(pdf.view_of(), "2 J\n2 j\n[6 3 2 3] 1.5 d\n")
     assert bytes_contains_ascii(pdf.view_of(), "B*\n")
     assert bytes_contains_ascii(pdf.view_of(), "f*\n")
@@ -1215,10 +1215,10 @@ test "pdf border styles double groove ridge inset outset in stroke rect and draw
     }
     let pdf = write_pdf(doc)?
     let _ = verify_all_xref_offsets(pdf.view_of())
-    // Double StrokeRect width=6 -> stripe=2, outer rect (18, 528, 104, 54), inner rect (22, 532, 96, 46)
-    assert bytes_contains_ascii(pdf.view_of(), "2 w\n[] 0 d\n18 528 104 54 re\nS\n22 532 96 46 re\nS\n")
-    // Double DrawLine y=200 (pdf_y=400), width=6 -> stripe=2, lines at pdf_y=402 and pdf_y=398
-    assert bytes_contains_ascii(pdf.view_of(), "20 402 m 200 402 l S\n20 398 m 200 398 l S\n")
+    // Double StrokeRect width=6 (8px) -> Blink stripe=floor(8/3)=2px (1.5pt), delta=2.25pt
+    assert bytes_contains_ascii(pdf.view_of(), "1.5 w\n[] 0 d\n17.75 527.75 104.5 54.5 re\nS\n22.25 532.25 95.5 45.5 re\nS\n")
+    // Double DrawLine y=200 (pdf_y=400), width=6 -> stripe=1.5, delta=2.25, lines at pdf_y=402.25 and 397.75
+    assert bytes_contains_ascii(pdf.view_of(), "20 402.25 m 200 402.25 l S\n20 397.75 m 200 397.75 l S\n")
     // Bevel clip triangles emitted for Groove/Ridge/Inset/Outset StrokeRects
     assert bytes_contains_ascii(pdf.view_of(), "l h W n\n")
     // Groove DrawLine y=220 (pdf_y=380), width=4 -> half=2, lines at pdf_y=381 and pdf_y=379
@@ -1529,7 +1529,7 @@ test "pdf text decoration styles solid double dashed dotted and wavy" {
     assert bytes_contains_ascii(pdf.view_of(), "0.65 w\n[] 0 d\n")
     // Dashed and Dotted decoration patterns
     assert bytes_contains_ascii(pdf.view_of(), "0 J [3 2] 0 d\n20 290 m 120 290 l S\n")
-    assert bytes_contains_ascii(pdf.view_of(), "1 J [0.01 2.2] 0 d\n20 260 m 120 260 l S\n")
+    assert bytes_contains_ascii(pdf.view_of(), "0 J [1 1] 0 d\n20 260 m 120 260 l S\n")
     // Wavy decoration: round cap/join + cubic Bezier wave curves starting at (20, 230)
     assert bytes_contains_ascii(pdf.view_of(), "1 J 1 j [] 0 d\n20 230 m\n")
     assert bytes_contains_ascii(pdf.view_of(), "230 c\n")
@@ -1604,11 +1604,42 @@ test "pdf repeating hard stops vertical double lines elliptical alpha smask and 
         assert p1[i] == p2[i]
     }
     let _ = verify_all_xref_offsets(p1.view_of())
-    // Vertical double line splits horizontally at x=298 and x=302
-    assert bytes_contains_ascii(p1.view_of(), "298 480 m 298 300 l S\n302 480 m 302 300 l S\n")
+    // Vertical double line splits horizontally at x=297.75 and x=302.25 (Blink stripe=1.5pt, delta=2.25pt)
+    assert bytes_contains_ascii(p1.view_of(), "297.75 480 m 297.75 300 l S\n302.25 480 m 302.25 300 l S\n")
     // Narrow double falls back to 1pt single rect stroke
     assert bytes_contains_ascii(p1.view_of(), "1 w\n[] 0 d\n340 440 60 40 re\nS\n")
     // Elliptical radial gradient with varying stop alpha emits both scale cm and luminosity SMask
     assert bytes_contains_ascii(p1.view_of(), "1 0 0 0.25 0 ")
     assert bytes_contains_ascii(p1.view_of(), "/SMask << /Type /Mask /S /Luminosity /G ")
+}
+
+test "pdf isolated opacity transparency group and skpdf page-space ctm" {
+    let page = PageDisplayList {
+        width: 594.96
+        height: 841.92
+        commands: [
+            DrawCommand.BeginOpacityGroup { alpha: 0.5 }
+            DrawCommand.FillRect {
+                rect: Rect { x: 20.0, y: 20.0, w: 120.0, h: 40.0 }
+                radii: CornerRadii.zero()
+                color: Color.rgb(190u8, 18u8, 60u8)
+            }
+            DrawCommand.EndOpacityGroup
+        ]
+        links: []
+    }
+    let doc = PdfDocument {
+        meta: DocumentMeta.default()
+        pages: [move page]
+        fonts: []
+        images: []
+        outlines: []
+        compress: false
+    }
+    let bytes = write_pdf(doc)?
+    let _ = verify_all_xref_offsets(bytes.view_of())
+    assert bytes_contains_ascii(bytes.view_of(), "0.9999999583 0 0 0.9999999583 0 0.00003508 cm\n")
+    assert bytes_contains_ascii(bytes.view_of(), "/Type /XObject /Subtype /Form /BBox [0 0 594.96 841.92]")
+    assert bytes_contains_ascii(bytes.view_of(), "/Group << /Type /Group /S /Transparency /I true >>")
+    assert bytes_contains_ascii(bytes.view_of(), "/Fm0 Do\n")
 }

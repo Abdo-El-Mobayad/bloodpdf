@@ -6,11 +6,14 @@
  * Zero external npm dependencies — uses only Node.js built-ins (native WebSocket,
  * fetch, zlib, child_process), local Headless Chrome via CDP, and `pdftoppm`.
  *
- * Corpus (3 groups):
+ * Corpus (4 groups, 23 cases):
  *   1. All 6 `web/presets.js` presets (invoice, report, resume, ticket, spec, stress50)
  *   2. The 4 real-world QA fixtures (01-turkish-efatura, 02-multipage-contract,
  *      03-financial-ledger, 04-receipt-shipping) when present
- *   3. 10 targeted CSS 1:1 parity micro-tests embedded in this script
+ *   3. The 3 rich QA reports (report-a-annual-all-elements, report-b-image-catalog,
+ *      report-c-telemetry-lab) loaded from BLOODPDF_RICH_QA_DIR when present, with
+ *      self-contained programmatic JPEG + RGBA PNG fallbacks for CI
+ *   4. 10 targeted CSS 1:1 parity micro-tests embedded in this script
  *
  * Usage:
  *   node scripts/chrome-parity.mjs [options]
@@ -50,6 +53,10 @@ const PRESETS_URL = pathToFileURL(join(REPO_ROOT, 'web', 'presets.js')).href;
 const DEFAULT_QA_DIR =
   process.env.BLOODPDF_QA_DIR ||
   '/Users/ilyasakin/.gemini/antigravity-cli/brain/9423bd7b-0892-445e-b9a5-713c9d5ed4e3/scratch/bloodpdf-qa/html';
+
+const DEFAULT_RICH_QA_DIR =
+  process.env.BLOODPDF_RICH_QA_DIR ||
+  '/Users/ilyasakin/.gemini/antigravity-cli/brain/9423bd7b-0892-445e-b9a5-713c9d5ed4e3/scratch/bloodpdf-rich-qa/html';
 
 const FONT_SPECS = [
   { file: 'IBMPlexSans-Regular.ttf', family: 'IBM Plex Sans', weight: 400, style: 'normal' },
@@ -358,6 +365,8 @@ function compareAndRenderDiff(chromeImg, bloodImg) {
   let sumSq = 0;
   let diff24 = 0;
   let diff8 = 0;
+  let diffAny = 0;
+  let maxChannelDiff = 0;
 
   // Build 3-panel canvas: header(24px) + [Chrome | 4px | bloodpdf | 4px | DiffHeatmap]
   const headerH = 24;
@@ -435,11 +444,14 @@ function compareAndRenderDiff(chromeImg, bloodImg) {
       const dg = Math.abs(g1 - g2);
       const db = Math.abs(b1 - b2);
       const dSum = dr + dg + db;
+      const dMax = dr > dg ? (dr > db ? dr : db) : (dg > db ? dg : db);
 
       sumAbs += dSum;
       sumSq += dr * dr + dg * dg + db * db;
       if (dSum > 24) diff24++;
       if (dSum > 8) diff8++;
+      if (dSum > 0) diffAny++;
+      if (dMax > maxChannelDiff) maxChannelDiff = dMax;
 
       const l1 = 0.299 * r1 + 0.587 * g1 + 0.114 * b1;
       const l2 = 0.299 * r2 + 0.587 * g2 + 0.114 * b2;
@@ -560,6 +572,10 @@ function compareAndRenderDiff(chromeImg, bloodImg) {
       ssim: Number(ssim.toFixed(5)),
       diffPct24: Number(diffPct24.toFixed(3)),
       diffPct8: Number(diffPct8.toFixed(3)),
+      diffPx24: diff24,
+      diffPx8: diff8,
+      diffPxAny: diffAny,
+      maxChannelDiff,
       chromeBounds,
       bloodBounds,
       topDeltaPx: chromeBounds.top >= 0 && bloodBounds.top >= 0 ? bloodBounds.top - chromeBounds.top : null,
@@ -791,6 +807,13 @@ class ChromeCdpSession {
 
 const latin1 = new TextDecoder('latin1');
 
+function extractChromeOsFallbackFonts(pdfBytes) {
+  const txt = latin1.decode(pdfBytes);
+  const matches = txt.match(/\/BaseFont\s*\/[^\s/\[\]<>()]+/g) || [];
+  const unique = [...new Set(matches.map((m) => m.replace(/^\/BaseFont\s*\//, '')))];
+  return unique.filter((name) => !/IBMPlex/i.test(name));
+}
+
 function countPdfPages(pdfBytes) {
   const txt = latin1.decode(pdfBytes);
   // Look for /Type /Pages ... /Count N (take maximum /Count across Pages tree)
@@ -809,12 +832,22 @@ function countPdfPages(pdfBytes) {
   return leaves;
 }
 
+function collectPopplerWarnings(stderrText) {
+  if (!stderrText) return [];
+  return stderrText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
 function rasterizePages(pdfPath, outPrefix, dpi, pageNumbers = null) {
+  const warnings = [];
   if (pageNumbers === null) {
     const r = spawnSync('pdftoppm', ['-png', '-r', String(dpi), pdfPath, outPrefix], {
       encoding: 'utf8',
       timeout: 60_000,
     });
+    warnings.push(...collectPopplerWarnings(r.stderr));
     if (r.status !== 0) {
       throw new Error(`pdftoppm failed on ${pdfPath}: ${r.stderr}`);
     }
@@ -827,10 +860,13 @@ function rasterizePages(pdfPath, outPrefix, dpi, pageNumbers = null) {
         const nb = Number(b.slice(base.length + 1, -4));
         return na - nb;
       });
-    return files.map((f, idx) => ({
-      page: idx + 1,
-      path: join(dir, f),
-    }));
+    return {
+      pages: files.map((f, idx) => ({
+        page: idx + 1,
+        path: join(dir, f),
+      })),
+      warnings,
+    };
   }
 
   // Selective page rasterization (fast path for stress50)
@@ -842,6 +878,7 @@ function rasterizePages(pdfPath, outPrefix, dpi, pageNumbers = null) {
       ['-png', '-r', String(dpi), '-f', String(p), '-l', String(p), pdfPath, pPrefix],
       { encoding: 'utf8', timeout: 30_000 }
     );
+    warnings.push(...collectPopplerWarnings(r.stderr).map((w) => `p${p}: ${w}`));
     if (r.status !== 0) {
       throw new Error(`pdftoppm failed on ${pdfPath} page ${p}: ${r.stderr}`);
     }
@@ -853,7 +890,7 @@ function rasterizePages(pdfPath, outPrefix, dpi, pageNumbers = null) {
     }
     out.push({ page: p, path: join(dir, match) });
   }
-  return out;
+  return { pages: out, warnings };
 }
 
 function sha256(bytes) {
@@ -888,7 +925,11 @@ function loadBundledFonts() {
     )
     .join('\n');
 
-  const styleTag = `<style data-chrome-parity-fonts="true">\n${cssRules}\n</style>`;
+  const uaLayer = `@layer _bloodpdf_parity_ua {
+  :where(html, body, button, input, select, textarea) { font-family: "IBM Plex Sans", sans-serif; }
+  :where(code, pre, kbd, samp, tt) { font-family: "IBM Plex Mono", monospace; }
+}`;
+  const styleTag = `<style data-chrome-parity-fonts="true">\n${cssRules}\n${uaLayer}\n</style>`;
   return { fonts, styleTag };
 }
 
@@ -903,7 +944,447 @@ function injectFontStyleForChrome(html, fontStyleTag) {
 }
 
 // ============================================================================
-// Group 3: 10 Targeted CSS 1:1 Parity Micro-Tests
+// Group 3: 3 Rich QA Reports (External Fixtures + Self-Contained Fallbacks)
+// ============================================================================
+
+function buildGradientPngDataUri(width = 128, height = 128, rgbA = [15, 23, 42], rgbB = [190, 18, 60]) {
+  const rgb = new Uint8Array(width * height * 3);
+  for (let y = 0; y < height; y++) {
+    const ty = y / Math.max(1, height - 1);
+    for (let x = 0; x < width; x++) {
+      const tx = x / Math.max(1, width - 1);
+      const t = 0.5 * (tx + ty);
+      const o = (y * width + x) * 3;
+      rgb[o] = Math.round(rgbA[0] + (rgbB[0] - rgbA[0]) * t);
+      rgb[o + 1] = Math.round(rgbA[1] + (rgbB[1] - rgbA[1]) * t);
+      rgb[o + 2] = Math.round(rgbA[2] + (rgbB[2] - rgbA[2]) * t);
+    }
+  }
+  return `data:image/png;base64,${Buffer.from(encodePngRgb(width, height, rgb)).toString('base64')}`;
+}
+
+function buildRichQaFallbacks() {
+  const alphaSeal = buildAlphaPngDataUri(72, 72);
+  const iconPng = buildGradientPngDataUri(128, 128, [9, 9, 12], [190, 18, 60]);
+  const jpegUri = SAMPLE_JPEG_DATA_URI;
+
+  const reportARows = [];
+  for (let i = 1; i <= 24; i++) {
+    const num = String(i).padStart(2, '0');
+    const kb = (15 + i * 3).toFixed(1);
+    const ms = (0.15 + ((i - 1) % 7) * 0.08).toFixed(2);
+    reportARows.push(`      <tr>
+        <td><strong>Bileşen #${num}</strong></td>
+        <td>Modül Doğrulama Satırı — Türkçe Şğüİöç</td>
+        <td>Onaylandı</td>
+        <td class="num">${kb} KB</td>
+        <td class="num">${ms} ms</td>
+      </tr>`);
+  }
+
+  const reportAHtml = `<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>2026 Yıllık Mühendislik ve Mimari Raporu</title>
+<style>
+  @page {
+    size: A4;
+    margin: 18mm 14mm 18mm 14mm;
+    @top-left { content: "2026 YILLIK MÜHENDİSLİK RAPORU"; font-family: "IBM Plex Sans"; font-size: 7.5pt; color: #64748b; }
+    @top-right { content: "GİZLİ DEĞİL • SÜRÜM 1.0"; font-family: "IBM Plex Mono"; font-size: 7.5pt; color: #be123c; }
+    @bottom-left { content: "Pure-Blood Ekosistemi • caps: []"; font-family: "IBM Plex Sans"; font-size: 7.5pt; color: #64748b; }
+    @bottom-right { content: "Sayfa " counter(page) " / " counter(pages); font-family: "IBM Plex Sans"; font-size: 7.5pt; color: #475569; }
+  }
+  @page :first {
+    margin-top: 12mm;
+    @top-left { content: ""; }
+    @top-right { content: ""; }
+  }
+  * { box-sizing: border-box; }
+  body { font-family: "IBM Plex Sans", sans-serif; font-size: 9pt; line-height: 1.45; color: #0f172a; margin: 0; }
+  .hero-wrap { position: relative; border-radius: 10px; overflow: hidden; margin-bottom: 14px; border: 1px solid #1e293b; }
+  .hero-img { display: block; width: 100%; height: 185px; object-fit: cover; }
+  .hero-cap { background: linear-gradient(90deg, #09090c, #4c0519); color: #ffffff; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; }
+  .hero-cap h1 { margin: 0; font-size: 14pt; }
+  .hero-cap .meta { font-family: "IBM Plex Mono", monospace; font-size: 7.5pt; color: #fda4af; }
+  .editorial { column-count: 2; column-gap: 18px; column-rule: 1px solid #cbd5e1; margin-bottom: 14px; text-align: justify; }
+  .editorial p { margin: 0 0 8px 0; }
+  .float-card { float: left; width: 112px; margin: 2px 12px 6px 0; padding: 6px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; text-align: center; }
+  .float-card img { width: 72px; height: 72px; display: block; margin: 0 auto 4px auto; }
+  .float-card span { font-size: 7pt; color: #475569; }
+  .clearfix { clear: both; }
+  .gallery { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
+  figure { margin: 0; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px; background: #ffffff; }
+  figure img.cover { width: 100%; height: 96px; object-fit: cover; border-radius: 4px; display: block; }
+  figure img.contain { width: 100%; height: 96px; object-fit: contain; background: #09090c; border-radius: 4px; display: block; }
+  figcaption { font-size: 7.5pt; color: #475569; margin-top: 5px; }
+  .widgets { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 12px; margin: 12px 0; }
+  .panel { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px; background: #f8fafc; }
+  .panel h3 { margin: 0 0 6px 0; font-size: 9pt; color: #0f172a; border-bottom: 1px solid #e2e8f0; padding-bottom: 3px; }
+  kbd { font-family: "IBM Plex Mono", monospace; font-size: 7.5pt; background: #e2e8f0; border: 1px solid #94a3b8; border-radius: 3px; padding: 1px 4px; }
+  mark { background: #fef08a; padding: 0 2px; }
+  dl { margin: 4px 0 0 0; }
+  dt { font-weight: 700; font-size: 8.2pt; color: #0f172a; margin-top: 4px; }
+  dd { margin: 0 0 2px 12px; font-size: 8pt; color: #334155; }
+  details { border: 1px solid #cbd5e1; border-radius: 5px; padding: 6px 10px; background: #ffffff; margin: 10px 0; }
+  summary { font-weight: 700; font-size: 8.5pt; color: #be123c; }
+  table.complex { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 8pt; }
+  table.complex caption { font-weight: 700; font-size: 9pt; text-align: left; margin-bottom: 5px; color: #0f172a; }
+  table.complex th { background: #0f172a; color: #ffffff; padding: 5px 6px; border: 1px solid #0f172a; text-align: left; }
+  table.complex td { padding: 4.5px 6px; border: 1px solid #cbd5e1; vertical-align: middle; }
+  table.complex tr.grp td { background: #e2e8f0; font-weight: 700; break-after: avoid; }
+  table.complex tfoot td { background: #0f172a; color: #ffffff; font-weight: 700; }
+  .num { text-align: right; font-family: "IBM Plex Mono", monospace; }
+  .svg-panel { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; background: #ffffff; margin-top: 12px; break-inside: avoid; }
+</style>
+</head>
+<body>
+  <div class="hero-wrap">
+    <img class="hero-img" src="${jpegUri}" alt="bloodpdf hero">
+    <div class="hero-cap">
+      <h1>2026 Yıllık Mühendislik ve Mimari Raporu</h1>
+      <div class="meta">REV 2026.12 • 0 HOST IMPORTS</div>
+    </div>
+  </div>
+  <div class="editorial">
+    <p>Bu rapor <mark>saf Blood (caps: [])</mark> tabanlı üretim araçlarının gerçek dünya belgelerindeki görsel, tipografik ve güvenlik başarımını belgelemektedir. Geleneksel C++ tarayıcı motorları yerine sıfır <code>unsafe</code> ve deterministik PDF 1.7 çıktısı hedeflenir; kimyasal formüllerde H<sub>2</sub>O veya fizikte E = mc<sup>2</sup> gibi üst/alt simgeler ile <u>altı çizili</u> ve <s>üstü çizili</s> metinler desteklenir.</p>
+    <p>Geliştiriciler <kbd>blood test</kbd> ve <kbd>./scripts/build.sh --release</kbd> komutlarıyla 1 MB altında hem yerel CLI hem de tarayıcı Wasm çıktısı alır. Türkçe karakterler (ğüşiöçĞÜŞİÖÇ), para birimleri (₺, €) ve OpenType GPOS/GSUB kerning kuralları Chromium Blink ile birebir hizalanmıştır.</p>
+  </div>
+  <div style="margin: 10px 0;">
+    <div class="float-card">
+      <img src="${alphaSeal}" alt="Alpha Seal">
+      <span>RGBA Alpha PNG</span>
+    </div>
+    <p style="margin:0 0 6px 0;"><strong>Şeffaf Alfa PNG &amp; Metin Sarma (Float):</strong> Sol taraftaki mühür gerçek bir 32-bit RGBA PNG görüntüsüdür (<code>/SMask</code> alfa kanalı ile şeffaf köşeler ve yarı saydam cam halka). Paragraf metni <code>float: left</code> kutusunun etrafından doğal biçimde akar ve aşağıdaki temizleme bloğundan sonra tam genişliğe döner.</p>
+    <p style="margin:0;">Ayrıca çoklu ortam galerisinde <code>object-fit: cover</code> ve <code>object-fit: contain</code> davranışları gerçek JPEG ve PNG varlıklarıyla yan yana doğrulanmaktadır.</p>
+    <div class="clearfix"></div>
+  </div>
+  <div class="gallery">
+    <figure>
+      <img class="cover" src="${jpegUri}" alt="cover sample">
+      <figcaption><strong>Şekil 1:</strong> JPEG (<code>/DCTDecode</code>) — <code>object-fit: cover</code> kırpması</figcaption>
+    </figure>
+    <figure>
+      <img class="contain" src="${iconPng}" alt="contain sample">
+      <figcaption><strong>Şekil 2:</strong> PNG ikon — <code>object-fit: contain</code> oran korumalı</figcaption>
+    </figure>
+  </div>
+  <div class="widgets">
+    <div class="panel">
+      <h3>Form Kontrolleri &amp; Denetim Durumu</h3>
+      <div style="margin-bottom:5px;"><input type="checkbox" checked> 0 Wasm Host Import Doğrulandı</div>
+      <div style="margin-bottom:5px;"><input type="checkbox" checked> Chromium 159 1:1 Görsel Parity</div>
+      <div style="margin-bottom:6px;"><input type="radio" checked> Üretim Profili &nbsp;&nbsp; <input type="radio"> Geliştirme</div>
+      <div style="margin-bottom:5px;">Kapsam İlerlemesi (97%): <progress value="97" max="100" style="width:110px;"></progress></div>
+      <div style="margin-bottom:5px;">SSIM Skoru (0.98): <meter value="0.98" min="0" max="1" style="width:110px;"></meter></div>
+      <div>Dönem Seçimi: <select><option>2026 Q4 — Final</option></select></div>
+    </div>
+    <div class="panel">
+      <h3>Mimari Sözlük (&lt;dl&gt;)</h3>
+      <dl>
+        <dt>caps: []</dt>
+        <dd>Derleme zamanı kanıtlı sıfır ağ ve dosya sistemi erişimi.</dd>
+        <dt>LayoutUnit (1/64 px)</dt>
+        <dd>Blink TablesNG sabit noktalı hizalama standardı.</dd>
+        <dt>GPOS / GSUB</dt>
+        <dd>TrueType kerning ve ligatür genişlik tabloları.</dd>
+      </dl>
+    </div>
+  </div>
+  <details open>
+    <summary>Açık Detay Bloğu (&lt;details open&gt;) — Güvenlik Özeti</summary>
+    <p style="margin:5px 0 0 0;font-size:8pt;">Tüm HTML5/CSS3 ayrıştırma, PNG/JPEG çözümleme, SVG vektörleştirme ve PDF 1.7 sıkıştırma aşamaları <code>core/</code> altında tamamen izole çalışır.</p>
+  </details>
+  <table class="complex">
+    <caption>Tablo 1: Alt Sistem Ölçümleri (colspan, rowspan, tekrarlayan thead &amp; tfoot)</caption>
+    <thead>
+      <tr>
+        <th style="width:16%;">Modül</th>
+        <th style="width:28%;">Alt Bileşen</th>
+        <th style="width:20%;">Durum</th>
+        <th class="num" style="width:18%;">Boyut</th>
+        <th class="num" style="width:18%;">Gecikme</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr class="grp"><td colspan="5">Çekirdek İşleme Hattı (caps: [])</td></tr>
+      <tr>
+        <td rowspan="2"><strong>Parser &amp; CSS</strong></td>
+        <td>HTML5 Tokenizer + Tree Builder</td>
+        <td>Aktif • 299 Test</td>
+        <td class="num">118 KB</td>
+        <td class="num">0.42 ms</td>
+      </tr>
+      <tr>
+        <td>CSS3 Cascade + @page + var()</td>
+        <td>Aktif • Blink UA</td>
+        <td class="num">142 KB</td>
+        <td class="num">0.58 ms</td>
+      </tr>
+${reportARows.join('\n')}
+    </tbody>
+    <tfoot>
+      <tr>
+        <td colspan="3">TOPLAM DOĞRULANAN BİLEŞEN (26 SATIR)</td>
+        <td class="num">940.2 KB</td>
+        <td class="num">4.79 ms</td>
+      </tr>
+    </tfoot>
+  </table>
+  <div class="svg-panel">
+    <strong style="font-size:8.8pt;">Vektör SVG Grafik (&lt;linearGradient&gt;, &lt;radialGradient&gt;, Bezier &amp; Arc)</strong>
+    <svg width="480" height="105" viewBox="0 0 480 105" style="display:block;margin-top:6px;">
+      <defs>
+        <linearGradient id="gBar" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#0f172a"/>
+          <stop offset="100%" stop-color="#e11d48"/>
+        </linearGradient>
+        <radialGradient id="gOrb" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#fda4af"/>
+          <stop offset="100%" stop-color="#9f1239"/>
+        </radialGradient>
+      </defs>
+      <rect x="10" y="14" width="210" height="22" rx="4" fill="url(#gBar)"/>
+      <text x="18" y="29" font-size="9" fill="#ffffff" font-weight="bold">bloodpdf.wasm — 940 KB</text>
+      <rect x="10" y="46" width="130" height="22" rx="4" fill="#334155"/>
+      <text x="18" y="61" font-size="9" fill="#ffffff">Brotli — 283 KB</text>
+      <circle cx="290" cy="48" r="32" fill="url(#gOrb)"/>
+      <text x="290" y="52" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">97.7%</text>
+      <path d="M 350 78 C 375 18, 415 18, 465 42" fill="none" stroke="#be123c" stroke-width="2.5"/>
+      <circle cx="465" cy="42" r="4" fill="#0f172a"/>
+      <text x="350" y="96" font-size="8" fill="#475569">Bezier + Radial + Linear Gradient</text>
+    </svg>
+  </div>
+</body>
+</html>`;
+
+  const catalogCards = [
+    ['bloodkit v1.2.0', '723x BASH', 'Sanal Bash & O(1) CoW VFS sandbox motoru, Node N-API ve zero-import Wasm.', '1.39 ms / 100 cmd'],
+    ['bloodywasm', '100% W3C', 'Saf Blood WebAssembly 1.0 + WASI Preview 1 çalışma zamanı ve deterministik fuel.', '0 host imports'],
+    ['bloodpdf v1.0', '0.977 SSIM', 'Chrome 159 1:1 HTML5/CSS3 → PDF 1.7 motoru, OpenType GPOS/GSUB ve SVG.', '940 KB Wasm'],
+    ['blooddoom', 'DOOM 1:1', 'Chocolate Doom 1:1 WAD motoru, uzamsal DMX ses ve sıfır-unsafe yazılım tarama.', '557 KB Wasm'],
+    ['bloodquake', 'TRUE 3D', 'Quake 1 BSP29/MDL 3D motoru, 80 WAV ses kanalı ve 120Hz fare interpolasyonu.', '633 KB Wasm'],
+    ['bloodpsx', 'PS1 SILICON', '1:1 PlayStation 1 (R3000A, GTE, GPU, SPU Reverb, MDEC, CHD) emülatörü.', 'caps: [] • 0 unsafe'],
+  ]
+    .map(
+      ([title, badge, desc, stat]) => `    <div class="card">
+      <div class="card-img-wrap">
+        <img src="${jpegUri}" alt="${title}">
+        <span class="card-badge">${badge}</span>
+      </div>
+      <div class="card-body">
+        <div class="card-top">
+          <h2>${title}</h2>
+          <span class="card-price">₺0 (MIT)</span>
+        </div>
+        <p class="card-desc">${desc}</p>
+        <div class="card-foot">
+          <span>${stat}</span>
+          <span>MIT • Pure Blood</span>
+        </div>
+      </div>
+    </div>`
+    )
+    .join('\n');
+
+  const reportBHtml = `<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>Pure-Blood Ekosistem Kataloğu</title>
+<style>
+  @page {
+    size: A4;
+    margin: 14mm 14mm 16mm 14mm;
+    @bottom-left { content: "ilyasakin.dev — Pure-Blood Açık Kaynak Kataloğu"; font-family: "IBM Plex Sans"; font-size: 7.5pt; color: #64748b; }
+    @bottom-right { content: "Sayfa " counter(page) " / " counter(pages); font-family: "IBM Plex Sans"; font-size: 7.5pt; color: #475569; }
+  }
+  * { box-sizing: border-box; }
+  body { font-family: "IBM Plex Sans", sans-serif; font-size: 8.5pt; color: #0f172a; margin: 0; }
+  .banner { background: linear-gradient(120deg, #09090c, #881337); color: #ffffff; border-radius: 10px; padding: 14px 18px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+  .banner-l { display: flex; gap: 12px; align-items: center; }
+  .banner-l img { width: 44px; height: 44px; border-radius: 8px; }
+  .banner h1 { margin: 0; font-size: 15pt; }
+  .banner p { margin: 2px 0 0 0; font-size: 8pt; color: #fecdd3; }
+  .catalog-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
+  .card { position: relative; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden; background: #ffffff; box-shadow: 0 2px 5px rgba(15, 23, 42, 0.08); break-inside: avoid; }
+  .card-img-wrap { position: relative; height: 102px; background: #09090c; }
+  .card-img-wrap img { width: 100%; height: 102px; object-fit: cover; display: block; }
+  .card-badge { position: absolute; top: 7px; right: 7px; background: #be123c; color: #ffffff; font-family: "IBM Plex Mono", monospace; font-size: 6.8pt; font-weight: 700; padding: 2px 6px; border-radius: 4px; }
+  .card-body { padding: 9px 11px; }
+  .card-top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; }
+  .card-top h2 { margin: 0; font-size: 10.5pt; color: #0f172a; }
+  .card-price { font-family: "IBM Plex Mono", monospace; font-size: 8pt; color: #15803d; font-weight: 700; }
+  .card-desc { margin: 0 0 6px 0; font-size: 7.8pt; color: #334155; line-height: 1.38; }
+  .card-foot { display: flex; justify-content: space-between; font-family: "IBM Plex Mono", monospace; font-size: 7.2pt; color: #64748b; border-top: 1px solid #f1f5f9; padding-top: 5px; }
+  .summary-box { border: 1px solid #cbd5e1; border-left: 4px solid #be123c; border-radius: 6px; padding: 10px 12px; background: #f8fafc; font-size: 8pt; }
+</style>
+</head>
+<body>
+  <div class="banner">
+    <div class="banner-l">
+      <img src="${iconPng}" alt="icon">
+      <div>
+        <h1>Pure-Blood 2026 Ürün Kataloğu</h1>
+        <p>6 Sıfır-Bağımlılık WebAssembly &amp; Native Proje • caps: [] • 0 unsafe</p>
+      </div>
+    </div>
+    <div style="text-align:right;font-family:'IBM Plex Mono',monospace;font-size:8pt;">28.12.2026<br>İstanbul, TR</div>
+  </div>
+  <div class="catalog-grid">
+${catalogCards}
+  </div>
+  <div class="summary-box">
+    <strong>Katalog Notu:</strong> Yukarıdaki 6 ürün kartının her biri gerçek <code>JPEG</code> afiş görselleri, <code>position: absolute</code> rozetleri, <code>box-shadow</code>, <code>overflow: hidden</code> yuvarlatılmış köşeler ve 2 kolonlu CSS Grid düzeniyle üretilmiştir.
+  </div>
+</body>
+</html>`;
+
+  const reportCHtml = `<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>Klinik &amp; Sistem Telemetri Laboratuvar Raporu</title>
+<style>
+  @page {
+    size: A4;
+    margin: 15mm 14mm 16mm 14mm;
+    @top-left { content: "LABORATUVAR TELEMETRİ RAPORU"; font-family: "IBM Plex Sans"; font-size: 7.5pt; color: #64748b; }
+    @top-right { content: "PROTOKOL: LAB-2026-8841"; font-family: "IBM Plex Mono"; font-size: 7.5pt; color: #0f172a; }
+    @bottom-right { content: "Sayfa " counter(page) " / " counter(pages); font-family: "IBM Plex Sans"; font-size: 7.5pt; color: #475569; }
+  }
+  * { box-sizing: border-box; }
+  body { font-family: "IBM Plex Sans", sans-serif; font-size: 8.5pt; color: #0f172a; margin: 0; }
+  .header { display: flex; justify-content: space-between; align-items: center; padding-bottom: 10px; border-bottom: 2px solid #0f172a; margin-bottom: 12px; }
+  .subject { display: flex; gap: 12px; align-items: center; }
+  .avatar { width: 54px; height: 54px; border-radius: 50%; object-fit: cover; border: 2px solid #be123c; }
+  .sc-label { font-variant: small-caps; font-size: 8.5pt; color: #64748b; letter-spacing: 0.4px; }
+  .seal { width: 48px; height: 48px; }
+  table.lab { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: 8pt; table-layout: fixed; }
+  table.lab th { background: #1e293b; color: #ffffff; padding: 5px 6px; text-align: left; border: 1px solid #1e293b; }
+  table.lab td { padding: 5px 6px; border: 1px solid #cbd5e1; vertical-align: middle; }
+  .ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pill-ok { display: inline-block; background: #dcfce7; color: #166534; font-weight: 700; font-size: 7pt; padding: 1px 6px; border-radius: 10px; }
+  .pill-hi { display: inline-block; background: #fee2e2; color: #991b1b; font-weight: 700; font-size: 7pt; padding: 1px 6px; border-radius: 10px; }
+  .range-bar { position: relative; height: 8px; border-radius: 4px; background: linear-gradient(90deg, #3b82f6, #10b981, #ef4444); }
+  .range-dot { position: absolute; top: -2px; width: 12px; height: 12px; border-radius: 50%; background: #0f172a; border: 2px solid #ffffff; }
+  .wave-box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; background: #ffffff; margin-bottom: 12px; }
+  pre { background: #0f172a; color: #e2e8f0; font-family: "IBM Plex Mono", monospace; font-size: 7.5pt; padding: 9px 11px; border-radius: 6px; white-space: pre-wrap; overflow-wrap: break-word; margin: 0 0 12px 0; }
+  .signoff { break-inside: avoid; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 14px; background: #f8fafc; display: flex; justify-content: space-between; align-items: center; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="subject">
+      <img class="avatar" src="${jpegUri}" alt="avatar">
+      <div>
+        <div class="sc-label">Doğrulanmış Sistem Örneği</div>
+        <strong style="font-size:12pt;">ARK-M3PRO-01 • İlyas Akın</strong><br>
+        <span style="font-size:7.8pt;color:#475569;">Tarih: 28.12.2026 • Motor: bloodpdf v1.0.0 (Zero-Import Wasm)</span>
+      </div>
+    </div>
+    <img class="seal" src="${alphaSeal}" alt="seal">
+  </div>
+  <table class="lab">
+    <thead>
+      <tr>
+        <th style="width:28%;">Parametre (Ellipsis Testi)</th>
+        <th style="width:14%;">Ölçüm</th>
+        <th style="width:16%;">Referans</th>
+        <th style="width:28%;">Görsel Aralık Barı</th>
+        <th style="width:14%;">Durum</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="ellipsis">Ortalama Chrome 159 SSIM Benzerlik Skoru</td>
+        <td style="font-family:'IBM Plex Mono',monospace;font-weight:700;">0.9772</td>
+        <td>0.950 – 1.000</td>
+        <td><div class="range-bar"><div class="range-dot" style="left:72%;"></div></div></td>
+        <td><span class="pill-ok">NORMAL</span></td>
+      </tr>
+      <tr>
+        <td class="ellipsis">Ortalama Piksel Mutlak Hatası (MAE / 255)</td>
+        <td style="font-family:'IBM Plex Mono',monospace;font-weight:700;">0.98</td>
+        <td>0.00 – 2.50</td>
+        <td><div class="range-bar"><div class="range-dot" style="left:38%;"></div></div></td>
+        <td><span class="pill-ok">OPTİMAL</span></td>
+      </tr>
+      <tr>
+        <td class="ellipsis">Sıcak Wasm e-Fatura Oluşturma Gecikmesi (ms)</td>
+        <td style="font-family:'IBM Plex Mono',monospace;font-weight:700;">4.79 ms</td>
+        <td>&lt; 15.0 ms</td>
+        <td><div class="range-bar"><div class="range-dot" style="left:28%;"></div></div></td>
+        <td><span class="pill-ok">HIZLI</span></td>
+      </tr>
+      <tr>
+        <td class="ellipsis">Çok Uzun Kırpılması Gereken Tek Satırlık Açıklama Metni Örneği 1234567890</td>
+        <td style="font-family:'IBM Plex Mono',monospace;font-weight:700;">940 KB</td>
+        <td>&lt; 1024 KB</td>
+        <td><div class="range-bar"><div class="range-dot" style="left:82%;"></div></div></td>
+        <td><span class="pill-hi">YAKIN</span></td>
+      </tr>
+    </tbody>
+  </table>
+  <div class="wave-box">
+    <strong style="font-size:8.5pt;">Vektör SVG Dalga Formu &amp; Gecikme Profili (50 Örnek)</strong>
+    <svg width="500" height="108" viewBox="0 0 500 108" style="display:block;margin-top:6px;">
+      <rect x="30" y="8" width="460" height="78" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+      <line x1="30" y1="28" x2="490" y2="28" stroke="#e2e8f0" stroke-width="1"/>
+      <line x1="30" y1="48" x2="490" y2="48" stroke="#e2e8f0" stroke-width="1"/>
+      <line x1="30" y1="68" x2="490" y2="68" stroke="#e2e8f0" stroke-width="1"/>
+      <polygon points="30,86 60,64 100,58 140,61 180,44 220,52 260,36 300,48 340,26 380,41 420,34 460,29 490,32 490,86" fill="#fda4af" opacity="0.45"/>
+      <polyline points="30,68 60,64 100,58 140,61 180,44 220,52 260,36 300,48 340,26 380,41 420,34 460,29 490,32" fill="none" stroke="#be123c" stroke-width="2"/>
+      <text x="4" y="14" font-size="7" fill="#64748b">10ms</text>
+      <text x="4" y="50" font-size="7" fill="#64748b">5ms</text>
+      <text x="4" y="86" font-size="7" fill="#64748b">0ms</text>
+      <text x="30" y="100" font-size="7.5" fill="#475569">t=0</text>
+      <text x="250" y="100" font-size="7.5" fill="#475569">t=25</text>
+      <text x="468" y="100" font-size="7.5" fill="#475569">t=50</text>
+    </svg>
+  </div>
+  <pre>SHA-256 Audit Digest (pre-wrap + overflow-wrap):
+cli_sha256  = e8b58e01aac072bdd5226523af2e1eee78de9cb5f941c8a07b2d4c1190fa12cd8810aa77bc99120044ff11223344556677889900aabbccddeeff
+wasm_sha256 = e8b58e01aac072bdd5226523af2e1eee78de9cb5f941c8a07b2d4c1190fa12cd8810aa77bc99120044ff11223344556677889900aabbccddeeff
+status      = VERIFIED_BIT_IDENTICAL (0 Wasm host imports)</pre>
+  <div class="signoff">
+    <div>
+      <strong style="font-size:9pt;">Elektronik Onay &amp; Vektör İmza</strong><br>
+      <span style="font-size:7.8pt;color:#475569;">Dr. / Baş Mühendis: İlyas Akın • 28.12.2026</span>
+    </div>
+    <svg width="140" height="44" viewBox="0 0 140 44">
+      <path d="M 8 34 C 18 8, 28 8, 32 30 C 36 14, 48 12, 54 28 C 60 16, 72 22, 82 24 C 95 26, 112 14, 132 22" fill="none" stroke="#0f172a" stroke-width="2" stroke-linecap="round"/>
+      <line x1="6" y1="39" x2="134" y2="39" stroke="#94a3b8" stroke-width="0.8"/>
+    </svg>
+  </div>
+</body>
+</html>`;
+
+  return [
+    {
+      id: 'report-a-annual-all-elements',
+      file: 'report-a-annual-all-elements.html',
+      name: 'Annual All-Elements Engineering Report',
+      fallbackHtml: reportAHtml,
+    },
+    {
+      id: 'report-b-image-catalog',
+      file: 'report-b-image-catalog.html',
+      name: 'Pure-Blood 6-Card Image Catalog',
+      fallbackHtml: reportBHtml,
+    },
+    {
+      id: 'report-c-telemetry-lab',
+      file: 'report-c-telemetry-lab.html',
+      name: 'Clinical & System Telemetry Lab Report',
+      fallbackHtml: reportCHtml,
+    },
+  ];
+}
+
+// ============================================================================
+// Group 4: 10 Targeted CSS 1:1 Parity Micro-Tests
 // ============================================================================
 
 function buildMicroTests() {
@@ -1568,7 +2049,21 @@ async function buildCorpus() {
     }
   }
 
-  // Group 3: 10 targeted CSS 1:1 parity micro-tests
+  // Group 3: 3 rich QA reports (external fixtures when present, programmatic fallbacks otherwise)
+  for (const r of buildRichQaFallbacks()) {
+    const fullPath = join(DEFAULT_RICH_QA_DIR, r.file);
+    const external = existsSync(fullPath);
+    cases.push({
+      id: r.id,
+      group: 'rich-qa',
+      name: external ? r.file : `${r.name} (fallback)`,
+      html: external ? readFileSync(fullPath, 'utf8') : r.fallbackHtml,
+      pageSize: 'A4',
+      landscape: false,
+    });
+  }
+
+  // Group 4: 10 targeted CSS 1:1 parity micro-tests
   for (const m of buildMicroTests()) {
     cases.push({
       ...m,
@@ -1669,6 +2164,7 @@ async function main() {
       const chromePdfPath = join(caseDir, 'chrome.pdf');
       writeFileSync(chromePdfPath, chromePdf);
       const chromePages = countPdfPages(chromePdf);
+      const chromeOsFallbackFonts = extractChromeOsFallbackFonts(chromePdf);
 
       // 2. Render with bloodpdf Wasm
       let wasmPdf = null;
@@ -1747,21 +2243,26 @@ async function main() {
 
       writeFileSync(bloodPdfPath, bloodPdf);
 
-      // 4. Rasterize pages via pdftoppm
+      // 4. Rasterize pages via pdftoppm (and capture ALL Poppler stderr warnings/errors)
       const minPages = Math.min(chromePages, bloodPages);
       const sampled = selectSamplePages(minPages, Boolean(tc.sampleStress));
-      const chromePngs = rasterizePages(
+      const chromeRast = rasterizePages(
         chromePdfPath,
         join(tempWork, `${tc.id}-c`),
         opts.dpi,
         sampled
       );
-      const bloodPngs = rasterizePages(
+      const bloodRast = rasterizePages(
         bloodPdfPath,
         join(tempWork, `${tc.id}-b`),
         opts.dpi,
         sampled
       );
+      const chromePngs = chromeRast.pages;
+      const bloodPngs = bloodRast.pages;
+      const chromePopplerWarnings = chromeRast.warnings;
+      const bloodPopplerWarnings = bloodRast.warnings;
+      const popplerOk = bloodPopplerWarnings.length === 0;
 
       const pageMetrics = [];
       const compareCount = Math.min(chromePngs.length, bloodPngs.length);
@@ -1798,6 +2299,10 @@ async function main() {
         chromePages,
         bloodPages,
         pageMatch: chromePages === bloodPages,
+        popplerOk,
+        bloodPopplerWarnings,
+        chromePopplerWarnings,
+        chromeOsFallbackFonts,
         cliWasmMatch,
         wasmError,
         cliError,
@@ -1809,6 +2314,12 @@ async function main() {
         avgRmse: avg('rmse'),
         avgDiffPct24: avg('diffPct24'),
         avgDiffPct8: avg('diffPct8'),
+        totalDiffPxAny: pageMetrics.reduce((s, p) => s + p.diffPxAny, 0),
+        totalDiffPx24: pageMetrics.reduce((s, p) => s + p.diffPx24, 0),
+        maxChannelDiff: pageMetrics.length
+          ? Math.max(...pageMetrics.map((p) => p.maxChannelDiff))
+          : 0,
+        anyDimMismatch: pageMetrics.some((p) => p.dimMismatch),
         pages: pageMetrics,
       };
       results.push(summary);
@@ -1827,13 +2338,28 @@ async function main() {
         p1 && p1.topDeltaPx !== null
           ? `dTop=${p1.topDeltaPx >= 0 ? '+' : ''}${p1.topDeltaPx} dBot=${p1.bottomDeltaPx >= 0 ? '+' : ''}${p1.bottomDeltaPx}`
           : '';
+      const statusTag = !summary.pageMatch ? 'PG! ' : !popplerOk ? 'POP!' : 'OK  ';
+      const popTag = !popplerOk ? ` [POPPLER WARN(${bloodPopplerWarnings.length}): ${bloodPopplerWarnings[0]}]` : '';
       log(
-        `${summary.pageMatch ? 'OK  ' : 'PG! '} ${tc.id.padEnd(28)} ${pgTag.padEnd(10)} SSIM=${summary.avgSsim.toFixed(4)} (min ${summary.minSsim.toFixed(4)}) MAE=${summary.avgMae.toFixed(2).padStart(5)} diff24=${summary.avgDiffPct24.toFixed(2).padStart(6)}% ${cliTag.padEnd(9)} ${deltaTag}${wasmError ? ` [WASM ERR: ${wasmError}]` : ''}`
+        `${statusTag} ${tc.id.padEnd(28)} ${pgTag.padEnd(10)} SSIM=${summary.avgSsim.toFixed(4)} (min ${summary.minSsim.toFixed(4)}) MAE=${summary.avgMae.toFixed(2).padStart(5)} diff24=${summary.avgDiffPct24.toFixed(2).padStart(6)}% ${cliTag.padEnd(9)} ${deltaTag}${popTag}${wasmError ? ` [WASM ERR: ${wasmError}]` : ''}`
       );
     }
 
     const totalCases = results.length;
     const pageMatches = results.filter((r) => r.pageMatch).length;
+    const popplerClean = results.filter((r) => r.popplerOk !== false).length;
+    const totalBloodPopplerWarnings = results.reduce(
+      (s, r) => s + (r.bloodPopplerWarnings ? r.bloodPopplerWarnings.length : 0),
+      0
+    );
+    const totalChromePopplerWarnings = results.reduce(
+      (s, r) => s + (r.chromePopplerWarnings ? r.chromePopplerWarnings.length : 0),
+      0
+    );
+    const totalChromeOsFallbacks = results.reduce(
+      (s, r) => s + (r.chromeOsFallbackFonts ? r.chromeOsFallbackFonts.length : 0),
+      0
+    );
     const cliMatches = results.filter((r) => r.cliWasmMatch === true).length;
     const cliChecked = results.filter((r) => r.cliWasmMatch !== null).length;
     const validResults = results.filter((r) => r.pages.length > 0);
@@ -1860,6 +2386,10 @@ async function main() {
       totals: {
         cases: totalCases,
         pageMatches,
+        popplerClean,
+        bloodPopplerWarnings: totalBloodPopplerWarnings,
+        chromePopplerWarnings: totalChromePopplerWarnings,
+        chromeOsFallbackFonts: totalChromeOsFallbacks,
         cliWasmMatches: cliMatches,
         cliWasmChecked: cliChecked,
         overallSsim,
@@ -1871,14 +2401,21 @@ async function main() {
 
     writeFileSync(join(opts.outDir, 'report.json'), JSON.stringify(report, null, 2), 'utf8');
 
-    log('─'.repeat(108));
+    log('─'.repeat(118));
     log(
-      `SUMMARY: ${pageMatches}/${totalCases} exact page-count matches | CLI===Wasm ${cliMatches}/${cliChecked} | Mean SSIM=${overallSsim.toFixed(4)} | Mean MAE=${overallMae.toFixed(2)} | Mean Diff(>24)=${overallDiff24.toFixed(2)}%`
+      `SUMMARY: ${pageMatches}/${totalCases} exact page-count matches | CLI===Wasm ${cliMatches}/${cliChecked} | Poppler clean ${popplerClean}/${totalCases} (${totalBloodPopplerWarnings} blood warn, ${totalChromePopplerWarnings} chrome warn) | Chrome OS font fallbacks: ${totalChromeOsFallbacks} | Mean SSIM=${overallSsim.toFixed(4)} | Mean MAE=${overallMae.toFixed(2)} | Mean Diff(>24)=${overallDiff24.toFixed(2)}%`
     );
     log(`Report saved: ${join(opts.outDir, 'report.json')}`);
 
     if (opts.json) {
       process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    }
+
+    if (totalBloodPopplerWarnings > 0) {
+      console.error(
+        `Poppler warning gate failed: ${totalCases - popplerClean} case(s) emitted ${totalBloodPopplerWarnings} Poppler warning(s)/error(s) on bloodpdf.pdf`
+      );
+      process.exitCode = 1;
     }
 
     if (opts.ci) {

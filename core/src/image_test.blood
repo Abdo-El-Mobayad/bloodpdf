@@ -659,3 +659,69 @@ test "jpeg adobe app14 cmyk invert_cmyk detection" {
     assert d3.color_space == ImageColorSpace.DeviceRGB
     assert !d3.invert_cmyk
 }
+
+test "png rgba transparent border rgb edge bleed matches skia pdf" {
+    // 4x4 RGBA PNG: only pixel (2, 2) is crimson (200, 16, 46, a=210); all others are (0, 0, 0, 0)
+    let raw: Vec<u8> = []
+    for y in 0u64..4u64 {
+        raw.push(0u8) // Filter None
+        for x in 0u64..4u64 {
+            if x == 2 && y == 2 {
+                raw.push(200u8); raw.push(16u8); raw.push(46u8); raw.push(210u8)
+            } else {
+                raw.push(0u8); raw.push(0u8); raw.push(0u8); raw.push(0u8)
+            }
+        }
+    }
+    let empty: Vec<u8> = []
+    let png = img_test_make_png(4, 4, 8, 6, empty.view_of(), empty.view_of(), raw.view_of())
+    let img = try { decode_png(42, png.view_of())? } catch { PdfError { .. } => { assert false; return } }
+
+    // 8-connected neighbor (1, 1) of (2, 2) bleeds crimson RGB while keeping alpha == 0
+    let p11 = (1u64 * 4u64 + 1u64) * 3u64
+    assert img.alpha[5] == 0u8
+    assert img.data[p11] == 200u8 && img.data[p11 + 1] == 16u8 && img.data[p11 + 2] == 46u8
+
+    // Distant transparent pixel (0, 0) stays (0, 0, 0, a=0)
+    assert img.alpha[0] == 0u8
+    assert img.data[0] == 0u8 && img.data[1] == 0u8 && img.data[2] == 0u8
+
+    // Center pixel (2, 2) stays exact (200, 16, 46, a=210)
+    let p22 = (2u64 * 4u64 + 2u64) * 3u64
+    assert img.alpha[10] == 210u8
+    assert img.data[p22] == 200u8 && img.data[p22 + 1] == 16u8 && img.data[p22 + 2] == 46u8
+}
+
+test "png gAMA chunk converts power-law gamma to sRGB unless sRGB chunk present" {
+    // 2x1 RGB PNG with dark value 12 and bright value 255
+    let raw: Vec<u8> = [0, 12, 32, 128, 0, 255, 64]
+    let zdata = zlib_compress(raw.view_of())
+    let empty: Vec<u8> = []
+    let sig: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+    let ihdr: Vec<u8> = [0, 0, 0, 2, 0, 0, 0, 1, 8, 2, 0, 0, 0]
+    // gAMA = 45455 (0x0000B18F -> gamma 2.2)
+    let gama: Vec<u8> = [0x00, 0x00, 0xB1, 0x8F]
+
+    // 1. With gAMA(45455) only: dark pixel 12 -> 4 (pure gamma 2.2 -> sRGB linear toe), 0 -> 0, 255 -> 255
+    let p1 = std.bytes.Bytes.new()
+    for i in 0u64..8u64 { p1.push_byte(sig[i]) }
+    img_test_push_chunk(mut p1, "IHDR", ihdr.view_of())
+    img_test_push_chunk(mut p1, "gAMA", gama.view_of())
+    img_test_push_chunk(mut p1, "IDAT", zdata.view_of())
+    img_test_push_chunk(mut p1, "IEND", empty.view_of())
+    let img1 = try { decode_png(50, p1.view_of())? } catch { PdfError { .. } => { assert false; return } }
+    assert img1.data[0] == 4u8 && img1.data[1] == 26u8 && img1.data[2] == 129u8
+    assert img1.data[3] == 0u8 && img1.data[4] == 255u8
+
+    // 2. With sRGB chunk present, sRGB overrides gAMA -> pixel values preserved verbatim
+    let srgb_chunk: Vec<u8> = [0u8]
+    let p2 = std.bytes.Bytes.new()
+    for i in 0u64..8u64 { p2.push_byte(sig[i]) }
+    img_test_push_chunk(mut p2, "IHDR", ihdr.view_of())
+    img_test_push_chunk(mut p2, "sRGB", srgb_chunk.view_of())
+    img_test_push_chunk(mut p2, "gAMA", gama.view_of())
+    img_test_push_chunk(mut p2, "IDAT", zdata.view_of())
+    img_test_push_chunk(mut p2, "IEND", empty.view_of())
+    let img2 = try { decode_png(51, p2.view_of())? } catch { PdfError { .. } => { assert false; return } }
+    assert img2.data[0] == 12u8 && img2.data[1] == 32u8 && img2.data[2] == 128u8
+}

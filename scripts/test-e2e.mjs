@@ -1150,8 +1150,8 @@ async function main() {
       // 3. Verify mixed Portrait A4 & Named Landscape A4 /MediaBox in the same document!
       const boxes = extractMediaBoxes(wasmPdf);
       assert.equal(boxes.length, wasmRes.pageCount);
-      const hasPortrait = boxes.some((b) => Math.abs(b[2] - 595.28) < 0.2 && Math.abs(b[3] - 841.89) < 0.2);
-      const hasLandscape = boxes.some((b) => Math.abs(b[2] - 841.89) < 0.2 && Math.abs(b[3] - 595.28) < 0.2);
+      const hasPortrait = boxes.some((b) => Math.abs(b[2] - 595.28) < 0.5 && Math.abs(b[3] - 841.89) < 0.5);
+      const hasLandscape = boxes.some((b) => Math.abs(b[2] - 841.89) < 0.5 && Math.abs(b[3] - 595.28) < 0.5);
       assert.ok(hasPortrait, 'Kitchen-sink must contain portrait A4 pages');
       assert.ok(hasLandscape, 'Kitchen-sink named @page wide-appendix must emit landscape A4 MediaBox');
 

@@ -203,12 +203,13 @@ test "word wrapping exact measurement kerning letter and word spacing" {
     assert ls_lines[0].text == "A"
     assert ls_lines[1].text == "V"
 
-    // Courier with letter_spacing = 2pt: "abcd" = 4*6 + 3*2 = 30pt exact
+    // Courier with letter_spacing = 2pt (Blink ShapeResult::ApplySpacing applies after EVERY glyph):
+    // "abcd" = 4*6 + 4*2 = 32pt exact
     let cs = ComputedStyle.default()
     cs.letter_spacing = 2.0
-    let c_lines = wrap_text(reg, 8, "abcd", 10.0, 30.0, cs)
+    let c_lines = wrap_text(reg, 8, "abcd", 10.0, 32.0, cs)
     assert c_lines.len() == 1
-    assert std.f64.abs(c_lines[0].width - 30.0) < 0.01
+    assert std.f64.abs(c_lines[0].width - 32.0) < 0.01
 
     // Word spacing pushes second word onto next line
     let ws = ComputedStyle.default()
@@ -455,7 +456,7 @@ test "text decoration underline line-through overline positions and edge cases" 
     }
     assert oy < ly && ly < 100.0 && 100.0 < uy
 
-    // Tiny font clamps decoration stroke thickness to minimum 0.5pt
+    // Tiny font clamps decoration stroke thickness to Blink minimum 1 CSS px (0.75pt)
     let tiny_st = ComputedStyle.default()
     tiny_st.text_underline = true
     let tiny_run = TextRun {
@@ -465,7 +466,7 @@ test "text decoration underline line-through overline positions and edge cases" 
     let tiny_cmds = build_text_decoration_commands(tiny_run, tiny_st, m)
     assert tiny_cmds.len() == 1
     match tiny_cmds[0] {
-        DrawCommand.DrawLine { width, .. } => assert std.f64.abs(width - 0.5) < 0.001
+        DrawCommand.DrawLine { width, .. } => assert std.f64.abs(width - 0.75) < 0.001
         _ => assert false
     }
 }
@@ -497,19 +498,31 @@ test "text transform lang tr az turkish i I and german sharp s" {
 }
 
 test "font variant small-caps segmentation and shaping" {
+    // Exact Blink lroundf(size_px * 0.7) * 0.75: 10pt (13.33px) -> 9px (6.75pt), 8.5pt (11.33px) -> 8px (6.0pt)
+    assert std.f64.abs(blink_small_caps_size_pt(8.5) - 6.0) < 0.001
+    assert std.f64.abs(blink_small_caps_size_pt(10.0) - 6.75) < 0.001
+    assert std.f64.abs(blink_small_caps_size_pt(12.0) - 8.25) < 0.001
+    assert std.f64.abs(blink_small_caps_size_pt(16.0) - 11.25) < 0.001
+    assert std.f64.abs(blink_small_caps_size_pt(20.0) - 14.25) < 0.001
+
     let segs = split_small_caps_segments("Hello World 123", 10.0, "")
     assert segs.len() == 5
     assert segs[0].text == "H" && !segs[0].is_small_cap && std.f64.abs(segs[0].font_size - 10.0) < 0.001
-    assert segs[1].text == "ELLO" && segs[1].is_small_cap && std.f64.abs(segs[1].font_size - 7.8) < 0.001
+    assert segs[1].text == "ELLO" && segs[1].is_small_cap && std.f64.abs(segs[1].font_size - 6.75) < 0.001
     assert segs[2].text == " W" && !segs[2].is_small_cap
     assert segs[3].text == "ORLD" && segs[3].is_small_cap
     assert segs[4].text == " 123" && !segs[4].is_small_cap
 
-    // Turkish lang="tr" small-caps uppercases 'i' -> 'İ'
-    let tr_segs = split_small_caps_segments("İli", 10.0, "tr")
+    // Turkish lang="tr" small-caps uppercases 'i' -> 'İ', 'ğ' -> 'Ğ', 'ı' -> 'I', 'ş' -> 'Ş'
+    let tr_segs = split_small_caps_segments("Doğrulanmış", 8.5, "tr")
     assert tr_segs.len() == 2
-    assert tr_segs[0].text == "İ" && !tr_segs[0].is_small_cap
-    assert tr_segs[1].text == "Lİ" && tr_segs[1].is_small_cap
+    assert tr_segs[0].text == "D" && !tr_segs[0].is_small_cap && std.f64.abs(tr_segs[0].font_size - 8.5) < 0.001
+    assert tr_segs[1].text == "OĞRULANMIŞ" && tr_segs[1].is_small_cap && std.f64.abs(tr_segs[1].font_size - 6.0) < 0.001
+
+    let tr_i_segs = split_small_caps_segments("İli", 10.0, "tr")
+    assert tr_i_segs.len() == 2
+    assert tr_i_segs[0].text == "İ" && !tr_i_segs[0].is_small_cap
+    assert tr_i_segs[1].text == "Lİ" && tr_i_segs[1].is_small_cap
 
     // Shaping produces monotonically increasing x coordinates
     let reg = FontRegistry.new()
@@ -518,7 +531,7 @@ test "font variant small-caps segmentation and shaping" {
     assert std.f64.abs(runs[0].x - 20.0) < 0.001
     assert runs[1].x > runs[0].x
     assert std.f64.abs(runs[0].font_size - 10.0) < 0.001
-    assert std.f64.abs(runs[1].font_size - 7.8) < 0.001
+    assert std.f64.abs(runs[1].font_size - 6.75) < 0.001
 }
 
 test "direction rtl bidi visual reordering and bracket mirroring" {
@@ -618,4 +631,40 @@ test "wrap_text overflow-wrap break-word keeps 200-char unbroken url strictly wi
         joined.push_str(l.text)
     }
     assert joined.into_str_lossy() == url
+}
+
+test "blink 1:1 text-decoration underline line-through overline positions at 11pt" {
+    let m = FontMetrics {
+        units_per_em: 1000, ascent: 1025, descent: -275, line_gap: 0,
+        cap_height: 698, x_height: 516, italic_angle: 0.0,
+        bbox_min_x: -260, bbox_min_y: -245, bbox_max_x: 2160, bbox_max_y: 1119,
+        flags: 32, stem_v: 80, underline_position: -95, underline_thickness: 60
+    }
+    let st = ComputedStyle.default()
+    st.text_underline = true
+    st.text_line_through = true
+    st.text_overline = true
+    let run = TextRun {
+        x: 39.75, y: 369.75, font_id: 14, font_size: 10.995, color: Color.black(),
+        text: "Test", gids: [], letter_spacing: 0.0, word_spacing: 0.0, width: 50.0
+    }
+    let cmds = build_text_decoration_commands(run, st, m)
+    assert cmds.len() == 3
+    // At 11pt (14.66px), Chrome emits h=1px (0.75pt):
+    // underline center = y + 1.5px (+1.125pt), line-through = y - 5.5px (-4.125pt), overline = y - 15.5px (-11.625pt)
+    match cmds[0] {
+        DrawCommand.DrawLine { y1, width, .. } => {
+            assert std.f64.abs(width - 0.75) < 0.001
+            assert std.f64.abs(y1 - (369.75 + 1.125)) < 0.001
+        }
+        _ => assert false
+    }
+    match cmds[1] {
+        DrawCommand.DrawLine { y1, .. } => assert std.f64.abs(y1 - (369.75 - 4.125)) < 0.001
+        _ => assert false
+    }
+    match cmds[2] {
+        DrawCommand.DrawLine { y1, .. } => assert std.f64.abs(y1 - (369.75 - 11.625)) < 0.001
+        _ => assert false
+    }
 }

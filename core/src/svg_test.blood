@@ -783,3 +783,31 @@ test "svg text tspan preserves collapsed boundary whitespace between spans" {
     }
     assert line3.into_str_lossy() == "AB"
 }
+
+test "svg line never fills even without fill none attribute" {
+    let markup = """
+    <svg viewBox="0 0 200 100" overflow="visible">
+      <line x1="10" y1="20" x2="90" y2="20" stroke="#94a3b8" stroke-width="1" stroke-dasharray="4 3"/>
+      <circle cx="140" cy="50" r="20" fill="#be123c" fill-opacity="0.85" stroke="#0f172a" stroke-width="2"/>
+    </svg>
+    """
+    let reg = FontRegistry.new()
+    let cmds = render_svg_str(markup, Rect { x: 0.0, y: 0.0, w: 200.0, h: 100.0 }, mut reg, Color.black())
+    assert cmds.len() == 2
+    match cmds[0] {
+        DrawCommand.DrawPath { path } => {
+            assert path.fill_color.is_none()
+            assert path.stroke_color.is_some()
+        }
+        _ => assert false
+    }
+    match cmds[1] {
+        DrawCommand.DrawPath { path } => {
+            assert path.fill_color.is_some()
+            assert path.stroke_color.is_some()
+            assert svg_test_near(path.fill_opacity, 0.85)
+            assert svg_test_near(path.stroke_opacity, 1.0)
+        }
+        _ => assert false
+    }
+}

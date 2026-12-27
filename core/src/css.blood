@@ -3884,7 +3884,7 @@ pub fn ua_stylesheet() -> Stylesheet {
         legend { display: block; font-weight: bold; padding: 0 4pt; }
         summary { display: block; font-weight: bold; }
         blockquote { display: block; margin: 1em 40px; }
-        hr { display: block; border: 1px inset #808080; margin: 0.5em 0; }
+        hr { display: block; border-top: 1px solid #9a9a9a; border-right: 1px solid #eeeeee; border-bottom: 1px solid #eeeeee; border-left: 1px solid #9a9a9a; margin: 0.5em 0; }
         ul, ol { display: block; margin: 1em 0; padding-left: 40px; }
         ul ul, ol ul, ul ol, ol ol { margin-top: 0; margin-bottom: 0; }
         ul { list-style-type: disc; }
@@ -3897,8 +3897,8 @@ pub fn ua_stylesheet() -> Stylesheet {
         ol[type="I"] { list-style-type: upper-roman; }
         ol[type="1"] { list-style-type: decimal; }
         li { display: list-item; }
-        dl, dt, dd { display: block; }
-        dt { font-weight: bold; }
+        dl { display: block; margin: 1em 0; }
+        dt, dd { display: block; }
         dd { margin-left: 40px; }
         pre { display: block; font-family: monospace; white-space: pre; margin: 1em 0; }
         code, kbd, samp, tt { font-family: monospace; }
@@ -3913,15 +3913,21 @@ pub fn ua_stylesheet() -> Stylesheet {
         small { font-size: 0.8333em; }
         sub { font-size: 0.8333em; vertical-align: sub; }
         sup { font-size: 0.8333em; vertical-align: super; }
-        a { color: #1d4ed8; text-decoration: underline; }
+        a { color: #0000ee; text-decoration: underline; }
         input, textarea, select, button { display: inline-block; font-family: sans-serif; font-size: 10pt; }
+        input[type="checkbox"] { width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0; border: none; }
+        input[type="radio"] { width: 13px; height: 13px; margin: 3px 3px 0px 5px; padding: 0; border: none; }
         button, input[type="button"], input[type="submit"], input[type="reset"] {
             padding: 3pt 8pt; border: 1px solid #94a3b8; background-color: #f1f5f9; border-radius: 3pt;
         }
-        input[type="text"], input[type="password"], input[type="email"], input[type="number"], input[type="search"], input[type="url"], input[type="date"], textarea, select {
+        input[type="text"], input[type="password"], input[type="email"], input[type="number"], input[type="search"], input[type="url"], input[type="date"], textarea {
             padding: 3pt 6pt; border: 1px solid #cbd5e1; background-color: #ffffff; border-radius: 2pt;
         }
-        progress, meter { display: inline-block; width: 120pt; height: 10pt; }
+        select {
+            font-size: 10pt; padding: 0 2px; border: 1px solid #767676; background-color: #ffffff; border-radius: 2px; height: 22px;
+        }
+        progress { display: inline-block; width: 10em; height: 1em; }
+        meter { display: inline-block; width: 10em; height: 1em; }
         table { display: table; border-collapse: separate; border-spacing: 0; }
         thead { display: table-header-group; }
         tbody { display: table-row-group; }

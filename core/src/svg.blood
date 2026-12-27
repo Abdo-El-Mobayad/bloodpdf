@@ -1443,6 +1443,7 @@ priv fn svg_emit_shape(
     ops: Vec<PathOp>,
     st: SvgState,
     defs: SvgDefs,
+    allow_fill: bool,
     mut cmds: Vec<DrawCommand>,
 ) {
     if ops.is_empty() || !st.visible || st.opacity <= 0.0 {
@@ -1452,12 +1453,12 @@ priv fn svg_emit_shape(
     let fill_alpha = st.opacity * st.fill_opacity
     let stroke_alpha = st.opacity * st.stroke_opacity
 
-    let fill_color: Option<Color> = if st.fill.has_color && !st.fill.color.is_transparent() && fill_alpha > 0.0 {
+    let fill_color: Option<Color> = if allow_fill && st.fill.has_color && !st.fill.color.is_transparent() && fill_alpha > 0.0 {
         .Some(st.fill.color)
     } else {
         .None
     }
-    let fill_gradient: Option<LinearGradient> = if !st.fill.gradient_id.is_empty() && fill_alpha > 0.0 {
+    let fill_gradient: Option<LinearGradient> = if allow_fill && !st.fill.gradient_id.is_empty() && fill_alpha > 0.0 {
         if defs.linear_grads.get_view(st.fill.gradient_id) is .Some(g) {
             .Some(LinearGradient { angle_deg: g.angle_deg, stops: g.stops.clone(), repeating: g.repeating })
         } else {
@@ -1466,7 +1467,7 @@ priv fn svg_emit_shape(
     } else {
         .None
     }
-    let fill_radial_gradient: Option<RadialGradient> = if !st.fill.gradient_id.is_empty()
+    let fill_radial_gradient: Option<RadialGradient> = if allow_fill && !st.fill.gradient_id.is_empty()
         && fill_gradient.is_none() && fill_alpha > 0.0
     {
         if defs.radial_grads.get_view(st.fill.gradient_id) is .Some(rg) {
@@ -1493,7 +1494,9 @@ priv fn svg_emit_shape(
         .None
     }
 
-    if fill_color.is_none() && fill_gradient.is_none() && fill_radial_gradient.is_none() && stroke_color.is_none() {
+    let has_fill = fill_color.is_some() || fill_gradient.is_some() || fill_radial_gradient.is_some()
+    let has_stroke = stroke_color.is_some()
+    if !has_fill && !has_stroke {
         return
     }
 
@@ -1631,7 +1634,7 @@ priv fn svg_render_element(
         || tag == "line" || tag == "polygon" || tag == "polyline"
     {
         let ops = svg_extract_shape_ops(node, tag, vb_w, vb_h, st.font_size)
-        svg_emit_shape(ops, st, defs, mut cmds)
+        svg_emit_shape(ops, st, defs, tag != "line", mut cmds)
     } else if tag == "text" {
         let ux = if svg_get_attr_ci(node, "x") is .Some(s) { svg_parse_length(s, vb_w, st.font_size) ?? 0.0 } else { 0.0 }
         let uy = if svg_get_attr_ci(node, "y") is .Some(s) { svg_parse_length(s, vb_h, st.font_size) ?? 0.0 } else { 0.0 }

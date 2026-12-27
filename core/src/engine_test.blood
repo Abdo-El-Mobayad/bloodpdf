@@ -437,7 +437,7 @@ test "engine landscape vs portrait MediaBox dimensions" {
 
     let html_css_land = "<!doctype html><html><head><style>@page { size: A4 landscape; }</style></head><body><p>CSS Land</p></body></html>"
     let res_cl = render_html_to_pdf(html_css_land, opts_p)
-    assert engine_test_bytes_contains_ascii(res_cl.pdf_bytes.view_of(), "/MediaBox [0 0 841.89 595.28]")
+    assert engine_test_bytes_contains_ascii(res_cl.pdf_bytes.view_of(), "/MediaBox [0 0 841.92 594.96]")
 }
 
 test "engine custom RenderOptions margins are applied and overridden by @page" {
@@ -451,14 +451,15 @@ test "engine custom RenderOptions margins are applied and overridden by @page" {
 
     let html_no_at = "<!doctype html><html><head><style>body { margin: 0; } #box { width: 50pt; height: 20pt; background: #111111; }</style></head><body><div id=\"box\"></div></body></html>"
     let r_opt = render_html_to_pdf(html_no_at, opts)
-    // Blink snaps @page margins to integer CSS px: 100pt (133.33px) -> 133px (99.75pt); PDF y = 841.89 - 119.75 = 722.14
-    assert engine_test_bytes_contains_ascii(r_opt.pdf_bytes.view_of(), "99.75 722.14 50 20 re")
+    // Blink ToPixelSnappedRect snaps margins & box edges to integer CSS px:
+    // x=100pt->133px (99.75pt), x+w=149.75pt->200px (150pt, w=50.25pt); y=99.75pt, y+h=119.75pt->160px (120pt, h=20.25pt); PDF y = 841.89 - 120 = 721.89
+    assert engine_test_bytes_contains_ascii(r_opt.pdf_bytes.view_of(), "99.75 721.89 50.25 20.25 re")
 
-    // 2. With @page { margin: 20pt; }, @page overrides custom RenderOptions margins!
+    // 2. With @page { margin: 20pt; }, @page overrides custom RenderOptions margins (300-DPI A4 H=841.92pt)!
     let html_with_at = "<!doctype html><html><head><style>@page { margin: 20pt; } body { margin: 0; } #box { width: 50pt; height: 20pt; background: #111111; }</style></head><body><div id=\"box\"></div></body></html>"
     let r_at = render_html_to_pdf(html_with_at, opts)
-    // Blink snaps 20pt (26.67px) -> 27px (20.25pt); PDF y = 841.89 - 40.25 = 801.64
-    assert engine_test_bytes_contains_ascii(r_at.pdf_bytes.view_of(), "20.25 801.64 50 20 re")
+    // Blink snaps 20pt->27px (20.25pt), x+w=70.25pt->94px (70.5pt, w=50.25pt), y+h=40.25pt->54px (40.5pt, h=20.25pt); PDF y = 841.92 - 40.5 = 801.42
+    assert engine_test_bytes_contains_ascii(r_at.pdf_bytes.view_of(), "20.25 801.42 50.25 20.25 re")
 }
 
 test "engine strict byte-for-byte determinism across 3 complex multi-page runs" {
@@ -625,8 +626,9 @@ test "engine wave2 ua cascade does not override author rules without important" 
     let opts = RenderOptions.default()
     opts.compress = false
     let res = render_html_to_pdf(html, opts)
-    // Author h1 margin:0 beats UA h1 margin-top/bottom -> box starts right at Blink-snapped 40pt (53px=39.75pt; pdf y = 841.89 - 59.75 = 782.14)
-    assert engine_test_bytes_contains_ascii(res.pdf_bytes.view_of(), "39.75 782.14 ")
+    // Author h1 margin:0 beats UA h1 margin-top/bottom -> box starts at Blink-snapped 40pt (53px=39.75pt),
+    // height 20pt snaps bottom edge 59.75pt->80px (60pt); pdf y = 841.92 - 60 = 781.92
+    assert engine_test_bytes_contains_ascii(res.pdf_bytes.view_of(), "39.75 781.92 ")
 }
 
 test "engine wave2 text-decoration styles wavy double dashed dotted render cleanly" {
@@ -710,7 +712,7 @@ test "engine wave2 full html5 css3 conformance kitchen sink deterministic pdf" {
     assert r1.page_count == 2u32
     assert engine_test_bytes_equal(r1.pdf_bytes.view_of(), r2.pdf_bytes.view_of())
     assert engine_test_bytes_contains_ascii(r1.pdf_bytes.view_of(), "/ShadingType 3")
-    assert engine_test_bytes_contains_ascii(r1.pdf_bytes.view_of(), "/MediaBox [0 0 841.89 595.28]")
+    assert engine_test_bytes_contains_ascii(r1.pdf_bytes.view_of(), "/MediaBox [0 0 841.92 594.96]")
     assert engine_test_bytes_contains_ascii(r1.pdf_bytes.view_of(), "Form Controls")
     assert engine_test_bytes_contains_ascii(r1.pdf_bytes.view_of(), "Bottom Caption")
     assert engine_test_bytes_contains_ascii(r1.pdf_bytes.view_of(), "%%EOF")

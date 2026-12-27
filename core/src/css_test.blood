@@ -1692,3 +1692,51 @@ test "css overflow-wrap word-wrap word-break parsing inheritance and malformed p
     assert st.styles[css_find_id(dom, "ww_in").to_u64()].overflow_wrap_break
     assert st.styles[css_find_id(dom, "wb").to_u64()].overflow_wrap_break
 }
+
+test "ua stylesheet blink 1:1 form control defaults" {
+    let html = """
+        <html><body style="font-size: 9pt;">
+            <input id="cb" type="checkbox" checked>
+            <input id="rd" type="radio" checked>
+            <progress id="pg" value="97" max="100"></progress>
+            <meter id="mt" value="0.98" min="0" max="1"></meter>
+            <select id="sl"><option>2026 Q4</option></select>
+            <dl id="dl"><dt id="dt">T</dt><dd id="dd">D</dd></dl>
+            <hr id="hr">
+            <a id="lnk" href="https://example.com">link</a>
+        </body></html>
+    """
+    let dom = parse_html(html)
+    let st = compute_styles(dom, parse_stylesheet(""), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+
+    let cb = st.styles[css_find_id(dom, "cb").to_u64()].clone()
+    assert css_test_approx(cb.width.resolve(0.0), 9.75)  // 13px = 9.75pt
+    assert css_test_approx(cb.height.resolve(0.0), 9.75)
+    assert css_test_approx(cb.margin_left.resolve(0.0), 3.0) // 4px = 3pt
+
+    let rd = st.styles[css_find_id(dom, "rd").to_u64()].clone()
+    assert css_test_approx(rd.width.resolve(0.0), 9.75)
+    assert css_test_approx(rd.margin_left.resolve(0.0), 3.75) // 5px = 3.75pt
+    assert css_test_approx(rd.margin_bottom.resolve(0.0), 0.0)
+
+    let pg = st.styles[css_find_id(dom, "pg").to_u64()].clone()
+    assert css_test_approx(pg.width.resolve(0.0), 90.0)  // 10em at 9pt
+    assert css_test_approx(pg.height.resolve(0.0), 9.0)  // 1em at 9pt
+
+    let sl = st.styles[css_find_id(dom, "sl").to_u64()].clone()
+    assert css_test_approx(sl.font_size, 10.0)           // Blink UA 13.333px = 10pt
+    assert css_test_approx(sl.height.resolve(0.0), 16.5) // 22px = 16.5pt
+    assert sl.border_top.color == Color.rgb(118, 118, 118) // #767676
+
+    let dl = st.styles[css_find_id(dom, "dl").to_u64()].clone()
+    assert css_test_approx(dl.margin_top.resolve(0.0), 9.0) // 1em
+    let dt = st.styles[css_find_id(dom, "dt").to_u64()].clone()
+    assert dt.font_weight == 400
+
+    let hr = st.styles[css_find_id(dom, "hr").to_u64()].clone()
+    assert hr.border_top.color == Color.rgb(154, 154, 154)    // #9a9a9a
+    assert hr.border_bottom.color == Color.rgb(238, 238, 238) // #eeeeee
+
+    let lnk = st.styles[css_find_id(dom, "lnk").to_u64()].clone()
+    assert lnk.color == Color.rgb(0, 0, 238) // Blink UA #0000ee
+}

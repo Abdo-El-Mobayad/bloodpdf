@@ -107,21 +107,35 @@ priv fn resolve_line_height_for_font(fonts: FontRegistry, font_id: u32, s: Compu
     if s.line_height_is_normal {
         fonts.normal_line_height_pt(font_id, s.font_size)
     } else if fonts.is_truetype(font_id) {
-        blink_layout_unit_pt(s.resolved_line_height())
+        if s.line_height_is_mult {
+            // Exact Blink ComputedStyle::ComputedLineHeightAsFixed:
+            // fs_lu = LayoutUnit::FromFloatRound(font_size_px), lh_lu = LayoutUnit(factor * fs_lu)
+            let fs_lu = std.f64.floor(s.font_size * (96.0 / 72.0) * 64.0 + 0.5)
+            let lh_lu = std.f64.floor(s.line_height * fs_lu + 1.0e-9)
+            (lh_lu / 64.0) * 0.75
+        } else {
+            blink_layout_unit_trunc_pt(s.line_height)
+        }
     } else {
         s.resolved_line_height()
     }
 }
 
-// Blink CalculateLeadingSpace (third_party/blink/renderer/core/layout/inline/line_utils.cc:35-44):
-// ascent_leading_spacing = floor((line_height_px - (ascent_px + descent_px)) / 2),
-// descent_leading_spacing = line_height - content_height - ascent_leading_spacing.
+// Exact Blink FontHeight::AddLeading (font_height.cc:28-36) + TextFragmentPainter baseline:
+// Floor half-leading to integer CSS px inside the line box so non-transformed baseline
+// snapping rounds line_top and adds Floor(asc + half_leading), matching Chrome 159 1:1.
 priv fn blink_leading_space(is_ttf: bool, line_h: f64, ascent: f64, descent: f64) -> (f64, f64) {
     let content_h = ascent + descent
     if is_ttf {
-        let lh_px = line_h * (96.0 / 72.0)
-        let ch_px = content_h * (96.0 / 72.0)
-        let asc_lead_px = std.f64.floor((lh_px - ch_px) * 0.5 + 1.0e-9)
+        let lh_lu = std.f64.floor(line_h * (96.0 / 72.0) * 64.0 + 0.5)
+        let ch_lu = std.f64.floor(content_h * (96.0 / 72.0) * 64.0 + 0.5)
+        let diff_lu = lh_lu - ch_lu
+        let half_lu = if diff_lu >= 0.0 {
+            std.f64.floor(diff_lu * 0.5)
+        } else {
+            std.f64.ceil(diff_lu * 0.5)
+        }
+        let asc_lead_px = std.f64.floor(half_lu / 64.0 + 1.0e-9)
         let asc_lead = asc_lead_px * 0.75
         let desc_lead = line_h - content_h - asc_lead
         (asc_lead, desc_lead)
@@ -157,12 +171,20 @@ priv fn resolve_border(s: ComputedStyle) -> EdgeValues {
     }
 }
 
+priv fn blink_layout_unit_signed_pt(pt: f64) -> f64 {
+    if pt < 0.0 {
+        -blink_layout_unit_trunc_pt(-pt)
+    } else {
+        blink_layout_unit_trunc_pt(pt)
+    }
+}
+
 priv fn resolve_margin(s: ComputedStyle, container_w: f64) -> EdgeValues {
     EdgeValues {
-        top: s.margin_top.resolve(container_w)
-        right: s.margin_right.resolve(container_w)
-        bottom: s.margin_bottom.resolve(container_w)
-        left: s.margin_left.resolve(container_w)
+        top: blink_layout_unit_signed_pt(s.margin_top.resolve(container_w))
+        right: blink_layout_unit_signed_pt(s.margin_right.resolve(container_w))
+        bottom: blink_layout_unit_signed_pt(s.margin_bottom.resolve(container_w))
+        left: blink_layout_unit_signed_pt(s.margin_left.resolve(container_w))
     }
 }
 
@@ -1064,6 +1086,29 @@ priv fn measure_node_intrinsic(
 // Replaced Elements: <img> and Inline <svg>
 // ============================================================================
 
+// CSS 2.1 §10.3.8: Block-level replaced elements resolve horizontal margin: auto.
+priv fn resolve_replaced_auto_margins(
+    s: ComputedStyle,
+    avail_w: f64,
+    box_w: f64,
+    forced_outer_w: Option<f64>,
+    mut margin: EdgeValues,
+) -> () {
+    if forced_outer_w is .None && !is_inline_level_display(s.display) {
+        let ml_auto = s.margin_left.is_auto()
+        let mr_auto = s.margin_right.is_auto()
+        let leftover = std.f64.max(0.0, avail_w - box_w)
+        if ml_auto && mr_auto {
+            margin.left = leftover * 0.5
+            margin.right = leftover * 0.5
+        } else if ml_auto {
+            margin.left = std.f64.max(0.0, leftover - margin.right)
+        } else if mr_auto {
+            margin.right = std.f64.max(0.0, leftover - margin.left)
+        }
+    }
+}
+
 priv fn layout_svg_element(
     mut state: LayoutState,
     mut fonts: FontRegistry,
@@ -1123,6 +1168,7 @@ priv fn layout_svg_element(
 
     let box_w = cw + pad.left + pad.right + border.left + border.right
     let box_h = ch + pad.top + pad.bottom + border.top + border.bottom
+    resolve_replaced_auto_margins(s, avail_w, box_w, forced_outer_w, mut margin)
 
     let b = LayoutBox {
         node_id: .Some(node_id)
@@ -1318,6 +1364,7 @@ priv fn layout_img_element(
 
     let box_w = cw + pad.left + pad.right + border.left + border.right
     let box_h = ch + pad.top + pad.bottom + border.top + border.bottom
+    resolve_replaced_auto_margins(s, avail_w, box_w, forced_outer_w, mut margin)
 
     let b = LayoutBox {
         node_id: .Some(node_id)
@@ -1377,40 +1424,73 @@ priv fn layout_form_control(
             return b
         }
         if itype == "checkbox" || itype == "radio" {
-            let sz = if s.width.resolve_opt(avail_w) is .Some(w) { std.f64.max(6.0, w) } else { 10.0 }
+            // Exact Chrome 159 macOS SkPDF appearance & metrics:
+            // 13x13px (9.75x9.75pt), checkbox UA margin 3px 3px 3px 4px, radio UA margin 3px 3px 0px 5px.
+            let sz = if s.width.resolve_opt(avail_w) is .Some(w) { std.f64.max(6.0, w) } else { 9.75 }
+            if margin.top == 0.0 && margin.right == 0.0 && margin.bottom == 0.0 && margin.left == 0.0 {
+                if itype == "checkbox" {
+                    margin = EdgeValues { top: 2.25, right: 2.25, bottom: 2.25, left: 3.0 }
+                } else {
+                    margin = EdgeValues { top: 2.25, right: 2.25, bottom: 0.0, left: 3.75 }
+                }
+            }
             let checked = node.has_attr("checked")
+            let cb_border_col = if disabled { Color.rgb(180u8, 180u8, 180u8) } else { Color.rgb(118u8, 118u8, 118u8) }
+            let cb_accent_col = if disabled { Color.rgb(148u8, 163u8, 184u8) } else { Color.rgb(0u8, 117u8, 255u8) }
             let cmds: Vec<DrawCommand> = []
-            let box_r = Rect { x: 0.0, y: 0.0, w: sz, h: sz }
-            let rad = if itype == "radio" { CornerRadii.uniform(sz * 0.5) } else { CornerRadii.uniform(1.8) }
-            if checked && itype == "checkbox" {
-                cmds.push(DrawCommand.FillRect { rect: box_r, radii: rad, color: accent_col })
-                let chk = VectorPath.empty()
-                chk.ops = [
-                    PathOp.MoveTo { x: sz * 0.22, y: sz * 0.52 }
-                    PathOp.LineTo { x: sz * 0.44, y: sz * 0.74 }
-                    PathOp.LineTo { x: sz * 0.80, y: sz * 0.28 }
-                ]
-                chk.stroke_color = .Some(Color.white())
-                chk.stroke_width = std.f64.max(1.2, sz * 0.14)
-                chk.line_cap = LineCap.Round
-                chk.line_join = LineJoin.Round
-                cmds.push(DrawCommand.DrawPath { path: move chk })
+            if itype == "checkbox" {
+                let box_r = Rect { x: 0.0, y: 0.0, w: sz, h: sz }
+                let rad = CornerRadii.uniform(1.5)
+                if checked {
+                    cmds.push(DrawCommand.FillRect { rect: box_r, radii: rad, color: cb_accent_col })
+                    let chk = VectorPath.empty()
+                    chk.ops = [
+                        PathOp.MoveTo { x: sz * 0.2, y: sz * 0.5 }
+                        PathOp.LineTo { x: sz * 0.4, y: sz * 0.7 }
+                        PathOp.LineTo { x: sz * 0.8, y: sz * 0.2 }
+                    ]
+                    chk.stroke_color = .Some(Color.white())
+                    chk.stroke_width = sz * 0.16
+                    chk.line_cap = LineCap.Butt
+                    chk.line_join = LineJoin.Miter
+                    cmds.push(DrawCommand.DrawPath { path: move chk })
+                } else {
+                    cmds.push(DrawCommand.FillRect { rect: box_r, radii: rad, color: Color.white() })
+                    cmds.push(DrawCommand.StrokeRect {
+                        rect: Rect { x: 0.375, y: 0.375, w: std.f64.max(1.0, sz - 0.75), h: std.f64.max(1.0, sz - 0.75) }
+                        radii: CornerRadii.uniform(1.125)
+                        color: cb_border_col
+                        width: 0.75
+                        style: BorderStyle.Solid
+                    })
+                }
             } else {
-                cmds.push(DrawCommand.FillRect { rect: box_r, radii: rad, color: Color.white() })
+                // Radio: white circle r=6.3/13*sz, stroke r=6.0/13*sz LW=0.75pt, inner dot r=0.3*sz when checked
+                let outer_r = sz * (6.3 / 13.0)
+                let outer_d = outer_r * 2.0
+                let outer_off = (sz - outer_d) * 0.5
+                cmds.push(DrawCommand.FillRect {
+                    rect: Rect { x: outer_off, y: outer_off, w: outer_d, h: outer_d }
+                    radii: CornerRadii.uniform(outer_r)
+                    color: Color.white()
+                })
+                let stroke_r = sz * (6.0 / 13.0)
+                let stroke_d = stroke_r * 2.0
+                let stroke_off = (sz - stroke_d) * 0.5
                 cmds.push(DrawCommand.StrokeRect {
-                    rect: Rect { x: 0.5, y: 0.5, w: std.f64.max(1.0, sz - 1.0), h: std.f64.max(1.0, sz - 1.0) }
-                    radii: rad
-                    color: if checked { accent_col } else { border_col }
-                    width: 1.0
+                    rect: Rect { x: stroke_off, y: stroke_off, w: stroke_d, h: stroke_d }
+                    radii: CornerRadii.uniform(stroke_r)
+                    color: if checked { cb_accent_col } else { cb_border_col }
+                    width: 0.75
                     style: BorderStyle.Solid
                 })
-                if checked && itype == "radio" {
-                    let dot_r = sz * 0.26
+                if checked {
+                    let dot_r = sz * 0.3
                     let dot_s = dot_r * 2.0
                     cmds.push(DrawCommand.FillRect {
                         rect: Rect { x: (sz - dot_s) * 0.5, y: (sz - dot_s) * 0.5, w: dot_s, h: dot_s }
                         radii: CornerRadii.uniform(dot_r)
-                        color: accent_col
+                        color: cb_accent_col
                     })
                 }
             }
@@ -1736,19 +1816,20 @@ priv fn layout_form_control(
         }
         let label = if !selected_label.is_empty() { selected_label } else { first_label }
         let tw = fonts.measure_text(font_id, label, font_size, s.letter_spacing)
-        let pl = if pad.left > 0.0 { pad.left } else { 6.0 }
-        let pr = std.f64.max(pad.right, 20.0)
-        let pt = if pad.top > 0.0 { pad.top } else { 3.5 }
-        let pb = if pad.bottom > 0.0 { pad.bottom } else { 3.5 }
+        let pl = std.f64.max(pad.left, 3.0)
+        let pr = std.f64.max(pad.right, 12.75)
+        let pt = if pad.top > 0.0 { pad.top } else { 1.5 }
+        let pb = if pad.bottom > 0.0 { pad.bottom } else { 1.5 }
         let h_bdr = if border.left == 0.0 && border.right == 0.0 { 1.5 } else { border.left + border.right }
-        let bw = if s.width.resolve_opt(avail_w) is .Some(w) { std.f64.max(30.0, w) } else { std.f64.min(std.f64.max(85.0, tw + pl + pr + h_bdr + 4.0), avail_w) }
-        let bh = if s.height.resolve_opt(avail_h) is .Some(h) { std.f64.max(12.0, h) } else { ascent + descent + pt + pb + 2.0 }
+        let bw = if s.width.resolve_opt(avail_w) is .Some(w) { std.f64.max(30.0, w) } else { std.f64.min(std.f64.max(60.0, tw + pl + pr + h_bdr), avail_w) }
+        let bh = if s.height.resolve_opt(avail_h) is .Some(h) { std.f64.max(12.0, h) } else { std.f64.max(14.25, ascent + descent + pt + pb + 1.5) }
+        let sel_border_col = if disabled { Color.rgb(180u8, 180u8, 180u8) } else { Color.rgb(118u8, 118u8, 118u8) }
         let sel_s = s.clone()
         if sel_s.background_color.is_transparent() {
             sel_s.background_color = Color.white()
         }
         if border.top == 0.0 && border.right == 0.0 && border.bottom == 0.0 && border.left == 0.0 {
-            let bs = BorderSide { width: 0.75, style: BorderStyle.Solid, color: border_col }
+            let bs = BorderSide { width: 0.75, style: BorderStyle.Solid, color: sel_border_col }
             sel_s.border_top = bs
             sel_s.border_right = bs
             sel_s.border_bottom = bs
@@ -1756,7 +1837,7 @@ priv fn layout_form_control(
             border = EdgeValues.uniform(0.75)
         }
         if sel_s.border_radius.is_zero() {
-            sel_s.border_radius = CornerRadii.uniform(2.5)
+            sel_s.border_radius = CornerRadii.uniform(1.5)
         }
         sel_s.overflow = Overflow.Hidden
         let inner_w = std.f64.max(0.0, bw - border.left - border.right)
@@ -1765,26 +1846,26 @@ priv fn layout_form_control(
         if !label.is_empty() {
             let ty = (bh + ascent - descent) * 0.5
             let raw_run = fonts.shape_run(font_id, label, font_size, text_col, border.left + pl, ty, s.letter_spacing, 0.0)
-            let max_label_w = std.f64.max(8.0, inner_w - pl - 16.0)
+            let max_label_w = std.f64.max(8.0, inner_w - pl - 11.0)
             if raw_run.width > max_label_w + 0.5 {
                 runs.push(truncate_run_with_ellipsis(mut fonts, move raw_run, max_label_w))
             } else {
                 runs.push(move raw_run)
             }
         }
-        // Crisp dropdown chevron on right side (local to content_rect)
+        // Exact Chrome 159 select dropdown chevron: box.x + bw - 9.375pt (inner_w - 8.25pt), vertically centered, LW=2px (1.5pt)
         let chev = VectorPath.empty()
-        let cx = std.f64.max(4.0, inner_w - 8.5)
+        let cx = std.f64.max(4.0, inner_w - 8.25)
         let cy = inner_h * 0.5
         chev.ops = [
             PathOp.MoveTo { x: cx - 3.0, y: cy - 1.5 }
-            PathOp.LineTo { x: cx, y: cy + 2.0 }
+            PathOp.LineTo { x: cx, y: cy + 1.5 }
             PathOp.LineTo { x: cx + 3.0, y: cy - 1.5 }
         ]
-        chev.stroke_color = .Some(border_col)
-        chev.stroke_width = 1.1
-        chev.line_cap = LineCap.Round
-        chev.line_join = LineJoin.Round
+        chev.stroke_color = .Some(Color.black())
+        chev.stroke_width = 1.5
+        chev.line_cap = LineCap.Butt
+        chev.line_join = LineJoin.Miter
         let b = LayoutBox {
             node_id: .Some(node_id)
             kind: BoxKind.InlineBlock
@@ -1809,21 +1890,43 @@ priv fn layout_form_control(
     }
 
     if node.tag == "progress" {
+        // Exact Chrome 159 macOS SkPDF <progress>: pill track h=6px (4.5pt), r=3px (2.25pt),
+        // track fill #efefef, clipped value bar w=floor(ratio*w_px) fill #0075ff, border #767676 @ 0.502 alpha.
         let pw = if s.width.resolve_opt(avail_w) is .Some(w) { std.f64.max(20.0, w) } else { 120.0 }
-        let ph = if s.height.resolve_opt(avail_h) is .Some(h) { std.f64.max(4.0, h) } else { 10.0 }
+        let ph = if s.height.resolve_opt(avail_h) is .Some(h) { std.f64.max(4.5, h) } else { 12.0 }
         let mx = std.f64.max(0.001, parse_attr_f64_opt(node, "max") ?? 1.0)
         let ratio = if parse_attr_f64_opt(node, "value") is .Some(v) {
             std.f64.clamp(v / mx, 0.0, 1.0)
         } else {
             0.35
         }
-        let rad = CornerRadii.uniform(ph * 0.5)
+        let bar_h = std.f64.min(ph, 4.5)
+        // Chrome 159 <progress>: 6px pill bar sits with bottom ON text baseline
+        let bar_y = std.f64.max(0.0, ph - bar_h)
+        let bar_rect = Rect { x: 0.0, y: bar_y, w: pw, h: bar_h }
+        let rad = CornerRadii.uniform(bar_h * 0.5)
         let cmds: Vec<DrawCommand> = [
-            DrawCommand.FillRect { rect: Rect { x: 0.0, y: 0.0, w: pw, h: ph }, radii: rad, color: Color.rgb(226u8, 232u8, 240u8) }
+            DrawCommand.FillRect { rect: bar_rect, radii: rad, color: Color.rgb(239u8, 239u8, 239u8) }
         ]
-        if ratio > 0.0 {
-            cmds.push(DrawCommand.FillRect { rect: Rect { x: 0.0, y: 0.0, w: pw * ratio, h: ph }, radii: rad, color: accent_col })
+        let fill_w_px = std.f64.floor(ratio * (pw * (96.0 / 72.0)) + 1.0e-9)
+        let fill_w = fill_w_px * 0.75
+        if fill_w > 0.0 {
+            cmds.push(DrawCommand.SaveState)
+            cmds.push(DrawCommand.ClipRect { rect: bar_rect, radii: rad })
+            cmds.push(DrawCommand.FillRect {
+                rect: Rect { x: 0.0, y: bar_y, w: fill_w, h: bar_h }
+                radii: CornerRadii.zero()
+                color: Color.rgb(0u8, 117u8, 255u8)
+            })
+            cmds.push(DrawCommand.RestoreState)
         }
+        cmds.push(DrawCommand.StrokeRect {
+            rect: Rect { x: 0.375, y: bar_y + 0.375, w: std.f64.max(1.0, pw - 0.75), h: std.f64.max(1.0, bar_h - 0.75) }
+            radii: CornerRadii.uniform(std.f64.max(0.0, bar_h * 0.5 - 0.375))
+            color: Color.rgba(118u8, 118u8, 118u8, 128u8)
+            width: 0.75
+            style: BorderStyle.Solid
+        })
         let b = LayoutBox {
             node_id: .Some(node_id)
             kind: BoxKind.Svg
@@ -1847,9 +1950,10 @@ priv fn layout_form_control(
         return b
     }
 
-    // <meter> element with semantic optimum/low/high coloring
+    // Exact Chrome 159 macOS SkPDF <meter>: pill track h=6px (4.5pt), r=3px, fill #efefef, 1px border #767676,
+    // inner value bar inset 1px (0.75pt), w=round(ratio*(w_px-2)), h=4px (3pt), clipped to inner pill.
     let mw = if s.width.resolve_opt(avail_w) is .Some(w) { std.f64.max(20.0, w) } else { 100.0 }
-    let mh = if s.height.resolve_opt(avail_h) is .Some(h) { std.f64.max(4.0, h) } else { 10.0 }
+    let mh = if s.height.resolve_opt(avail_h) is .Some(h) { std.f64.max(4.5, h) } else { 12.0 }
     let mn = parse_attr_f64_opt(node, "min") ?? 0.0
     let mx = parse_attr_f64_opt(node, "max") ?? 1.0
     let val = std.f64.clamp(parse_attr_f64_opt(node, "value") ?? mn, mn, std.f64.max(mn, mx))
@@ -1857,21 +1961,45 @@ priv fn layout_form_control(
     let low = parse_attr_f64_opt(node, "low") ?? mn
     let high = parse_attr_f64_opt(node, "high") ?? mx
     let fill_col = if val < low || val > high {
-        Color.rgb(245u8, 158u8, 11u8) // amber suboptimal
+        Color.rgb(255u8, 185u8, 0u8) // Chrome #ffb900 suboptimal
     } else {
-        Color.rgb(22u8, 163u8, 74u8) // green optimal
+        Color.rgb(16u8, 124u8, 16u8) // Chrome #107c10 optimal
     }
     if parse_attr_f64_opt(node, "optimum") is .Some(opt) {
         if (opt >= high && val < low) || (opt <= low && val > high) {
-            fill_col = Color.rgb(220u8, 38u8, 38u8) // red far-from-optimum
+            fill_col = Color.rgb(216u8, 59u8, 1u8) // Chrome #d83b01 worst
         }
     }
-    let rad = CornerRadii.uniform(mh * 0.5)
+    let bar_h = std.f64.min(mh, 4.5)
+    // Chrome 159 <meter>: 6px pill bar sits 1px (0.75pt) above text baseline
+    let bar_y = std.f64.max(0.0, mh - bar_h - 0.75)
+    let bar_rect = Rect { x: 0.0, y: bar_y, w: mw, h: bar_h }
+    let rad = CornerRadii.uniform(bar_h * 0.5)
+    // Chrome 159 <meter> paint order: (1) #efefef track -> (2) #767676 border ring -> (3) value fill ON TOP
     let cmds: Vec<DrawCommand> = [
-        DrawCommand.FillRect { rect: Rect { x: 0.0, y: 0.0, w: mw, h: mh }, radii: rad, color: Color.rgb(226u8, 232u8, 240u8) }
+        DrawCommand.FillRect { rect: bar_rect, radii: rad, color: Color.rgb(239u8, 239u8, 239u8) }
+        DrawCommand.StrokeRect {
+            rect: Rect { x: 0.375, y: bar_y + 0.375, w: std.f64.max(1.0, mw - 0.75), h: std.f64.max(1.0, bar_h - 0.75) }
+            radii: CornerRadii.uniform(std.f64.max(0.0, bar_h * 0.5 - 0.375))
+            color: Color.rgb(118u8, 118u8, 118u8)
+            width: 0.75
+            style: BorderStyle.Solid
+        }
     ]
-    if ratio > 0.0 {
-        cmds.push(DrawCommand.FillRect { rect: Rect { x: 0.0, y: 0.0, w: mw * ratio, h: mh }, radii: rad, color: fill_col })
+    let inner_w_px = std.f64.max(0.0, mw * (96.0 / 72.0) - 2.0)
+    let fill_w = std.f64.floor(ratio * inner_w_px + 0.5) * 0.75
+    if fill_w > 0.0 {
+        let inner_h = std.f64.max(1.0, bar_h - 1.5)
+        let inner_rect = Rect { x: 0.75, y: bar_y + 0.75, w: std.f64.max(0.0, mw - 1.5), h: inner_h }
+        let inner_rad = CornerRadii.uniform(inner_h * 0.5)
+        cmds.push(DrawCommand.SaveState)
+        cmds.push(DrawCommand.ClipRect { rect: inner_rect, radii: inner_rad })
+        cmds.push(DrawCommand.FillRect {
+            rect: Rect { x: 0.75, y: bar_y + 0.75, w: fill_w, h: inner_h }
+            radii: CornerRadii.zero()
+            color: fill_col
+        })
+        cmds.push(DrawCommand.RestoreState)
     }
     let b = LayoutBox {
         node_id: .Some(node_id)
@@ -1988,23 +2116,24 @@ priv fn push_small_caps_word_atoms(
     let i: u64 = 0
     while i < n {
         let cp = cps[i]
-        let is_low = (cp >= 97u32 && cp <= 122u32) || (cp >= 224u32 && cp <= 254u32 && cp != 247u32)
+        let is_low = is_small_caps_lowercase_cp(cp)
         let seg: Vec<u32> = [cp]
         i = i + 1u64
         while i < n {
             let c2 = cps[i]
-            let l2 = (c2 >= 97u32 && c2 <= 122u32) || (c2 >= 224u32 && c2 <= 254u32 && c2 != 247u32)
+            let l2 = is_small_caps_lowercase_cp(c2)
             if l2 != is_low { break }
             seg.push(c2)
             i = i + 1u64
         }
         let raw_seg = encode_utf8_codepoints(seg)
         let txt_seg = if is_low { transform_text_locale(raw_seg, TextTransform.Uppercase, s.lang) } else { raw_seg }
-        let eff_sz = if is_low { s.font_size * 0.78 } else { s.font_size }
+        let eff_sz = if is_low { blink_small_caps_size_pt(s.font_size) } else { s.font_size }
         let seg_props = extract_inline_props(s)
         seg_props.font_size = eff_sz
-        let seg_ascent = fonts.ascent_pt(font_id, eff_sz)
-        let seg_descent = -fonts.descent_pt(font_id, eff_sz)
+        // Synthetic small-caps retains the element's normal font-size ascent/descent for line-box height
+        let seg_ascent = fonts.ascent_pt(font_id, s.font_size)
+        let seg_descent = -fonts.descent_pt(font_id, s.font_size)
         let seg_lh = resolve_line_height_for_font(fonts, font_id, s)
         let ww = fonts.measure_text(font_id, txt_seg, eff_sz, s.letter_spacing)
         let sp_st: Option<ComputedStyle> = if need_span_style { .Some(s.clone()) } else { .None }
@@ -2035,6 +2164,31 @@ priv fn push_text_atoms(
     link_href: str,
     span_chrome: bool,
 ) -> () {
+    push_text_atoms_impl(mut atoms, fonts, raw_text, s, link_href, span_chrome, false)
+}
+
+// Direct text children of a block container (e.g. <td> with vertical-align: middle) are
+// anonymous inlines whose non-inherited vertical-align is always Baseline (CSS 2.1 §10.8.1).
+priv fn push_block_text_atoms(
+    mut atoms: Vec<InlineAtom>,
+    fonts: FontRegistry,
+    raw_text: str,
+    s: ComputedStyle,
+    link_href: str,
+    span_chrome: bool,
+) -> () {
+    push_text_atoms_impl(mut atoms, fonts, raw_text, s, link_href, span_chrome, true)
+}
+
+priv fn push_text_atoms_impl(
+    mut atoms: Vec<InlineAtom>,
+    fonts: FontRegistry,
+    raw_text: str,
+    s: ComputedStyle,
+    link_href: str,
+    span_chrome: bool,
+    reset_vertical_align: bool,
+) -> () {
     let transformed = transform_text_locale(raw_text, s.text_transform, s.lang)
     let text = collapse_whitespace(transformed, s.white_space)
     if text.is_empty() {
@@ -2048,6 +2202,10 @@ priv fn push_text_atoms(
     let preserve_nl = preserve_spaces || s.white_space == WhiteSpace.PreLine
     let sp_w = fonts.measure_text(font_id, " ", s.font_size, s.letter_spacing) + s.word_spacing
     let props = extract_inline_props(s)
+    if reset_vertical_align {
+        props.vertical_align = VerticalAlign.Baseline
+        props.vertical_align_offset = Length.auto()
+    }
     let need_span_style = span_chrome || s.text_underline || s.text_line_through || s.text_overline
 
     let pad_l = if span_chrome { s.padding_left.resolve(0.0) + border_side_w(s.border_left) } else { 0.0 }
@@ -2264,14 +2422,25 @@ priv fn push_inline_atomic_atom(
     let total_h = atomic.rect.h + atomic.margin.top + atomic.margin.bottom
     let s = state.styled.styles[node_id.to_u64()]
     let font_id = fonts.resolve(s.font_family, s.font_weight, s.font_style)
-    // CSS 2.1 §10.8.1: baseline of an inline-block with overflow:visible & in-flow line boxes
-    // is the baseline of its last line box; otherwise its bottom margin edge.
+    let node = state.dom.nodes[node_id.to_u64()]
+    let is_check_or_radio = if node.tag == "input" {
+        let it = std.text.ascii_lower_str(node.get_attr("type") ?? "text")
+        it == "checkbox" || it == "radio"
+    } else {
+        false
+    }
+    // CSS 2.1 §10.8.1 + Blink checkbox/radio baseline:
+    // - inline-block with overflow:visible & line boxes: baseline of last line box
+    // - <input type=checkbox/radio>: border-box bottom sits ON baseline (margin-bottom extends below baseline into descent!)
+    // - other replaced/overflow-clipped inline-blocks: bottom margin edge
     let base_off = if atomic.kind == BoxKind.InlineBlock && s.overflow == Overflow.Visible {
         if inline_block_last_baseline(atomic, 0u32) is .Some(last_bl_y) {
             std.f64.clamp(atomic.margin.top + (last_bl_y - atomic.rect.y), 0.0, total_h)
         } else {
             total_h
         }
+    } else if is_check_or_radio {
+        atomic.margin.top + atomic.rect.h
     } else {
         total_h
     }
@@ -2629,7 +2798,7 @@ priv fn layout_inline_atoms_with_floats(
     let est_lh = std.f64.max(1.0, block_lh)
 
     // Line-break atoms into lines (Blink LineBreaker::HandleOverflow + float exclusions per line band)
-    let line_ranges: Vec<(u64, u64, bool, f64, f64, f64)> = [] // (start, end_excl, hard_break, line_x, line_avail_w, line_y)
+    let line_ranges: Vec<(u64, u64, bool, f64, f64, f64, f64)> = [] // (start, end_excl, hard_break, line_x, line_avail_w, line_y, hard_brk_lh)
     let n = src_atoms.len()
     let src_pos: u64 = 0
     let pending_rem: Option<InlineAtom> = .None
@@ -2690,6 +2859,7 @@ priv fn layout_inline_atoms_with_floats(
         let line_limit = std.f64.max(1.0, band_w - indent)
         let cur_w = 0.0
         let hard_brk = false
+        let hard_brk_lh = 0.0
         let last_break_pos = line_start
         let last_break_src_pos = src_pos
 
@@ -2702,6 +2872,7 @@ priv fn layout_inline_atoms_with_floats(
             if !from_rem {
                 if a.kind is InlineAtomKind.HardBreak {
                     hard_brk = true
+                    hard_brk_lh = std.f64.max(hard_brk_lh, a.line_height)
                     src_pos = src_pos + 1u64
                     break
                 }
@@ -2868,11 +3039,11 @@ priv fn layout_inline_atoms_with_floats(
         }
 
         if line_end > line_start || hard_brk {
-            let max_lh_est = est_lh
+            let max_lh_est = std.f64.max(est_lh, hard_brk_lh)
             for k in line_start..line_end {
                 max_lh_est = std.f64.max(max_lh_est, atoms[k].line_height)
             }
-            line_ranges.push((line_start, line_end, hard_brk, band_l, band_w, probe_y))
+            line_ranges.push((line_start, line_end, hard_brk, band_l, band_w, probe_y, hard_brk_lh))
             probe_y = probe_y + max_lh_est
             line_idx = line_idx + 1u64
         }
@@ -2901,7 +3072,7 @@ priv fn layout_inline_atoms_with_floats(
     let super_shift_pt = -(block_style.font_size / 3.0 + 0.75)
 
     for li in 0..total_lines {
-        let (ls, le, hard_brk, band_l, band_w, target_y) = line_ranges[li]
+        let (ls, le, hard_brk, band_l, band_w, target_y, hard_brk_lh) = line_ranges[li]
         if target_y > cur_y {
             cur_y = target_y
         }
@@ -2912,8 +3083,9 @@ priv fn layout_inline_atoms_with_floats(
         let line_w = 0.0
         let max_top = strut_top
         let max_bot = strut_bot
-        let max_box_h = block_lh
+        let max_box_h = std.f64.max(block_lh, hard_brk_lh)
         let space_count: u64 = 0
+        let any_sub_sup = false
 
         for k in ls..le {
             let a = atoms[k]
@@ -2933,8 +3105,14 @@ priv fn layout_inline_atoms_with_floats(
                 max_box_h = std.f64.max(max_box_h, a.line_height)
             } else {
                 let va_shift = match a.props.vertical_align {
-                    VerticalAlign.Super => super_shift_pt
-                    VerticalAlign.Sub => sub_shift_pt
+                    VerticalAlign.Super => {
+                        any_sub_sup = true
+                        super_shift_pt
+                    }
+                    VerticalAlign.Sub => {
+                        any_sub_sup = true
+                        sub_shift_pt
+                    }
                     _ => 0.0
                 }
                 if !a.props.vertical_align_offset.is_auto() {
@@ -2949,7 +3127,8 @@ priv fn layout_inline_atoms_with_floats(
         }
 
         let line_h = std.f64.max(max_box_h, max_top + max_bot)
-        let baseline_y = cur_y + max_top
+        let line_has_sub_sup = any_sub_sup && (max_top > strut_top + 0.01 || max_bot > strut_bot + 0.01)
+        let baseline_y = (if line_has_sub_sup { blink_snap_px_pt(cur_y) } else { cur_y }) + max_top
 
         // Alignment, text-align-last, direction: rtl, & Justify word spacing
         let eff_align = if is_last_line && block_style.text_align_last != TextAlignLast.Auto {
@@ -3026,6 +3205,8 @@ priv fn layout_inline_atoms_with_floats(
                     let has_deco = run_props.text_underline
                         || run_props.text_line_through
                         || run_props.text_overline
+                    let justified_chrome_segs: Vec<(f64, str)> = []
+                    let seg_pen_x = run_start_x + (if run_chrome { run_pad_l } else { 0.0 })
 
                     while k < le {
                         let cur = atoms[k]
@@ -3047,13 +3228,19 @@ priv fn layout_inline_atoms_with_floats(
                             break
                         }
                         // Do not merge two separate adjacent chrome spans into a single pill
-                        if run_chrome && !txt.is_empty() && cur.span_pad_left > 0.0 {
+                        if run_chrome && (!txt.is_empty() || !justified_chrome_segs.is_empty()) && cur.span_pad_left > 0.0 {
                             break
                         }
                         match cur.kind {
                             InlineAtomKind.Word { text } => {
-                                txt.push(text)
-                                run_w = run_w + cur.width
+                                if run_chrome && extra_space_w > 0.0 {
+                                    justified_chrome_segs.push((seg_pen_x, text.clone()))
+                                    seg_pen_x = seg_pen_x + cur.width
+                                    run_w = seg_pen_x - (run_start_x + run_pad_l)
+                                } else {
+                                    txt.push(text)
+                                    run_w = run_w + cur.width
+                                }
                                 if cur.span_pad_right > 0.0 {
                                     run_pad_r = cur.span_pad_right
                                 }
@@ -3063,6 +3250,19 @@ priv fn layout_inline_atoms_with_floats(
                                 }
                             }
                             InlineAtomKind.Space { text, .. } => {
+                                if run_chrome && extra_space_w > 0.0 {
+                                    // Keep inline chrome span (<mark>, <kbd>) continuous across justified spaces!
+                                    seg_pen_x = seg_pen_x + cur.width + extra_space_w
+                                    run_w = seg_pen_x - (run_start_x + run_pad_l)
+                                    if cur.span_pad_right > 0.0 {
+                                        run_pad_r = cur.span_pad_right
+                                    }
+                                    k = k + 1u64
+                                    if cur.span_pad_right > 0.0 {
+                                        break
+                                    }
+                                    continue
+                                }
                                 if extra_space_w > 0.0 && !txt.is_empty() {
                                     break
                                 }
@@ -3086,7 +3286,69 @@ priv fn layout_inline_atoms_with_floats(
                         }
                     }
 
-                    if !txt.is_empty() {
+                    if !justified_chrome_segs.is_empty() {
+                        let span_ascent = fonts.ascent_pt(run_font, run_props.font_size)
+                        let span_descent = -fonts.descent_pt(run_font, run_props.font_size)
+                        let (span_asc_lead, span_desc_lead) = blink_leading_space(fonts.is_truetype(run_font), run_lh, span_ascent, span_descent)
+                        let parent_xh = block_style.font_size * 0.52
+                        let y_off = match run_props.vertical_align {
+                            VerticalAlign.Super => super_shift_pt
+                            VerticalAlign.Sub => sub_shift_pt
+                            VerticalAlign.Top => (cur_y + span_asc_lead + span_ascent) - baseline_y
+                            VerticalAlign.Bottom => (cur_y + line_h - span_desc_lead - span_descent) - baseline_y
+                            VerticalAlign.Middle => ((span_ascent - span_descent) - parent_xh) * 0.5
+                            VerticalAlign.Baseline => 0.0
+                        }
+                        if !run_props.vertical_align_offset.is_auto() {
+                            y_off = y_off - run_props.vertical_align_offset.resolve(run_lh)
+                        }
+                        let text_y = baseline_y + y_off
+                        let span_runs: Vec<TextRun> = Vec.with_capacity<TextRun>(justified_chrome_segs.len())
+                        for seg in move justified_chrome_segs {
+                            let (sx, stxt) = move seg
+                            span_runs.push(fonts.shape_run(
+                                run_font,
+                                stxt,
+                                run_props.font_size,
+                                run_props.color,
+                                sx,
+                                text_y,
+                                run_props.letter_spacing,
+                                run_props.word_spacing,
+                            ))
+                        }
+                        let span_st = if run_span_style is .Some(ss) { ss } else { minimal_line_style() }
+                        let span_x = run_start_x
+                        let span_y = text_y - span_ascent - run_pad_t
+                        let span_w = run_w + run_pad_l + run_pad_r
+                        let span_h = span_ascent + span_descent + run_pad_t + run_pad_b
+                        let span_box = LayoutBox {
+                            node_id: .None
+                            kind: BoxKind.Inline
+                            rect: Rect { x: span_x, y: span_y, w: span_w, h: span_h }
+                            content_rect: Rect {
+                                x: span_x + run_pad_l
+                                y: text_y - span_ascent
+                                w: run_w
+                                h: span_ascent + span_descent
+                            }
+                            margin: EdgeValues.zero()
+                            padding: resolve_padding(span_st, max_width)
+                            border: resolve_border(span_st)
+                            style: span_st
+                            text_runs: move span_runs
+                            image_id: .None
+                            svg_commands: []
+                            link_href: run_href
+                            anchor_id: ""
+                            heading_level: 0u8
+                            heading_text: ""
+                            z_index: 0
+                            children: []
+                        }
+                        line_children.push(move span_box)
+                        pen_x = run_start_x + span_w
+                    } else if !txt.is_empty() {
                         let span_ascent = fonts.ascent_pt(run_font, run_props.font_size)
                         let span_descent = -fonts.descent_pt(run_font, run_props.font_size)
                         let (span_asc_lead, span_desc_lead) = blink_leading_space(fonts.is_truetype(run_font), run_lh, span_ascent, span_descent)
@@ -3114,6 +3376,12 @@ priv fn layout_inline_atoms_with_floats(
                             run_props.letter_spacing,
                             run_props.word_spacing,
                         )
+                        if line_has_sub_sup
+                            || run_props.vertical_align == VerticalAlign.Super
+                            || run_props.vertical_align == VerticalAlign.Sub
+                        {
+                            shaped.snap_y = false
+                        }
                         if do_ellipsis && (text_x - band_l) + shaped.width > avail_line_w + 0.01 {
                             let rem_w = std.f64.max(0.0, (band_l + avail_line_w) - text_x)
                             shaped = truncate_run_with_ellipsis(mut fonts, move shaped, rem_w)
@@ -3302,7 +3570,7 @@ priv fn position_absolute_box(
         .Some(std.f64.max(0.0, cb_rect.w - l - r - margin.left - margin.right))
     } else {
         let iw = measure_node_intrinsic(state, fonts, node_id, 0u32)
-        let fit = std.f64.min(iw.max_w + 0.5, cb_rect.w)
+        let fit = std.f64.min(iw.max_w, cb_rect.w)
         .Some(std.f64.max(0.0, fit - margin.left - margin.right))
     }
 
@@ -3585,7 +3853,7 @@ priv fn layout_block_pseudo_elem(
             cursor_y = cursor_y + lh
         }
         let p_atoms: Vec<InlineAtom> = []
-        push_text_atoms(mut p_atoms, fonts, txt, ps, href, false)
+        push_block_text_atoms(mut p_atoms, fonts, txt, ps, href, false)
         let (plines, ph) = layout_inline_atoms_with_floats(mut fonts, move p_atoms, content_x, cursor_y, flow_w, ps, active_floats)
         for lb in move plines { children_boxes.push(move lb) }
         cursor_y = cursor_y + ph
@@ -3698,33 +3966,63 @@ priv fn layout_block_apply_multicol(
     mut cursor_y: f64,
     mut col_rule_xs: Vec<f64>,
 ) -> () {
-    let raw_h = std.f64.max(0.0, cursor_y - content_y)
+    // Compute content flow height without trailing margin of the last child for balanced column target
+    let flow_h = 0.0
+    let max_item_h = 0.0
+    let prev_mb_flow = 0.0
+    for i in 0..children_boxes.len() {
+        let ih = children_boxes[i].rect.h
+        max_item_h = std.f64.max(max_item_h, ih)
+        if i == 0u64 {
+            flow_h = flow_h + std.f64.max(0.0, children_boxes[i].margin.top) + ih
+        } else {
+            flow_h = flow_h + collapse_margins(prev_mb_flow, children_boxes[i].margin.top) + ih
+        }
+        prev_mb_flow = children_boxes[i].margin.bottom
+    }
+    let raw_h = if flow_h > 0.0 { flow_h } else { std.f64.max(0.0, cursor_y - content_y) }
     let target_h = if s.height.resolve_opt(avail_h) is .Some(hh) {
         to_content_h(s, hh, pad, border)
     } else {
-        let max_item_h = 0.0
-        for i in 0..children_boxes.len() {
-            max_item_h = std.f64.max(max_item_h, children_boxes[i].rect.h)
-        }
         std.f64.max(max_item_h, raw_h / mc_cols.to_f64() + 0.5)
     }
     let col_idx: u64 = 0
     let col_y = content_y
+    let col_has_item = false
+    let col_prev_mb = 0.0
     let max_col_h = 0.0
     let reordered_cols: Vec<LayoutBox> = Vec.with_capacity<LayoutBox>(children_boxes.len())
     let old_kids = std.mem.take(mut children_boxes)
     for item in move old_kids {
         let ih = item.rect.h
-        if col_idx + 1u64 < mc_cols && col_y > content_y + 0.1 && (col_y - content_y) + ih > target_h + 0.5 {
+        let gap_y = if col_has_item {
+            collapse_margins(col_prev_mb, item.margin.top)
+        } else if col_idx == 0u64 {
+            std.f64.max(0.0, item.margin.top)
+        } else {
+            0.0
+        }
+        if col_idx + 1u64 < mc_cols && col_has_item && (col_y - content_y) + gap_y + ih > target_h + 0.5 {
+            // CSS Fragmentation §3.3: margins adjoining an unforced column break are truncated to 0.
             max_col_h = std.f64.max(max_col_h, col_y - content_y)
             col_idx = col_idx + 1u64
             col_y = content_y
+            col_has_item = false
+            col_prev_mb = 0.0
+            gap_y = 0.0
         }
+        col_y = col_y + gap_y
         let target_x = content_x + col_idx.to_f64() * (mc_col_w + mc_gap) + item.margin.left
         shift_box_tree(mut item, target_x - item.rect.x, col_y - item.rect.y)
-        col_y = col_y + ih + std.f64.max(0.0, item.margin.bottom)
+        col_y = col_y + ih
         max_col_h = std.f64.max(max_col_h, col_y - content_y)
+        col_has_item = true
+        col_prev_mb = item.margin.bottom
         reordered_cols.push(move item)
+    }
+    // Multicol container establishes a BFC: enclose trailing margin of final column (not truncated at a break)
+    if col_has_item && col_prev_mb > 0.0 {
+        max_col_h = std.f64.max(max_col_h, (col_y - content_y) + col_prev_mb)
     }
     children_boxes = move reordered_cols
     cursor_y = content_y + max_col_h
@@ -3743,23 +4041,22 @@ priv fn push_summary_disclosure_atom(
 ) -> () {
     let font_id = fonts.resolve(s.font_family, s.font_weight, s.font_style)
     let ascent = fonts.ascent_pt(font_id, s.font_size)
-    let lh = resolve_line_height_for_font(fonts, font_id, s)
-    let sz = std.f64.clamp(s.font_size * 0.68, 5.5, 10.5)
+    let sz = std.f64.clamp(s.font_size * 0.66, 5.2, 10.5)
     let tri = VectorPath.empty()
     if is_open {
-        // Downward filled triangle (open <details>)
+        // Downward filled triangle (open <details>, matched to Chrome 159)
         tri.ops = [
-            PathOp.MoveTo { x: 0.5, y: sz * 0.2 }
-            PathOp.LineTo { x: sz - 0.5, y: sz * 0.2 }
-            PathOp.LineTo { x: sz * 0.5, y: sz * 0.85 }
+            PathOp.MoveTo { x: 0.0, y: sz * 0.14 }
+            PathOp.LineTo { x: sz, y: sz * 0.14 }
+            PathOp.LineTo { x: sz * 0.5, y: sz * 1.0 }
             PathOp.Close
         ]
     } else {
         // Rightward filled triangle (closed <details>)
         tri.ops = [
-            PathOp.MoveTo { x: sz * 0.2, y: 0.5 }
-            PathOp.LineTo { x: sz * 0.85, y: sz * 0.5 }
-            PathOp.LineTo { x: sz * 0.2, y: sz - 0.5 }
+            PathOp.MoveTo { x: sz * 0.14, y: 0.0 }
+            PathOp.LineTo { x: sz * 1.0, y: sz * 0.5 }
+            PathOp.LineTo { x: sz * 0.14, y: sz }
             PathOp.Close
         ]
     }
@@ -3769,7 +4066,7 @@ priv fn push_summary_disclosure_atom(
     marker_style.color = s.color
     marker_style.font_size = s.font_size
     marker_style.font_family = []
-    let gap_r = std.f64.max(3.0, s.font_size * 0.35)
+    let gap_r = std.f64.max(3.0, s.font_size * 0.4)
     let marker_box = LayoutBox {
         node_id: .None
         kind: BoxKind.Svg
@@ -3789,7 +4086,7 @@ priv fn push_summary_disclosure_atom(
         z_index: 0
         children: []
     }
-    let base_off = std.f64.min(ascent, sz + std.f64.max(0.0, (ascent * 0.78 - sz) * 0.5))
+    let base_off = std.f64.min(ascent, sz + std.f64.max(0.0, (ascent * 0.72 - sz) * 0.5))
     atoms.push(InlineAtom {
         kind: InlineAtomKind.AtomicBox { box: move marker_box, baseline_offset: base_off }
         props: extract_inline_props(s)
@@ -3798,7 +4095,7 @@ priv fn push_summary_disclosure_atom(
         width: sz + gap_r
         ascent: base_off
         descent: std.f64.max(0.0, sz - base_off)
-        line_height: lh
+        line_height: sz
         link_href: href.clone()
         has_span_chrome: false
         span_pad_left: 0.0
@@ -3986,6 +4283,7 @@ priv fn compute_block_setup(
         || s.position == Position.Fixed
         || forced_outer_w.is_some()
         || is_cell
+        || mc_cols > 1u64
 
     let can_fast_leaf = !has_parent_floats
         && node.children.len() == 1u64
@@ -4188,14 +4486,15 @@ priv fn layout_block_apply_list_marker(
     let lh = resolve_line_height_for_font(fonts, m_font, cs)
     let (half_lead, _desc_lead) = blink_leading_space(fonts.is_truetype(m_font), lh, ascent, descent)
 
-    // Render disc/circle/square as crisp Blink-style vector geometry (zero tofu glyphs!)
+    // Render disc/circle/square as exact Blink ListMarkerPainter geometry (verified across 8.2pt–12pt)
     if eff_ltype == ListStyleType.Disc || eff_ltype == ListStyleType.Circle || eff_ltype == ListStyleType.Square {
-        let d = std.f64.max(2.6, cs.font_size * 0.34)
+        let asc_px = std.f64.floor(ascent * (96.0 / 72.0) + 0.5)
+        let fs_px = cs.font_size * (96.0 / 72.0)
+        let d_px = std.f64.max(1.0, std.f64.floor(asc_px / 3.0 + 0.5))
+        let d = d_px * 0.75
         let r = d * 0.5
-        let metrics = fonts.metrics(m_font)
-        let upem = std.f64.max(1.0, metrics.units_per_em.to_f64())
-        let x_h = if metrics.x_height > 0i16 { (metrics.x_height.to_f64() / upem) * cs.font_size } else { cs.font_size * 0.5 }
-        let cy = half_lead + ascent - x_h * 0.48
+        let bullet_y0 = (half_lead + ascent) - std.f64.floor(asc_px * 0.45 + 0.5) * 0.75
+        let cy = bullet_y0 + r
         let cx = if cs.list_style_inside {
             let shift_dx = d + 5.0
             for rr in mut child_box.text_runs { rr.x = rr.x + shift_dx }
@@ -4204,7 +4503,8 @@ priv fn layout_block_apply_list_marker(
             }
             r + 1.0
         } else {
-            -(cs.font_size * 0.65) - r
+            let x0_px = -std.f64.floor(7.0 + 0.625 * fs_px + 0.5)
+            x0_px * 0.75 + r
         }
         if eff_ltype == ListStyleType.Disc {
             let vp = VectorPath.empty()
@@ -4213,7 +4513,7 @@ priv fn layout_block_apply_list_marker(
             child_box.svg_commands.push(DrawCommand.DrawPath { path: move vp })
         } else if eff_ltype == ListStyleType.Circle {
             let vp = VectorPath.empty()
-            let stroke_w = std.f64.max(0.6, cs.font_size * 0.065)
+            let stroke_w = 0.75
             push_marker_circle_ops(mut vp.ops, cx, cy, std.f64.max(0.5, r - stroke_w * 0.5))
             vp.stroke_color = .Some(cs.color)
             vp.stroke_width = stroke_w
@@ -4754,7 +5054,7 @@ priv fn layout_block_push_into(
                     continue
                 }
                 let fhref = frames[top].href.clone()
-                push_text_atoms(mut frames[top].pending_inline, fonts, state.dom.nodes[cidx].text, state.styled.styles[idx], fhref, false)
+                push_block_text_atoms(mut frames[top].pending_inline, fonts, state.dom.nodes[cidx].text, state.styled.styles[idx], fhref, false)
                 continue
             }
             if ckind != NodeKind.Element || is_skipped_tag(state.dom.nodes[cidx].tag) {
@@ -5175,39 +5475,40 @@ priv fn layout_flex_box_impl(
             let iw = measure_node_intrinsic(state, fonts, cid, 0u32)
             let intrinsic_outer = std.f64.max(0.0, iw.max_w - std.f64.max(0.0, cm.left) - std.f64.max(0.0, cm.right))
             if cs.flex_basis.resolve_opt(cw) is .Some(fb_v) {
-                base_main = if cs.box_sizing == BoxSizing.BorderBox { fb_v } else { fb_v + h_ch }
+                // CSS Flexbox §9.2.3: border-box outer flex-basis cannot shrink below border+padding (content >= 0)
+                base_main = if cs.box_sizing == BoxSizing.BorderBox { std.f64.max(fb_v, h_ch) } else { fb_v + h_ch }
             } else if cs.width.resolve_opt(cw) is .Some(w_v) {
-                base_main = if cs.box_sizing == BoxSizing.BorderBox { w_v } else { w_v + h_ch }
+                base_main = if cs.box_sizing == BoxSizing.BorderBox { std.f64.max(w_v, h_ch) } else { w_v + h_ch }
             } else {
                 base_main = std.f64.min(intrinsic_outer, cw)
             }
             if cs.min_width.resolve_opt(cw) is .Some(mn) {
-                min_main = if cs.box_sizing == BoxSizing.BorderBox { mn } else { mn + h_ch }
+                min_main = if cs.box_sizing == BoxSizing.BorderBox { std.f64.max(mn, h_ch) } else { mn + h_ch }
             } else if cs.overflow != Overflow.Visible || cn.tag == "svg" || cn.tag == "SVG" || cn.is_svg {
-                // CSS Flexbox §4.5 + Blink UA svg:not(:root) { overflow: hidden }: automatic min-width is 0
-                min_main = 0.0
+                // CSS Flexbox §4.5 + Blink UA svg:not(:root) { overflow: hidden }: automatic min-width is 0 (border+padding floor)
+                min_main = h_ch
             } else {
-                min_main = std.f64.min(std.f64.max(0.0, iw.min_w - std.f64.max(0.0, cm.left) - std.f64.max(0.0, cm.right)), base_main)
+                min_main = std.f64.max(h_ch, std.f64.min(std.f64.max(0.0, iw.min_w - std.f64.max(0.0, cm.left) - std.f64.max(0.0, cm.right)), base_main))
             }
             if cs.max_width.resolve_opt(cw) is .Some(mx) {
-                max_main = if cs.box_sizing == BoxSizing.BorderBox { mx } else { mx + h_ch }
+                max_main = if cs.box_sizing == BoxSizing.BorderBox { std.f64.max(mx, h_ch) } else { mx + h_ch }
             }
             base_main = std.f64.clamp(base_main, min_main, std.f64.max(min_main, max_main))
         } else {
             if cs.flex_basis.resolve_opt(child_avail_h) is .Some(fb_v) {
-                base_main = if cs.box_sizing == BoxSizing.BorderBox { fb_v } else { fb_v + v_ch }
+                base_main = if cs.box_sizing == BoxSizing.BorderBox { std.f64.max(fb_v, v_ch) } else { fb_v + v_ch }
             } else if cs.height.resolve_opt(child_avail_h) is .Some(h_v) {
-                base_main = if cs.box_sizing == BoxSizing.BorderBox { h_v } else { h_v + v_ch }
+                base_main = if cs.box_sizing == BoxSizing.BorderBox { std.f64.max(h_v, v_ch) } else { h_v + v_ch }
             } else {
                 // Measure natural height by preliminary layout at container width
                 let probe = layout_element(mut state, mut fonts, cid, cw, child_avail_h, href, .None)
                 base_main = probe.rect.h
             }
             if cs.min_height.resolve_opt(child_avail_h) is .Some(mn) {
-                min_main = if cs.box_sizing == BoxSizing.BorderBox { mn } else { mn + v_ch }
+                min_main = if cs.box_sizing == BoxSizing.BorderBox { std.f64.max(mn, v_ch) } else { mn + v_ch }
             }
             if cs.max_height.resolve_opt(child_avail_h) is .Some(mx) {
-                max_main = if cs.box_sizing == BoxSizing.BorderBox { mx } else { mx + v_ch }
+                max_main = if cs.box_sizing == BoxSizing.BorderBox { std.f64.max(mx, v_ch) } else { mx + v_ch }
             }
             base_main = std.f64.clamp(base_main, min_main, std.f64.max(min_main, max_main))
         }
@@ -5407,7 +5708,7 @@ priv fn layout_flex_box_impl(
 
             let b = if it.is_anon_text {
                 let p_atoms: Vec<InlineAtom> = []
-                push_text_atoms(mut p_atoms, fonts, it.anon_text, s, href, false)
+                push_block_text_atoms(mut p_atoms, fonts, it.anon_text, s, href, false)
                 let (tlines, th) = layout_inline_atoms(mut fonts, move p_atoms, 0.0, 0.0, std.f64.max(1.0, it.target_main), s)
                 let ab = empty_box(BoxKind.Anonymous, s)
                 ab.rect = Rect { x: 0.0, y: 0.0, w: it.target_main, h: th }
@@ -7032,7 +7333,7 @@ priv fn layout_table_box_impl(
         let cap_s = state.styled.styles[cap_id.to_u64()]
         if cap_s.caption_side != CaptionSide.Bottom && s.caption_side != CaptionSide.Bottom {
             let cap_b = layout_block_box_inner(mut state, mut fonts, cap_id, final_cw, avail_h, href, .Some(final_cw))
-            shift_box_tree(mut cap_b, eff_border_l + eff_pad.left - cap_b.rect.x, cur_y + cap_b.margin.top - cap_b.rect.y)
+            shift_box_tree(mut cap_b, cap_b.margin.left - cap_b.rect.x, cur_y + cap_b.margin.top - cap_b.rect.y)
             cur_y = cur_y + cap_b.margin.top + cap_b.rect.h + cap_b.margin.bottom
             section_boxes.push(move cap_b)
         }
@@ -7089,7 +7390,7 @@ priv fn layout_table_box_impl(
         let cap_s = state.styled.styles[cap_id.to_u64()]
         if cap_s.caption_side == CaptionSide.Bottom || s.caption_side == CaptionSide.Bottom {
             let cap_b = layout_block_box_inner(mut state, mut fonts, cap_id, final_cw, avail_h, href, .Some(final_cw))
-            shift_box_tree(mut cap_b, eff_border_l + eff_pad.left - cap_b.rect.x, cur_y + cap_b.margin.top - cap_b.rect.y)
+            shift_box_tree(mut cap_b, cap_b.margin.left - cap_b.rect.x, cur_y + cap_b.margin.top - cap_b.rect.y)
             cur_y = cur_y + cap_b.margin.top + cap_b.rect.h + cap_b.margin.bottom
             section_boxes.push(move cap_b)
         }

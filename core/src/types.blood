@@ -1468,6 +1468,7 @@ pub struct TextRun {
     pub word_spacing: f64
     pub width: f64
     pub kerns: Vec<f64> = []
+    pub snap_y: bool = true
 }
 
 // ============================================================================
@@ -1592,6 +1593,8 @@ pub enum DrawCommand {
     SaveState
     RestoreState
     SetOpacity { fill_alpha: f64, stroke_alpha: f64 }
+    BeginOpacityGroup { alpha: f64 }
+    EndOpacityGroup
     Transform { matrix: Matrix2D }
     ClipRect { rect: Rect, radii: CornerRadii }
     ClipPath { ops: Vec<PathOp>, fill_rule: FillRule }
