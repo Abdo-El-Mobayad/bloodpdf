@@ -1666,3 +1666,29 @@ test "css blink ua defaults and html table presentational attributes override ua
         assert false
     }
 }
+
+test "css overflow-wrap word-wrap word-break parsing inheritance and malformed prelude recovery" {
+    let html = """
+        <div id="box" class="box"><span id="child">https://api.example.invalid/long</span></div>
+        <div id="reset" class="box"><span id="rchild" style="overflow-wrap: initial;">x</span></div>
+        <div id="ww" style="word-wrap: break-word;"><span id="ww_in" style="word-wrap: inherit;">y</span></div>
+        <div id="wb" style="word-break: break-word;">z</div>
+    """
+    let css = """
+        @import url("http://127.0.0.1:8096/styles.css");
+        @import url("file:///etc/hosts");
+        body { font-size: 9pt; color: #notacolor; color: #0f172a; }
+        .broken { width: calc(100% / 0); margin: ???; unknown-prop: 123px; border: 1px solid #cbd5e1; padding: 8px; }
+        .box { width: 320px; border: 1px solid #be123c; padding: 8px; margin-top: 8px; overflow-wrap: break-word; }
+    """
+    let dom = parse_html(html)
+    let st = compute_styles(dom, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+
+    let box_s = st.styles[css_find_id(dom, "box").to_u64()].clone()
+    assert box_s.overflow_wrap_break
+    assert css_test_approx(box_s.width.resolve(0.0), 240.0) // 320px = 240pt
+    assert st.styles[css_find_id(dom, "child").to_u64()].overflow_wrap_break
+    assert !st.styles[css_find_id(dom, "rchild").to_u64()].overflow_wrap_break
+    assert st.styles[css_find_id(dom, "ww_in").to_u64()].overflow_wrap_break
+    assert st.styles[css_find_id(dom, "wb").to_u64()].overflow_wrap_break
+}

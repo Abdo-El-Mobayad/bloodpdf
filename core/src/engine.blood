@@ -59,8 +59,7 @@ pub fn render_html_to_pdf(html: str, options: RenderOptions) -> RenderResult {
         let _ = vp_ord
         sheet = merge_stylesheets(vp_sheets)
     }
-    let content_w = std.f64.max(36.0, page0.width - page0.margin_left - page0.margin_right)
-    let content_h = std.f64.max(36.0, page0.height - page0.margin_top - page0.margin_bottom)
+    let (content_w, content_h) = resolve_page_content_area(sheet, options, 0u32, "", false)
 
     // 4. Register fonts: options.fonts first, then CSS @font-face data-URI rules
     let fonts = FontRegistry.new()

@@ -1029,6 +1029,10 @@ function buildMicroTests() {
     <div class="align-box" style="text-align:right">Right aligned text inside a bordered container for right-edge comparison.</div>
     <div class="align-box" style="text-align:justify">Justified multi-line paragraph verifying inter-word spacing expansion across full container width. Every line except the final trailing line must stretch flush to both left and right edges identically to Blink layout.</div>
   </div>
+  <div class="sec">
+    <h2>6. overflow-wrap: break-word (200+ char unbroken URL in 320px box)</h2>
+    <div style="width:320px;border:1px solid #be123c;padding:8px;overflow-wrap:break-word;background:#fff1f2;font-size:9pt;line-height:1.4;">https://api.example.invalid/v2/webhooks/delivery/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6?sig=deadbeef</div>
+  </div>
 </body></html>`,
     },
 

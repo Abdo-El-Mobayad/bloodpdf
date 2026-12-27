@@ -1961,7 +1961,7 @@ priv fn css_supports_decl(prop: str, val: str) -> bool {
         | "font" | "font-family" | "font-size" | "font-weight" | "font-style" | "font-variant"
         | "line-height" | "letter-spacing" | "word-spacing" | "text-align" | "text-align-last"
         | "text-transform" | "text-indent" | "text-overflow" | "text-decoration" | "text-decoration-color" | "text-decoration-style"
-        | "white-space" | "vertical-align" | "word-break" | "overflow-wrap" | "direction"
+        | "white-space" | "vertical-align" | "word-break" | "overflow-wrap" | "word-wrap" | "direction"
         | "list-style" | "list-style-type" | "list-style-position" | "content" | "counter-reset" | "counter-increment"
         | "break-before" | "break-after" | "break-inside" | "orphans" | "widows" | "page" | "string-set" => true
         _ => false
@@ -3884,7 +3884,7 @@ pub fn ua_stylesheet() -> Stylesheet {
         legend { display: block; font-weight: bold; padding: 0 4pt; }
         summary { display: block; font-weight: bold; }
         blockquote { display: block; margin: 1em 40px; }
-        hr { display: block; border-top: 1px solid #808080; margin: 0.5em 0; }
+        hr { display: block; border: 1px inset #808080; margin: 0.5em 0; }
         ul, ol { display: block; margin: 1em 0; padding-left: 40px; }
         ul ul, ol ul, ul ol, ol ol { margin-top: 0; margin-bottom: 0; }
         ul { list-style-type: disc; }
@@ -4825,6 +4825,8 @@ priv fn css_copy_single_prop(mut dst: ComputedStyle, src: ComputedStyle, prop: s
         "text-transform" => { dst.text_transform = src.text_transform; true }
         "text-indent" => { dst.text_indent = src.text_indent; dst.text_indent_pct = src.text_indent_pct; true }
         "white-space" => { dst.white_space = src.white_space; true }
+        "word-break" => { dst.word_break_all = src.word_break_all; true }
+        "overflow-wrap" | "word-wrap" => { dst.overflow_wrap_break = src.overflow_wrap_break; true }
         "direction" => { dst.direction = src.direction; true }
         "text-overflow" => { dst.text_overflow = src.text_overflow; true }
         "float" => { dst.float = src.float; true }
@@ -5446,6 +5448,9 @@ priv fn css_apply_declaration(mut style: ComputedStyle, parent: ComputedStyle, p
         else if v_lower == "ltr" { style.direction = Direction.Ltr }
     } else if prop == "word-break" {
         style.word_break_all = v_lower == "break-all"
+        if v_lower == "break-word" {
+            style.overflow_wrap_break = true
+        }
     } else if prop == "overflow-wrap" || prop == "word-wrap" {
         style.overflow_wrap_break = v_lower == "break-word" || v_lower == "anywhere"
     } else if prop == "list-style-type" {

@@ -602,3 +602,20 @@ test "text decoration color thickness and styles solid double dashed dotted wavy
         _ => assert false
     }
 }
+
+test "wrap_text overflow-wrap break-word keeps 200-char unbroken url strictly within 320px box" {
+    let reg = FontRegistry.new()
+    let st = ComputedStyle.default()
+    st.font_size = 9.0
+    st.overflow_wrap_break = true
+    let url = "https://api.example.invalid/v2/webhooks/delivery/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6?sig=deadbeef"
+    let max_w = 240.0 // 320px = 240pt
+    let lines = wrap_text(reg, 0, url, 9.0, max_w, st)
+    assert lines.len() >= 4
+    let joined = std.bytes.Bytes.new()
+    for l in lines {
+        assert l.width <= max_w + 0.01
+        joined.push_str(l.text)
+    }
+    assert joined.into_str_lossy() == url
+}

@@ -1314,6 +1314,51 @@ pub fn ComputedStyle.resolved_line_height(s: ComputedStyle) -> f64 {
 }
 
 // ============================================================================
+// Blink Fixed-Point (LayoutUnit 1/64px) & Pixel-Snapping Helpers
+// 100% deterministic across Native CLI and Wasm (uses floor(x + 0.5) only).
+// ============================================================================
+
+// Blink StyleBuilderConverter::ClampLineWidth (style_builder_converter.cc:1961-1968):
+// non-zero CSS border widths in (0, 1px) snap to 1px (0.75pt); >= 1px floor to integer CSS px.
+pub fn blink_clamp_line_width(w_pt: f64) -> f64 {
+    if w_pt <= 0.0 {
+        return 0.0
+    }
+    let w_px = w_pt * (96.0 / 72.0)
+    if w_px < 1.0 {
+        0.75
+    } else {
+        std.f64.floor(w_px + 1.0e-6) * 0.75
+    }
+}
+
+// Blink LayoutUnit::FromFloatRound(px) quantized to 1/64 CSS px, returned in PDF points.
+pub fn blink_layout_unit_pt(pt: f64) -> f64 {
+    let raw_64 = std.f64.floor(pt * (96.0 / 72.0) * 64.0 + 0.5)
+    (raw_64 / 64.0) * 0.75
+}
+
+// Blink LayoutUnit(float) truncating conversion (layout_unit.h:166 SaturatedSet):
+// truncates positive CSS px * 64 toward zero (exact match for @page mm margins & CSS padding).
+pub fn blink_layout_unit_trunc_pt(pt: f64) -> f64 {
+    if pt <= 0.0 {
+        return 0.0
+    }
+    let raw_64 = std.f64.floor(pt * (96.0 / 72.0) * 64.0 + 1.0e-7)
+    (raw_64 / 64.0) * 0.75
+}
+
+// Blink integer CSS pixel rounding (round(px) * 0.75pt).
+pub fn blink_snap_px_pt(pt: f64) -> f64 {
+    std.f64.floor(pt * (96.0 / 72.0) + 0.5) * 0.75
+}
+
+// Blink LayoutUnit::Ceil() to integer CSS px (pagination_utils / page_border_box_layout_algorithm).
+pub fn blink_ceil_px_pt(pt: f64) -> f64 {
+    std.f64.ceil(pt * (96.0 / 72.0) - 1.0e-6) * 0.75
+}
+
+// ============================================================================
 // Font & Glyph Types
 // ============================================================================
 

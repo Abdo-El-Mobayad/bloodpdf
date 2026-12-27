@@ -448,9 +448,11 @@ test "paginate multi-page table repeats thead on pages 1 2 3 with exact column a
         let saw_border = false
         for cmd in pg.commands {
             match cmd {
-                DrawCommand.FillRect { color, .. } => {
+                DrawCommand.FillRect { rect, color, .. } => {
                     if color == Color.rgb(30u8, 41u8, 59u8) {
                         saw_hdr_bg = true
+                    } else if rect.w <= 2.0 || rect.h <= 2.0 {
+                        saw_border = true
                     }
                 }
                 DrawCommand.StrokeRect { .. } | DrawCommand.DrawLine { .. } => {

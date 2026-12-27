@@ -23,7 +23,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { deflateSync } from 'node:zlib';
+import { deflateSync, inflateSync } from 'node:zlib';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..');
@@ -1225,6 +1225,109 @@ async function main() {
         }
       } finally {
         depthEngine.dispose();
+      }
+    });
+
+    await test('Regression [overflow-wrap: break-word]: 200+ char unbroken URL wraps cleanly inside 320px box', async () => {
+      const longUrl =
+        'https://api.example.invalid/v2/webhooks/delivery/' +
+        'a1b2c3d4e5f6'.repeat(14) +
+        '?sig=deadbeef';
+      const html = `<!doctype html><html><head><style>
+        @page { size: A4; margin: 14mm; }
+        body { font-family: "IBM Plex Sans", sans-serif; font-size: 9pt; line-height: 1.4; margin: 0; }
+        .box { width: 320px; border: 1px solid #be123c; padding: 8px; overflow-wrap: break-word; }
+      </style></head><body><div class="box">${longUrl}</div></body></html>`;
+
+      const inPath = join(workDir, 'break-word.html');
+      const cliOut = join(workDir, 'break-word-cli.pdf');
+      writeFileSync(inPath, html, 'utf8');
+
+      const cliFontArgs = bundledFonts.flatMap((f) => ['--font', `${f.family}=${f.path}`]);
+      const cliRes = runCli([inPath, ...cliFontArgs, '-o', cliOut], { encoding: 'utf8' });
+      assert.equal(cliRes.status, 0, `break-word CLI failed: ${cliRes.stderr}`);
+      const cliPdf = new Uint8Array(readFileSync(cliOut));
+
+      const bwEngine = await createEngine(distWasmPath);
+      let wasmPdf;
+      try {
+        for (const f of bundledFonts) {
+          bwEngine.registerFont({ family: f.family, weight: f.weight, style: f.style, data: f.data });
+        }
+        wasmPdf = bwEngine.render(html);
+      } finally {
+        bwEngine.dispose();
+      }
+
+      assertValidPdf(wasmPdf, 'overflow-wrap: break-word');
+      assert.equal(sha256(cliPdf), sha256(wasmPdf), 'break-word CLI === Wasm SHA-256 mismatch');
+
+      // Inspect the decompressed PDF page content stream to verify multi-line wrapping inside the 320px (240pt) box
+      const pdfTxt = latin1.decode(wasmPdf);
+      const cMatch = /\/Contents\s+(\d+)\s+0\s+R/.exec(pdfTxt);
+      assert.ok(cMatch, 'break-word PDF missing /Contents stream');
+      const objIdx = pdfTxt.indexOf(`${cMatch[1]} 0 obj`);
+      assert.ok(objIdx >= 0, 'break-word PDF missing content object');
+      const streamStart = pdfTxt.indexOf('\nstream\n', objIdx) + '\nstream\n'.length;
+      const streamEnd = pdfTxt.indexOf('\nendstream', streamStart);
+      assert.ok(streamEnd > streamStart, 'break-word PDF malformed stream bounds');
+      const contentStream = inflateSync(wasmPdf.subarray(streamStart, streamEnd)).toString('latin1');
+
+      // 1. Verify >= 4 distinct text baseline Y positions (`1 0 0 1 <x> <y> Tm`)
+      const ySet = new Set();
+      const xVals = [];
+      for (const m of contentStream.matchAll(/1 0 0 1 ([\d.]+) ([\d.]+) Tm/g)) {
+        xVals.push(Number(m[1]));
+        ySet.add(Number(m[2]).toFixed(2));
+      }
+      assert.ok(
+        ySet.size >= 4,
+        `overflow-wrap: break-word failed to wrap 230-char URL inside 320px box: only ${ySet.size} text line(s) emitted`
+      );
+      // Every line must start within the 320px box (margin 14mm = 39.69pt + border/padding <= 60pt)
+      for (const x of xVals) {
+        assert.ok(x >= 39 && x <= 60, `unexpected wrapped line X origin ${x}pt outside 320px box`);
+      }
+
+      // 2. Verify no single TJ/Tj text run exceeds 80 glyphs (unwrapped URL would emit ~230 glyphs on 1 line)
+      const textRuns = [...contentStream.matchAll(/(?:\[([^\]]+)\]\s*TJ|<([0-9A-Fa-f]+)>\s*Tj)/g)];
+      assert.ok(textRuns.length >= 4, `expected >= 4 TJ/Tj text runs for wrapped URL, got ${textRuns.length}`);
+      for (const run of textRuns) {
+        let glyphs = 0;
+        if (run[1] !== undefined) {
+          for (const hex of run[1].matchAll(/<([0-9A-Fa-f]+)>/g)) {
+            glyphs += hex[1].length / 4;
+          }
+        } else if (run[2] !== undefined) {
+          glyphs = run[2].length / 4;
+        }
+        assert.ok(
+          glyphs > 0 && glyphs <= 80,
+          `wrapped line emitted ${glyphs} glyphs (expected <= 80 glyphs per line inside 320px box)`
+        );
+      }
+
+      // 3. Verify the bordered box rectangle expanded vertically to enclose all wrapped lines (height >= 48pt vs ~24pt unwrapped)
+      const rectMatches = [...contentStream.matchAll(/([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re/g)];
+      const boxRect = rectMatches.find((m) => Number(m[3]) >= 240 && Number(m[3]) <= 265);
+      assert.ok(boxRect, 'expected 320px (+padding/border) box rectangle in content stream');
+      const boxHeightPt = Number(boxRect[4]);
+      assert.ok(
+        boxHeightPt >= 48,
+        `320px break-word box height is only ${boxHeightPt}pt (expected >= 48pt for >= 4 wrapped lines)`
+      );
+
+      // 4. Verify pdftotext recovers URL start and end cleanly without U+FFFD
+      if (pdftotextAvailable) {
+        const ptt = spawnSync('pdftotext', ['-enc', 'UTF-8', cliOut, '-'], {
+          encoding: 'utf8',
+          timeout: 15_000,
+        });
+        assert.equal(ptt.status, 0, `pdftotext failed on break-word PDF: ${ptt.stderr}`);
+        const flat = ptt.stdout.replace(/\s+/g, '');
+        assert.ok(!ptt.stdout.includes('\uFFFD'), 'break-word pdftotext contains U+FFFD');
+        assert.ok(flat.includes('https://api.example.invalid/v2/webhooks/delivery/'), 'missing URL prefix');
+        assert.ok(flat.includes('?sig=deadbeef'), 'missing URL suffix');
       }
     });
 

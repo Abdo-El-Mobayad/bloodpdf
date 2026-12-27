@@ -106,28 +106,45 @@ priv fn get_after_style(styled: StyledTree, node_id: u32) -> Option<ComputedStyl
 priv fn resolve_line_height_for_font(fonts: FontRegistry, font_id: u32, s: ComputedStyle) -> f64 {
     if s.line_height_is_normal {
         fonts.normal_line_height_pt(font_id, s.font_size)
+    } else if fonts.is_truetype(font_id) {
+        blink_layout_unit_pt(s.resolved_line_height())
     } else {
         s.resolved_line_height()
+    }
+}
+
+// Blink CalculateLeadingSpace (third_party/blink/renderer/core/layout/inline/line_utils.cc:35-44):
+// ascent_leading_spacing = floor((line_height_px - (ascent_px + descent_px)) / 2),
+// descent_leading_spacing = line_height - content_height - ascent_leading_spacing.
+priv fn blink_leading_space(is_ttf: bool, line_h: f64, ascent: f64, descent: f64) -> (f64, f64) {
+    let content_h = ascent + descent
+    if is_ttf {
+        let lh_px = line_h * (96.0 / 72.0)
+        let ch_px = content_h * (96.0 / 72.0)
+        let asc_lead_px = std.f64.floor((lh_px - ch_px) * 0.5 + 1.0e-9)
+        let asc_lead = asc_lead_px * 0.75
+        let desc_lead = line_h - content_h - asc_lead
+        (asc_lead, desc_lead)
+    } else {
+        let half = (line_h - content_h) * 0.5
+        (half, half)
     }
 }
 
 priv fn border_side_w(side: BorderSide) -> f64 {
     if side.style == BorderStyle.None || side.width <= 0.0 {
         0.0
-    } else if side.width < 0.75 {
-        // Blink snaps non-zero CSS border widths in (0, 1px) to 1px (0.75pt) at 1x print scale
-        0.75
     } else {
-        side.width
+        blink_clamp_line_width(side.width)
     }
 }
 
 priv fn resolve_padding(s: ComputedStyle, container_w: f64) -> EdgeValues {
     EdgeValues {
-        top: std.f64.max(0.0, s.padding_top.resolve(container_w))
-        right: std.f64.max(0.0, s.padding_right.resolve(container_w))
-        bottom: std.f64.max(0.0, s.padding_bottom.resolve(container_w))
-        left: std.f64.max(0.0, s.padding_left.resolve(container_w))
+        top: blink_layout_unit_trunc_pt(std.f64.max(0.0, s.padding_top.resolve(container_w)))
+        right: blink_layout_unit_trunc_pt(std.f64.max(0.0, s.padding_right.resolve(container_w)))
+        bottom: blink_layout_unit_trunc_pt(std.f64.max(0.0, s.padding_bottom.resolve(container_w)))
+        left: blink_layout_unit_trunc_pt(std.f64.max(0.0, s.padding_left.resolve(container_w)))
     }
 }
 
@@ -939,19 +956,44 @@ priv fn measure_node_intrinsic(
     }
 
     // General container: group consecutive inline children and max over block children
+    // Collapse leading/trailing ASCII whitespace around inline runs (CSS Text 3)
     let best_min = 0.0
     let best_max = 0.0
     let before_iw = measure_pseudo_intrinsic(state, fonts, node_id, true)
     let cur_inline_min = before_iw.min_w
     let cur_inline_max = before_iw.max_w
+    let has_inline_content = before_iw.max_w > 0.0
+    let pending_space_w: f64 = 0.0
+    let preserve_ws = s.white_space == WhiteSpace.Pre || s.white_space == WhiteSpace.PreWrap
 
     for i in 0..node.children.len() {
         let cid = node.children[i]
         let cn = state.dom.nodes[cid.to_u64()]
         if cn.kind == NodeKind.Text {
-            let iw = measure_text_intrinsic(fonts, cn.text, s)
-            cur_inline_min = std.f64.max(cur_inline_min, iw.min_w)
-            cur_inline_max = cur_inline_max + iw.max_w
+            if !preserve_ws && is_ascii_whitespace_only(cn.text) {
+                if has_inline_content && pending_space_w == 0.0 {
+                    let fid = fonts.resolve(s.font_family, s.font_weight, s.font_style)
+                    pending_space_w = fonts.measure_text(fid, " ", s.font_size, s.letter_spacing) + s.word_spacing
+                }
+                continue
+            }
+            let raw_t = if !preserve_ws && !has_inline_content { cn.text.trim_start() } else { cn.text }
+            let trimmed_t = if !preserve_ws { raw_t.trim_end() } else { raw_t }
+            let had_trail_ws = !preserve_ws && trimmed_t.len() < raw_t.len()
+            let iw = measure_text_intrinsic(fonts, trimmed_t, s)
+            if iw.max_w > 0.0 || iw.min_w > 0.0 {
+                if has_inline_content && pending_space_w > 0.0 {
+                    cur_inline_max = cur_inline_max + pending_space_w
+                }
+                pending_space_w = 0.0
+                cur_inline_min = std.f64.max(cur_inline_min, iw.min_w)
+                cur_inline_max = cur_inline_max + iw.max_w
+                has_inline_content = true
+            }
+            if had_trail_ws && has_inline_content {
+                let fid = fonts.resolve(s.font_family, s.font_weight, s.font_style)
+                pending_space_w = fonts.measure_text(fid, " ", s.font_size, s.letter_spacing) + s.word_spacing
+            }
         } else if cn.kind == NodeKind.Element {
             let cs_disp = state.styled.styles[cid.to_u64()].display
             let cs_pos = state.styled.styles[cid.to_u64()].position
@@ -963,15 +1005,24 @@ priv fn measure_node_intrinsic(
                 best_max = std.f64.max(best_max, cur_inline_max)
                 cur_inline_min = 0.0
                 cur_inline_max = 0.0
+                has_inline_content = false
+                pending_space_w = 0.0
             } else if is_inline_level_display(cs_disp) || is_replaced_tag(cn.tag) {
                 let iw = measure_node_intrinsic(state, fonts, cid, depth + 1u32)
+                if has_inline_content && pending_space_w > 0.0 {
+                    cur_inline_max = cur_inline_max + pending_space_w
+                }
+                pending_space_w = 0.0
                 cur_inline_min = std.f64.max(cur_inline_min, iw.min_w)
                 cur_inline_max = cur_inline_max + iw.max_w
+                has_inline_content = true
             } else {
                 best_min = std.f64.max(best_min, cur_inline_min)
                 best_max = std.f64.max(best_max, cur_inline_max)
                 cur_inline_min = 0.0
                 cur_inline_max = 0.0
+                has_inline_content = false
+                pending_space_w = 0.0
                 let iw = measure_node_intrinsic(state, fonts, cid, depth + 1u32)
                 best_min = std.f64.max(best_min, iw.min_w)
                 best_max = std.f64.max(best_max, iw.max_w)
@@ -980,8 +1031,13 @@ priv fn measure_node_intrinsic(
     }
 
     let after_iw = measure_pseudo_intrinsic(state, fonts, node_id, false)
-    cur_inline_min = std.f64.max(cur_inline_min, after_iw.min_w)
-    cur_inline_max = cur_inline_max + after_iw.max_w
+    if after_iw.max_w > 0.0 || after_iw.min_w > 0.0 {
+        if has_inline_content && pending_space_w > 0.0 {
+            cur_inline_max = cur_inline_max + pending_space_w
+        }
+        cur_inline_min = std.f64.max(cur_inline_min, after_iw.min_w)
+        cur_inline_max = cur_inline_max + after_iw.max_w
+    }
 
     best_min = std.f64.max(best_min, cur_inline_min)
     best_max = std.f64.max(best_max, cur_inline_max)
@@ -1015,6 +1071,7 @@ priv fn layout_svg_element(
     avail_w: f64,
     avail_h: f64,
     inherited_href: str,
+    forced_outer_w: Option<f64>,
 ) -> LayoutBox {
     let s = get_node_style(state.styled, node_id)
     let pad = resolve_padding(s, avail_w)
@@ -1034,7 +1091,10 @@ priv fn layout_svg_element(
 
     let cw = 0.0
     let ch = 0.0
-    if css_w is .Some(w_raw) && css_h is .Some(h_raw) {
+    if forced_outer_w is .Some(fw) {
+        cw = std.f64.max(0.0, fw - pad.left - pad.right - border.left - border.right)
+        ch = if css_h is .Some(h_raw) { to_content_h(s, h_raw, pad, border) } else { cw / ar }
+    } else if css_w is .Some(w_raw) && css_h is .Some(h_raw) {
         cw = to_content_w(s, w_raw, pad, border)
         ch = to_content_h(s, h_raw, pad, border)
     } else if css_w is .Some(w_raw) {
@@ -1094,6 +1154,7 @@ priv fn layout_img_element(
     avail_w: f64,
     avail_h: f64,
     inherited_href: str,
+    forced_outer_w: Option<f64>,
 ) -> LayoutBox {
     let node = state.dom.nodes[node_id.to_u64()]
     let s = get_node_style(state.styled, node_id)
@@ -1164,7 +1225,10 @@ priv fn layout_img_element(
 
     let cw = 0.0
     let ch = 0.0
-    if eff_w is .Some(w) && eff_h is .Some(h) {
+    if forced_outer_w is .Some(fw) {
+        cw = std.f64.max(0.0, fw - pad.left - pad.right - border.left - border.right)
+        ch = if css_h is .Some(h_raw) { to_content_h(s, h_raw, pad, border) } else { cw / ar }
+    } else if eff_w is .Some(w) && eff_h is .Some(h) {
         cw = w
         ch = h
     } else if eff_w is .Some(w) {
@@ -2086,29 +2150,6 @@ priv fn push_text_atoms(
         let word = text[start..i].clone()
         if s.font_variant == FontVariant.SmallCaps {
             push_small_caps_word_atoms(mut atoms, fonts, word, s, font_id, link_href, span_chrome, need_span_style, 0.0, 0.0, pad_t, pad_b)
-        } else if s.word_break_all && word.len() > 1u64 {
-            let cps = decode_utf8_codepoints(word)
-            for ci in 0..cps.len() {
-                let piece = encode_utf8_codepoints([cps[ci]])
-                let pw = fonts.measure_text(font_id, piece, s.font_size, s.letter_spacing)
-                let sp_st: Option<ComputedStyle> = if need_span_style { .Some(s.clone()) } else { .None }
-                atoms.push(InlineAtom {
-                    kind: InlineAtomKind.Word { text: piece }
-                    props
-                    span_style: move sp_st
-                    font_id
-                    width: pw
-                    ascent
-                    descent
-                    line_height: lh
-                    link_href: link_href.clone()
-                    has_span_chrome: span_chrome
-                    span_pad_left: 0.0
-                    span_pad_right: 0.0
-                    span_pad_top: pad_t
-                    span_pad_bottom: pad_b
-                })
-            }
         } else {
             let ww = fonts.measure_text(font_id, word, s.font_size, s.letter_spacing)
             let sp_st: Option<ComputedStyle> = if need_span_style { .Some(s.clone()) } else { .None }
@@ -2185,7 +2226,20 @@ priv fn inline_block_last_baseline(b: LayoutBox, depth: u32) -> Option<f64> {
         let n = b.children.len()
         for ri in 0..n {
             let idx = n - 1u64 - ri
-            if inline_block_last_baseline(b.children[idx], depth + 1u32) is .Some(bl) {
+            let child = b.children[idx]
+            if child.kind == BoxKind.TextLine {
+                if !child.text_runs.is_empty() {
+                    return .Some(child.text_runs[child.text_runs.len() - 1u64].y)
+                }
+                // Replaced inline child (<img>/<svg>) sitting on a TextLine establishes the line baseline
+                if !child.children.is_empty() {
+                    let last_c = child.children[child.children.len() - 1u64]
+                    if last_c.kind == BoxKind.Image || last_c.kind == BoxKind.Svg {
+                        return .Some(last_c.rect.y + last_c.rect.h + last_c.margin.bottom)
+                    }
+                }
+            }
+            if inline_block_last_baseline(child, depth + 1u32) is .Some(bl) {
                 return .Some(bl)
             }
         }
@@ -2391,74 +2445,100 @@ priv fn collect_inline_atoms_inner(
     counters_exit_node(mut state, prev_cdepth)
 }
 
-priv fn split_long_word_atom(
+priv fn split_word_atom_at_width(
     fonts: FontRegistry,
-    move atom: InlineAtom,
-    max_width: f64,
-) -> Vec<InlineAtom> {
+    atom: InlineAtom,
+    avail_w: f64,
+    force_one_char: bool,
+) -> Option<(InlineAtom, InlineAtom)> {
     let InlineAtomKind.Word { text } = atom.kind else {
-        return [atom]
+        return .None
     }
-    if max_width <= 0.0 || atom.width <= max_width {
-        return [atom]
+    let byte_len = text.len()
+    if byte_len <= 1u64 {
+        return .None
     }
-    let cps = decode_utf8_codepoints(text)
-    if cps.len() <= 1u64 {
-        return [atom]
-    }
-    let out: Vec<InlineAtom> = []
-    let cur_cps: Vec<u32> = []
-    let cur_w = 0.0
-    for i in 0..cps.len() {
-        let cp = cps[i]
-        let cw = fonts.measure_codepoint(atom.font_id, cp, atom.props.font_size) + atom.props.letter_spacing
-        if !cur_cps.is_empty() && cur_w + cw > max_width {
-            let piece = encode_utf8_codepoints(cur_cps)
-            let pw = fonts.measure_text(atom.font_id, piece, atom.props.font_size, atom.props.letter_spacing)
-            out.push(InlineAtom {
-                kind: InlineAtomKind.Word { text: piece }
-                props: atom.props
-                span_style: atom.span_style.clone()
-                font_id: atom.font_id
-                width: pw
-                ascent: atom.ascent
-                descent: atom.descent
-                line_height: atom.line_height
-                link_href: atom.link_href.clone()
-                has_span_chrome: atom.has_span_chrome
-                span_pad_left: atom.span_pad_left
-                span_pad_right: atom.span_pad_right
-                span_pad_top: atom.span_pad_top
-                span_pad_bottom: atom.span_pad_bottom
-            })
-            cur_cps = [cp]
-            cur_w = cw
-        } else {
-            cur_cps.push(cp)
-            cur_w = cur_w + cw
+    // Collect UTF-8 codepoint boundary byte offsets (0..=byte_len)
+    let cp_offsets: Vec<u64> = Vec.with_capacity<u64>(byte_len + 1u64)
+    for bi in 0..byte_len {
+        let b = text.byte(bi)
+        if (b & 0xC0u8) != 0x80u8 {
+            cp_offsets.push(bi)
         }
     }
-    if !cur_cps.is_empty() {
-        let piece = encode_utf8_codepoints(cur_cps)
-        let pw = fonts.measure_text(atom.font_id, piece, atom.props.font_size, atom.props.letter_spacing)
-        out.push(InlineAtom {
-            kind: InlineAtomKind.Word { text: piece }
-            props: atom.props
-            span_style: atom.span_style.clone()
-            font_id: atom.font_id
-            width: pw
-            ascent: atom.ascent
-            descent: atom.descent
-            line_height: atom.line_height
-            link_href: atom.link_href.clone()
-            has_span_chrome: atom.has_span_chrome
-            span_pad_left: atom.span_pad_left
-            span_pad_right: atom.span_pad_right
-            span_pad_top: atom.span_pad_top
-            span_pad_bottom: atom.span_pad_bottom
-        })
+    cp_offsets.push(byte_len)
+    let n_cps = cp_offsets.len() - 1u64
+    if n_cps <= 1u64 {
+        return .None
     }
-    out
+
+    let pad_l = if atom.has_span_chrome { atom.span_pad_left } else { 0.0 }
+    let budget = avail_w - pad_l
+    let split_k: u64 = 0
+    if budget > 0.0 {
+        let lo: u64 = 0
+        let hi: u64 = n_cps
+        while lo < hi {
+            let mid = lo + (hi - lo + 1u64) / 2u64
+            let cand = text[0..cp_offsets[mid]]
+            let cw = fonts.measure_text(atom.font_id, cand, atom.props.font_size, atom.props.letter_spacing)
+            if cw <= budget + 0.001 {
+                lo = mid
+            } else {
+                hi = mid - 1u64
+            }
+        }
+        split_k = lo
+    }
+
+    if split_k == 0u64 {
+        if !force_one_char {
+            return .None
+        }
+        split_k = 1u64
+    }
+    if split_k >= n_cps {
+        return .None
+    }
+
+    let split_byte = cp_offsets[split_k]
+    let left_text = text[0..split_byte].clone()
+    let right_text = text[split_byte..byte_len].clone()
+    let lw = fonts.measure_text(atom.font_id, left_text, atom.props.font_size, atom.props.letter_spacing)
+    let rw = fonts.measure_text(atom.font_id, right_text, atom.props.font_size, atom.props.letter_spacing)
+    let left_atom = InlineAtom {
+        kind: InlineAtomKind.Word { text: left_text }
+        props: atom.props
+        span_style: atom.span_style.clone()
+        font_id: atom.font_id
+        width: lw
+        ascent: atom.ascent
+        descent: atom.descent
+        line_height: atom.line_height
+        link_href: atom.link_href.clone()
+        has_span_chrome: atom.has_span_chrome
+        span_pad_left: atom.span_pad_left
+        span_pad_right: 0.0
+        span_pad_top: atom.span_pad_top
+        span_pad_bottom: atom.span_pad_bottom
+    }
+    let right_atom = InlineAtom {
+        kind: InlineAtomKind.Word { text: right_text }
+        props: atom.props
+        span_style: atom.span_style.clone()
+        font_id: atom.font_id
+        width: rw
+        ascent: atom.ascent
+        descent: atom.descent
+        line_height: atom.line_height
+        link_href: atom.link_href.clone()
+        has_span_chrome: atom.has_span_chrome
+        span_pad_left: 0.0
+        span_pad_right: atom.span_pad_right
+        span_pad_top: atom.span_pad_top
+        span_pad_bottom: atom.span_pad_bottom
+    }
+    .Some((move left_atom, move right_atom))
 }
 
 priv fn float_band_edges(
@@ -2537,29 +2617,9 @@ priv fn layout_inline_atoms_with_floats(
         return ([], 0.0)
     }
 
-    // Break overly long words ONLY when word-break: break-all or overflow-wrap: break-word is active (Blink parity!)
     let allow_wrap = block_style.white_space != WhiteSpace.Nowrap && block_style.white_space != WhiteSpace.Pre
-    let atoms: Vec<InlineAtom> = Vec.with_capacity<InlineAtom>(atoms_in.len())
-    for a in move atoms_in {
-        let atom_allow_wrap = allow_wrap
-            && a.props.white_space != WhiteSpace.Nowrap
-            && a.props.white_space != WhiteSpace.Pre
-        let atom_can_char_split = atom_allow_wrap
-            && (a.props.overflow_wrap_break
-                || a.props.word_break_all
-                || block_style.overflow_wrap_break
-                || block_style.word_break_all)
-        if atom_can_char_split && a.width > max_width && max_width > 8.0 {
-            if a.kind is InlineAtomKind.Word { .. } {
-                let pieces = split_long_word_atom(fonts, move a, max_width)
-                for pc in move pieces {
-                    atoms.push(move pc)
-                }
-                continue
-            }
-        }
-        atoms.push(move a)
-    }
+    let src_atoms = atoms_in
+    let atoms: Vec<InlineAtom> = Vec.with_capacity<InlineAtom>(src_atoms.len())
 
     let resolved_indent = block_style.text_indent + (block_style.text_indent_pct / 100.0) * max_width
     let block_font_id = fonts.resolve(block_style.font_family, block_style.font_weight, block_style.font_style)
@@ -2568,32 +2628,35 @@ priv fn layout_inline_atoms_with_floats(
     let block_lh = resolve_line_height_for_font(fonts, block_font_id, block_style)
     let est_lh = std.f64.max(1.0, block_lh)
 
-    // Line-break atoms into lines (respecting float exclusions per line band!)
+    // Line-break atoms into lines (Blink LineBreaker::HandleOverflow + float exclusions per line band)
     let line_ranges: Vec<(u64, u64, bool, f64, f64, f64)> = [] // (start, end_excl, hard_break, line_x, line_avail_w, line_y)
-    let n = atoms.len()
-    let pos: u64 = 0
+    let n = src_atoms.len()
+    let src_pos: u64 = 0
+    let pending_rem: Option<InlineAtom> = .None
     let line_idx: u64 = 0
     let probe_y = start_y
 
-    while pos < n {
-        // Skip leading collapsible spaces & soft breaks
-        while pos < n {
-            match atoms[pos].kind {
-                InlineAtomKind.Space { collapsible, .. } => {
-                    if collapsible {
-                        pos = pos + 1u64
+    while pending_rem.is_some() || src_pos < n {
+        // Skip leading collapsible spaces & soft breaks (only when no split remainder is pending)
+        if pending_rem.is_none() {
+            while src_pos < n {
+                match src_atoms[src_pos].kind {
+                    InlineAtomKind.Space { collapsible, .. } => {
+                        if collapsible {
+                            src_pos = src_pos + 1u64
+                            continue
+                        }
+                        break
+                    }
+                    InlineAtomKind.SoftBreak => {
+                        src_pos = src_pos + 1u64
                         continue
                     }
-                    break
+                    _ => break
                 }
-                InlineAtomKind.SoftBreak => {
-                    pos = pos + 1u64
-                    continue
-                }
-                _ => break
             }
         }
-        if pos >= n {
+        if pending_rem.is_none() && src_pos >= n {
             break
         }
 
@@ -2622,33 +2685,42 @@ priv fn layout_inline_atoms_with_floats(
             band_w = max_width
         }
 
-        let line_start = pos
+        let line_start = atoms.len()
         let indent = if line_idx == 0u64 { resolved_indent } else { 0.0 }
         let line_limit = std.f64.max(1.0, band_w - indent)
         let cur_w = 0.0
         let hard_brk = false
         let last_break_pos = line_start
+        let last_break_src_pos = src_pos
 
-        while pos < n {
-            let a = atoms[pos]
-            if a.kind is InlineAtomKind.HardBreak {
-                hard_brk = true
-                pos = pos + 1u64
-                break
+        while pending_rem.is_some() || src_pos < n {
+            let from_rem = pending_rem.is_some()
+            let a = match pending_rem {
+                .Some(rem) => rem.clone()
+                .None => src_atoms[src_pos].clone()
             }
-            if a.kind is InlineAtomKind.SoftBreak {
-                if pos > line_start {
-                    last_break_pos = pos
+            if !from_rem {
+                if a.kind is InlineAtomKind.HardBreak {
+                    hard_brk = true
+                    src_pos = src_pos + 1u64
+                    break
                 }
-                pos = pos + 1u64
-                continue
+                if a.kind is InlineAtomKind.SoftBreak {
+                    if atoms.len() > line_start {
+                        last_break_pos = atoms.len()
+                        last_break_src_pos = src_pos + 1u64
+                    }
+                    src_pos = src_pos + 1u64
+                    continue
+                }
             }
 
-            // Determine if a CSS Text 3 soft line-break opportunity exists BEFORE atom `pos`
-            let break_allowed_before = if pos == line_start {
+            let cur_len = atoms.len()
+            // Determine if a CSS Text 3 soft line-break opportunity exists BEFORE atom `a`
+            let break_allowed_before = if cur_len == line_start {
                 false
             } else {
-                let prev = atoms[pos - 1u64]
+                let prev = atoms[cur_len - 1u64]
                 let prev_is_break_after = match prev.kind {
                     InlineAtomKind.Space { .. } | InlineAtomKind.SoftBreak => true
                     InlineAtomKind.Word { text } => {
@@ -2679,13 +2751,14 @@ priv fn layout_inline_atoms_with_floats(
                 && a.props.white_space != WhiteSpace.Pre
 
             if can_wrap_here && break_allowed_before {
-                last_break_pos = pos
+                last_break_pos = cur_len
+                last_break_src_pos = src_pos
             }
 
             // Account for boundary kerning when two adjacent Word atoms share a font (e.g. hyphen split)
             let boundary_kern = 0.0
-            if pos > line_start {
-                let prev = atoms[pos - 1u64]
+            if cur_len > line_start {
+                let prev = atoms[cur_len - 1u64]
                 if prev.font_id == a.font_id && prev.props.font_size == a.props.font_size {
                     match prev.kind {
                         InlineAtomKind.Word { text: pt } => {
@@ -2714,26 +2787,77 @@ priv fn layout_inline_atoms_with_floats(
             }
 
             let item_w = a.width + boundary_kern + (if a.has_span_chrome { a.span_pad_left + a.span_pad_right } else { 0.0 })
-            if can_wrap_here && pos > line_start && cur_w + item_w > line_limit + 0.01 {
-                if a.kind is InlineAtomKind.Space { collapsible: true, .. } {
-                    pos = pos + 1u64
+            let is_break_all = a.props.word_break_all || block_style.word_break_all
+            let is_break_word = a.props.overflow_wrap_break || block_style.overflow_wrap_break
+
+            if can_wrap_here && cur_w + item_w > line_limit + 0.01 {
+                if cur_len > line_start && (a.kind is InlineAtomKind.Space { collapsible: true, .. }) {
+                    if !from_rem {
+                        src_pos = src_pos + 1u64
+                    } else {
+                        pending_rem = .None
+                    }
                     break
                 }
-                if break_allowed_before {
+                // word-break: break-all splits immediately on the current line before rewinding
+                if is_break_all && (a.kind is InlineAtomKind.Word { .. }) {
+                    let rem_w = line_limit - cur_w - boundary_kern
+                    if split_word_atom_at_width(fonts, a, rem_w, cur_len == line_start) is .Some(pair) {
+                        let (left_atom, right_atom) = move pair
+                        atoms.push(move left_atom)
+                        if !from_rem {
+                            src_pos = src_pos + 1u64
+                        }
+                        pending_rem = .Some(move right_atom)
+                        break
+                    }
+                    if cur_len > line_start {
+                        break
+                    }
+                }
+                if cur_len > line_start && break_allowed_before {
                     break
                 }
                 if last_break_pos > line_start {
-                    pos = last_break_pos
+                    while atoms.len() > last_break_pos {
+                        let _ = try { atoms.pop()? } catch { std.NotFound { .. } => break }
+                    }
+                    src_pos = last_break_src_pos
+                    pending_rem = .None
                     break
                 }
-                // Inside an unbreakable cluster with no prior break on this line: keep glued to avoid splitting!
+                // Blink LineBreaker::HandleOverflow: no prior soft wrap opportunity on this line.
+                // When overflow-wrap: break-word / anywhere is active, split the overflowing word to fit line_limit!
+                if is_break_word {
+                    if a.kind is InlineAtomKind.Word { .. } {
+                        let rem_w = line_limit - cur_w - boundary_kern
+                        if split_word_atom_at_width(fonts, a, rem_w, cur_len == line_start) is .Some(pair) {
+                            let (left_atom, right_atom) = move pair
+                            atoms.push(move left_atom)
+                            if !from_rem {
+                                src_pos = src_pos + 1u64
+                            }
+                            pending_rem = .Some(move right_atom)
+                            break
+                        }
+                    }
+                    if cur_len > line_start {
+                        break
+                    }
+                }
+                // Inside an unbreakable cluster with no prior break and normal wrapping: keep glued to avoid splitting!
+            }
+            atoms.push(move a)
+            if from_rem {
+                pending_rem = .None
+            } else {
+                src_pos = src_pos + 1u64
             }
             cur_w = cur_w + item_w
-            pos = pos + 1u64
         }
 
         // Trim trailing collapsible spaces & soft breaks from [line_start, line_end)
-        let line_end = if hard_brk { pos - 1u64 } else { pos }
+        let line_end = atoms.len()
         while line_end > line_start {
             match atoms[line_end - 1u64].kind {
                 InlineAtomKind.Space { collapsible: true, .. } | InlineAtomKind.SoftBreak => {
@@ -2767,9 +2891,14 @@ priv fn layout_inline_atoms_with_floats(
         && block_style.white_space == WhiteSpace.Nowrap
     let is_rtl = block_style.direction == Direction.Rtl
 
-    let strut_half_lead = (block_lh - (block_ascent + block_descent)) * 0.5
-    let strut_top = block_ascent + strut_half_lead
-    let strut_bot = block_descent + strut_half_lead
+    let block_is_ttf = fonts.is_truetype(block_font_id)
+    let (strut_asc_lead, strut_desc_lead) = blink_leading_space(block_is_ttf, block_lh, block_ascent, block_descent)
+    let strut_top = block_ascent + strut_asc_lead
+    let strut_bot = block_descent + strut_desc_lead
+    // Blink inline_box_state.cc:1388-1402 exact sub/super baseline shifts:
+    // Sub = +(parent_fs_px / 5 + 1) px, Super = -(parent_fs_px / 3 + 1) px
+    let sub_shift_pt = block_style.font_size * 0.2 + 0.75
+    let super_shift_pt = -(block_style.font_size / 3.0 + 0.75)
 
     for li in 0..total_lines {
         let (ls, le, hard_brk, band_l, band_w, target_y) = line_ranges[li]
@@ -2779,7 +2908,7 @@ priv fn layout_inline_atoms_with_floats(
         let is_last_line = (li + 1u64 == total_lines) || hard_brk
         let indent = if li == 0u64 { resolved_indent } else { 0.0 }
 
-        // CSS 2.1 §10.8.1 line-box construction (supports negative half-leading when line-height < ascent + descent!)
+        // CSS 2.1 §10.8.1 + Blink CalculateLeadingSpace & inline_box_state.cc vertical-align expansion
         let line_w = 0.0
         let max_top = strut_top
         let max_bot = strut_bot
@@ -2791,14 +2920,28 @@ priv fn layout_inline_atoms_with_floats(
             if a.kind is InlineAtomKind.SoftBreak { continue }
             let pad_h = if a.has_span_chrome { a.span_pad_left + a.span_pad_right } else { 0.0 }
             line_w = line_w + a.width + pad_h
-            let a_half_lead = (a.line_height - (a.ascent + a.descent)) * 0.5
-            let a_top = a.ascent + a_half_lead
-            let a_bot = a.descent + a_half_lead
+            let a_is_atomic = a.kind is InlineAtomKind.AtomicBox { .. }
+            let (a_asc_lead, a_desc_lead) = if a_is_atomic {
+                let half = (a.line_height - (a.ascent + a.descent)) * 0.5
+                (half, half)
+            } else {
+                blink_leading_space(fonts.is_truetype(a.font_id), a.line_height, a.ascent, a.descent)
+            }
+            let a_top = a.ascent + a_asc_lead
+            let a_bot = a.descent + a_desc_lead
             if a.props.vertical_align == VerticalAlign.Top || a.props.vertical_align == VerticalAlign.Bottom {
                 max_box_h = std.f64.max(max_box_h, a.line_height)
             } else {
-                max_top = std.f64.max(max_top, a_top)
-                max_bot = std.f64.max(max_bot, a_bot)
+                let va_shift = match a.props.vertical_align {
+                    VerticalAlign.Super => super_shift_pt
+                    VerticalAlign.Sub => sub_shift_pt
+                    _ => 0.0
+                }
+                if !a.props.vertical_align_offset.is_auto() {
+                    va_shift = va_shift - a.props.vertical_align_offset.resolve(a.line_height)
+                }
+                max_top = std.f64.max(max_top, a_top - va_shift)
+                max_bot = std.f64.max(max_bot, a_bot + va_shift)
             }
             if a.kind is InlineAtomKind.Space { .. } {
                 space_count = space_count + 1u64
@@ -2946,18 +3089,18 @@ priv fn layout_inline_atoms_with_floats(
                     if !txt.is_empty() {
                         let span_ascent = fonts.ascent_pt(run_font, run_props.font_size)
                         let span_descent = -fonts.descent_pt(run_font, run_props.font_size)
-                        let span_half_lead = (run_lh - (span_ascent + span_descent)) * 0.5
+                        let (span_asc_lead, span_desc_lead) = blink_leading_space(fonts.is_truetype(run_font), run_lh, span_ascent, span_descent)
                         let parent_xh = block_style.font_size * 0.52
                         let y_off = match run_props.vertical_align {
-                            VerticalAlign.Super => -block_style.font_size * 0.36
-                            VerticalAlign.Sub => block_style.font_size * 0.20
-                            VerticalAlign.Top => (cur_y + span_half_lead + span_ascent) - baseline_y
-                            VerticalAlign.Bottom => (cur_y + line_h - span_half_lead - span_descent) - baseline_y
+                            VerticalAlign.Super => super_shift_pt
+                            VerticalAlign.Sub => sub_shift_pt
+                            VerticalAlign.Top => (cur_y + span_asc_lead + span_ascent) - baseline_y
+                            VerticalAlign.Bottom => (cur_y + line_h - span_desc_lead - span_descent) - baseline_y
                             VerticalAlign.Middle => ((span_ascent - span_descent) - parent_xh) * 0.5
                             VerticalAlign.Baseline => 0.0
                         }
                         if !run_props.vertical_align_offset.is_auto() {
-                            y_off = y_off - run_props.vertical_align_offset.resolve(line_h)
+                            y_off = y_off - run_props.vertical_align_offset.resolve(run_lh)
                         }
                         let text_x = run_start_x + (if run_chrome { run_pad_l } else { 0.0 })
                         let text_y = baseline_y + y_off
@@ -3078,10 +3221,10 @@ priv fn layout_atomic_inline(
     }
     let node = state.dom.nodes[node_id.to_u64()]
     if node.tag == "svg" || node.tag == "SVG" || node.is_svg {
-        return layout_svg_element(mut state, mut fonts, node_id, avail_w, avail_h, inherited_href)
+        return layout_svg_element(mut state, mut fonts, node_id, avail_w, avail_h, inherited_href, .None)
     }
     if node.tag == "img" {
-        return layout_img_element(mut state, mut fonts, node_id, avail_w, avail_h, inherited_href)
+        return layout_img_element(mut state, mut fonts, node_id, avail_w, avail_h, inherited_href, .None)
     }
     if is_form_control_tag(node.tag) {
         return layout_form_control(mut state, mut fonts, node_id, avail_w, avail_h, inherited_href)
@@ -3342,10 +3485,9 @@ priv fn layout_block_fast_leaf_text(
     }
     let ascent = fonts.ascent_pt(font_id, s.font_size)
     let descent = -fonts.descent_pt(font_id, s.font_size)
-    let content_h = ascent + descent
     let line_h = resolve_line_height_for_font(fonts, font_id, s)
-    let half_leading = (line_h - content_h) * 0.5
-    let baseline_y = content_y + half_leading + ascent
+    let (asc_lead, _desc_lead) = blink_leading_space(fonts.is_truetype(font_id), line_h, ascent, descent)
+    let baseline_y = content_y + asc_lead + ascent
     let eff_align = if s.text_align_last != TextAlignLast.Auto {
         match s.text_align_last {
             TextAlignLast.Left => TextAlign.Left
@@ -4044,7 +4186,7 @@ priv fn layout_block_apply_list_marker(
     let ascent = fonts.ascent_pt(m_font, cs.font_size)
     let descent = -fonts.descent_pt(m_font, cs.font_size)
     let lh = resolve_line_height_for_font(fonts, m_font, cs)
-    let half_lead = (lh - (ascent + descent)) * 0.5
+    let (half_lead, _desc_lead) = blink_leading_space(fonts.is_truetype(m_font), lh, ascent, descent)
 
     // Render disc/circle/square as crisp Blink-style vector geometry (zero tofu glyphs!)
     if eff_ltype == ListStyleType.Disc || eff_ltype == ListStyleType.Circle || eff_ltype == ListStyleType.Square {
@@ -4099,7 +4241,8 @@ priv fn layout_block_apply_list_marker(
             let m_run = fonts.shape_run(m_font, marker_str, cs.font_size, cs.color, child_box.content_rect.x, m_y, 0.0, 0.0)
             child_box.text_runs.push(move m_run)
         } else {
-            let m_x = child_box.content_rect.x - mw - 5.0
+            // marker_str ("1. ") already includes the trailing space; match Blink outside marker position
+            let m_x = child_box.content_rect.x - mw
             let m_run = fonts.shape_run(m_font, marker_str, cs.font_size, cs.color, m_x, m_y, 0.0, 0.0)
             child_box.text_runs.push(move m_run)
         }
@@ -5030,7 +5173,7 @@ priv fn layout_flex_box_impl(
 
         if is_row {
             let iw = measure_node_intrinsic(state, fonts, cid, 0u32)
-            let intrinsic_outer = std.f64.max(0.0, iw.max_w - std.f64.max(0.0, cm.left) - std.f64.max(0.0, cm.right)) + 0.05
+            let intrinsic_outer = std.f64.max(0.0, iw.max_w - std.f64.max(0.0, cm.left) - std.f64.max(0.0, cm.right))
             if cs.flex_basis.resolve_opt(cw) is .Some(fb_v) {
                 base_main = if cs.box_sizing == BoxSizing.BorderBox { fb_v } else { fb_v + h_ch }
             } else if cs.width.resolve_opt(cw) is .Some(w_v) {
@@ -5040,6 +5183,9 @@ priv fn layout_flex_box_impl(
             }
             if cs.min_width.resolve_opt(cw) is .Some(mn) {
                 min_main = if cs.box_sizing == BoxSizing.BorderBox { mn } else { mn + h_ch }
+            } else if cs.overflow != Overflow.Visible || cn.tag == "svg" || cn.tag == "SVG" || cn.is_svg {
+                // CSS Flexbox §4.5 + Blink UA svg:not(:root) { overflow: hidden }: automatic min-width is 0
+                min_main = 0.0
             } else {
                 min_main = std.f64.min(std.f64.max(0.0, iw.min_w - std.f64.max(0.0, cm.left) - std.f64.max(0.0, cm.right)), base_main)
             }
@@ -6500,31 +6646,131 @@ priv fn layout_table_box_impl(
     let is_collapse = s.border_collapse == BorderCollapse.Collapse
     let spacing_h = if is_collapse { 0.0 } else { s.border_spacing_h }
     let spacing_v = if is_collapse { 0.0 } else { s.border_spacing_v }
-    let avail_cols_w = std.f64.max(10.0, cw - spacing_h * (num_cols + 1u64).to_f64())
 
-    // Compute per-column explicit hints, intrinsic min_w, and intrinsic max_w
-    let col_explicit: Vec<Option<f64>> = Vec.filled<Option<f64>>(num_cols, .None)
+    // Combine sections in visual order: thead -> tbody -> tfoot
+    let ordered_secs: Vec<TableSectionInfo> = []
+    for sec in move header_sections { ordered_secs.push(move sec) }
+    for sec in move body_sections { ordered_secs.push(move sec) }
+    for sec in move footer_sections { ordered_secs.push(move sec) }
+
+    // Blink TableBorders::UpdateTableBorder (table_borders.cc:394): outer collapsed table half-borders
+    let tbl_bt = table_clamp_border_side(s.border_top)
+    let tbl_bb = table_clamp_border_side(s.border_bottom)
+    let tbl_bl = table_clamp_border_side(s.border_left)
+    let tbl_br = table_clamp_border_side(s.border_right)
+    let tbl_half_t = 0.0
+    let tbl_half_b = 0.0
+    let tbl_half_l = 0.0
+    let tbl_half_r = 0.0
+    if is_collapse {
+        let max_t = tbl_bt.width
+        let max_b = tbl_bb.width
+        let max_l = tbl_bl.width
+        let max_r = tbl_br.width
+        let first_sec_seen = false
+        let last_nonempty_sec: Option<u64> = .None
+        for si in 0..ordered_secs.len() {
+            let rows = ordered_secs[si].rows
+            if rows.is_empty() { continue }
+            last_nonempty_sec = .Some(si)
+            if !first_sec_seen {
+                first_sec_seen = true
+                for ci in 0..rows[0].cells.len() {
+                    let cs = state.styled.styles[rows[0].cells[ci].node_id.to_u64()]
+                    max_t = std.f64.max(max_t, border_side_w(cs.border_top))
+                }
+            }
+            let n_r = rows.len()
+            let sample_stride: u64 = if n_r > 160u64 { 8u64 } else { 1u64 }
+            for ri in 0..n_r {
+                if sample_stride > 1u64 && ri >= 80u64 && ri + 10u64 < n_r && (ri % sample_stride) != 0u64 {
+                    continue
+                }
+                for ci in 0..rows[ri].cells.len() {
+                    let cell = rows[ri].cells[ci]
+                    let cs = state.styled.styles[cell.node_id.to_u64()]
+                    if cell.col == 0u64 {
+                        max_l = std.f64.max(max_l, border_side_w(cs.border_left))
+                    }
+                    if cell.col + cell.colspan >= num_cols {
+                        max_r = std.f64.max(max_r, border_side_w(cs.border_right))
+                    }
+                }
+            }
+        }
+        if last_nonempty_sec is .Some(lsi) {
+            let lrows = ordered_secs[lsi].rows
+            let last_r = lrows.len() - 1u64
+            for ci in 0..lrows[last_r].cells.len() {
+                let cs = state.styled.styles[lrows[last_r].cells[ci].node_id.to_u64()]
+                max_b = std.f64.max(max_b, border_side_w(cs.border_bottom))
+            }
+        }
+        tbl_half_t = max_t * 0.5
+        tbl_half_b = max_b * 0.5
+        tbl_half_l = max_l * 0.5
+        tbl_half_r = max_r * 0.5
+    }
+
+    // CSS 2.1 §17.6.2: collapsed tables ignore table padding; assignable width excludes outer half-borders
+    let eff_pad = if is_collapse { EdgeValues.zero() } else { pad }
+    let eff_border_l = if is_collapse { tbl_half_l } else { border.left }
+    let eff_border_r = if is_collapse { tbl_half_r } else { border.right }
+    let eff_border_t = if is_collapse { tbl_half_t } else { border.top }
+    let eff_border_b = if is_collapse { tbl_half_b } else { border.bottom }
+    let eff_h_chrome = eff_pad.left + eff_pad.right + eff_border_l + eff_border_r
+    let eff_v_chrome = eff_pad.top + eff_pad.bottom + eff_border_t + eff_border_b
+
+    // In CSS/Blink, table width is always border-box
+    let table_target_outer = if forced_outer_w is .Some(fw) {
+        fw
+    } else if s.width.resolve_opt(avail_w) is .Some(w) {
+        clamp_content_width(s, to_content_w(s, w, eff_pad, EdgeValues { top: eff_border_t, right: eff_border_r, bottom: eff_border_b, left: eff_border_l }), avail_w, eff_pad, EdgeValues { top: eff_border_t, right: eff_border_r, bottom: eff_border_b, left: eff_border_l }) + eff_h_chrome
+    } else {
+        let ml = if ml_auto { 0.0 } else { margin.left }
+        let mr = if mr_auto { 0.0 } else { margin.right }
+        std.f64.max(0.0, avail_w - ml - mr)
+    }
+    let eff_cw = std.f64.max(0.0, table_target_outer - eff_h_chrome)
+    let avail_cols_w = std.f64.max(10.0, eff_cw - spacing_h * (num_cols + 1u64).to_f64())
+
+    // Compute per-column percentage, fixed explicit hints, and intrinsic min_w / max_w (Blink table_layout_utils.cc)
+    let col_pct: Vec<Option<f64>> = Vec.filled<Option<f64>>(num_cols, .None)
+    let col_fixed: Vec<Option<f64>> = Vec.filled<Option<f64>>(num_cols, .None)
     for c in 0..std.num.min(num_cols, col_hints.len()) {
-        if col_hints[c].resolve_opt(avail_cols_w) is .Some(v) {
-            col_explicit[c] = .Some(v)
+        if col_hints[c].kind == LengthKind.Percent && col_hints[c].pct > 0.0 {
+            col_pct[c] = .Some(col_hints[c].pct)
+        } else if col_hints[c].resolve_opt(avail_cols_w) is .Some(v) {
+            col_fixed[c] = .Some(v)
         }
     }
 
-    let col_min: Vec<f64> = Vec.filled<f64>(num_cols, 12.0)
-    let col_max: Vec<f64> = Vec.filled<f64>(num_cols, 12.0)
+    let col_min: Vec<f64> = Vec.filled<f64>(num_cols, 0.0)
+    let col_max: Vec<f64> = Vec.filled<f64>(num_cols, 0.0)
 
-    // Measure intrinsic widths across all sections (with smart sampling for giant 1000+ row tables!)
-    measure_section_cols(state, fonts, header_sections.view_of(), avail_cols_w, mut col_explicit, mut col_min, mut col_max)
-    measure_section_cols(state, fonts, body_sections.view_of(), avail_cols_w, mut col_explicit, mut col_min, mut col_max)
-    measure_section_cols(state, fonts, footer_sections.view_of(), avail_cols_w, mut col_explicit, mut col_min, mut col_max)
+    measure_section_cols(state, fonts, ordered_secs.view_of(), avail_cols_w, is_collapse, mut col_pct, mut col_fixed, mut col_min, mut col_max)
 
-    // Resolve final column widths
+    // Clamp total percentage <= 100% per Blink ComputeColumnConstraints
+    let pct_accum = 0.0
+    for c in 0..num_cols {
+        if col_pct[c] is .Some(p) {
+            let clamped_p = std.f64.clamp(p, 0.0, std.f64.max(0.0, 100.0 - pct_accum))
+            col_pct[c] = .Some(clamped_p)
+            pct_accum = pct_accum + clamped_p
+        }
+    }
+
+    // Resolve final column widths using Blink TablesNG algorithms
     let col_w: Vec<f64> = Vec.filled<f64>(num_cols, 0.0)
     if s.table_layout == TableLayout.Fixed {
         let used = 0.0
         let auto_count: u64 = 0
         for c in 0..num_cols {
-            if col_explicit[c] is .Some(ew) {
+            if col_pct[c] is .Some(p) {
+                let ew = (p / 100.0) * avail_cols_w
+                col_w[c] = ew
+                used = used + ew
+            } else if col_fixed[c] is .Some(ew) {
                 col_w[c] = ew
                 used = used + ew
             } else {
@@ -6534,66 +6780,177 @@ priv fn layout_table_box_impl(
         if auto_count > 0u64 {
             let each = std.f64.max(12.0, (avail_cols_w - used) / auto_count.to_f64())
             for c in 0..num_cols {
-                if col_explicit[c] is .None {
+                if col_pct[c] is .None && col_fixed[c] is .None {
                     col_w[c] = each
                 }
             }
         }
     } else {
-        // Auto table layout: honor explicit column widths, then distribute remaining space using CSS 2.1 min/max interpolation
-        let fixed_sum = 0.0
-        let auto_min_sum = 0.0
-        let auto_max_sum = 0.0
-        let auto_cols: u64 = 0
+        // Blink DistributeInlineSizeToComputedInlineSizeAuto (table_layout_utils.cc:480-725)
+        let pct_w: Vec<f64> = Vec.filled<f64>(num_cols, 0.0)
+        let fixed_w: Vec<f64> = Vec.filled<f64>(num_cols, 0.0)
+        let guess_min = 0.0
+        let guess_pct = 0.0
+        let guess_spec = 0.0
+        let guess_max = 0.0
+        let pct_inc_sum = 0.0
+        let fixed_inc_sum = 0.0
+        let auto_inc_sum = 0.0
+        let total_auto_max = 0.0
+        let total_fixed_max = 0.0
+        let total_pct_w = 0.0
+        let pct_cnt: u64 = 0
+        let fixed_cnt: u64 = 0
+        let auto_cnt: u64 = 0
+
         for c in 0..num_cols {
-            if col_explicit[c] is .Some(ew) {
-                col_w[c] = std.f64.max(ew, 8.0)
-                fixed_sum = fixed_sum + col_w[c]
+            let cmin = col_min[c]
+            let cmax = std.f64.max(cmin, col_max[c])
+            col_max[c] = cmax
+            if col_pct[c] is .Some(p) {
+                let pw = std.f64.max(cmin, (p / 100.0) * avail_cols_w)
+                pct_w[c] = pw
+                pct_cnt = pct_cnt + 1u64
+                total_pct_w = total_pct_w + pw
+                guess_min = guess_min + cmin
+                guess_pct = guess_pct + pw
+                guess_spec = guess_spec + pw
+                guess_max = guess_max + pw
+                pct_inc_sum = pct_inc_sum + (pw - cmin)
+            } else if col_fixed[c] is .Some(fw) {
+                let sw = std.f64.max(cmin, fw)
+                fixed_w[c] = sw
+                fixed_cnt = fixed_cnt + 1u64
+                total_fixed_max = total_fixed_max + sw
+                guess_min = guess_min + cmin
+                guess_pct = guess_pct + cmin
+                guess_spec = guess_spec + sw
+                guess_max = guess_max + sw
+                fixed_inc_sum = fixed_inc_sum + (sw - cmin)
             } else {
-                auto_min_sum = auto_min_sum + col_min[c]
-                auto_max_sum = auto_max_sum + col_max[c]
-                auto_cols = auto_cols + 1u64
+                auto_cnt = auto_cnt + 1u64
+                total_auto_max = total_auto_max + cmax
+                guess_min = guess_min + cmin
+                guess_pct = guess_pct + cmin
+                guess_spec = guess_spec + cmin
+                guess_max = guess_max + cmax
+                auto_inc_sum = auto_inc_sum + (cmax - cmin)
             }
         }
 
-        if auto_cols > 0u64 {
-            let rem = std.f64.max(10.0, avail_cols_w - fixed_sum)
-            if auto_max_sum <= rem {
-                if table_has_explicit_w && auto_max_sum > 0.0 {
-                    let scale = rem / auto_max_sum
-                    for c in 0..num_cols {
-                        if col_explicit[c] is .None {
-                            col_w[c] = col_max[c] * scale
-                        }
-                    }
-                } else {
-                    for c in 0..num_cols {
-                        if col_explicit[c] is .None {
-                            col_w[c] = col_max[c]
-                        }
-                    }
-                }
-            } else if auto_min_sum <= rem {
-                let extra = rem - auto_min_sum
-                let diff_sum = std.f64.max(0.001, auto_max_sum - auto_min_sum)
+        let target_w = if table_has_explicit_w {
+            std.f64.max(avail_cols_w, guess_min)
+        } else {
+            std.f64.clamp(avail_cols_w, guess_min, std.f64.max(guess_min, guess_max))
+        }
+
+        if target_w <= guess_min + 0.001 {
+            // kMinGuess: all columns get min_inline_size (or scale down only if constrained table overflows avail)
+            if guess_min > avail_cols_w + 0.5 && table_has_explicit_w {
+                let scale = avail_cols_w / std.f64.max(0.001, guess_min)
                 for c in 0..num_cols {
-                    if col_explicit[c] is .None {
-                        col_w[c] = col_min[c] + extra * ((col_max[c] - col_min[c]) / diff_sum)
-                    }
+                    col_w[c] = std.f64.max(4.0, col_min[c] * scale)
                 }
             } else {
-                // Scale down proportionally to fit without overflowing table width
-                let scale = rem / std.f64.max(0.001, auto_min_sum)
                 for c in 0..num_cols {
-                    if col_explicit[c] is .None {
-                        col_w[c] = std.f64.max(8.0, col_min[c] * scale)
-                    }
+                    col_w[c] = col_min[c]
                 }
             }
-        } else if fixed_sum > 0.0 && (fixed_sum > avail_cols_w + 0.5 || (table_has_explicit_w && fixed_sum < avail_cols_w - 0.5)) {
-            let scale = avail_cols_w / fixed_sum
+        } else if target_w <= guess_pct + 0.001 {
+            // kPercentageGuess: percent columns grow from min toward pct_w; others get min
+            let dist = target_w - guess_min
             for c in 0..num_cols {
-                col_w[c] = col_w[c] * scale
+                if col_pct[c].is_some() {
+                    let delta = if pct_inc_sum > 0.001 {
+                        dist * ((pct_w[c] - col_min[c]) / pct_inc_sum)
+                    } else if pct_cnt > 0u64 {
+                        dist / pct_cnt.to_f64()
+                    } else {
+                        0.0
+                    }
+                    col_w[c] = col_min[c] + delta
+                } else {
+                    col_w[c] = col_min[c]
+                }
+            }
+        } else if target_w <= guess_spec + 0.001 {
+            // kSpecifiedGuess: percent gets pct_w, fixed grows from min toward fixed_w, auto gets min
+            let dist = target_w - guess_pct
+            for c in 0..num_cols {
+                if col_pct[c].is_some() {
+                    col_w[c] = pct_w[c]
+                } else if col_fixed[c].is_some() {
+                    let delta = if fixed_inc_sum > 0.001 {
+                        dist * ((fixed_w[c] - col_min[c]) / fixed_inc_sum)
+                    } else if fixed_cnt > 0u64 {
+                        dist / fixed_cnt.to_f64()
+                    } else {
+                        0.0
+                    }
+                    col_w[c] = col_min[c] + delta
+                } else {
+                    col_w[c] = col_min[c]
+                }
+            }
+        } else if target_w <= guess_max + 0.001 {
+            // kMaxGuess: percent gets pct_w, fixed gets fixed_w, auto grows from min toward max
+            let dist = target_w - guess_spec
+            for c in 0..num_cols {
+                if col_pct[c].is_some() {
+                    col_w[c] = pct_w[c]
+                } else if col_fixed[c].is_some() {
+                    col_w[c] = fixed_w[c]
+                } else {
+                    let delta = if auto_inc_sum > 0.001 {
+                        dist * ((col_max[c] - col_min[c]) / auto_inc_sum)
+                    } else if auto_cnt > 0u64 {
+                        dist / auto_cnt.to_f64()
+                    } else {
+                        0.0
+                    }
+                    col_w[c] = col_min[c] + delta
+                }
+            }
+        } else {
+            // kAboveMax: distribute excess width per Blink table_layout_utils.cc:680-740
+            let dist = target_w - guess_max
+            if auto_cnt > 0u64 {
+                for c in 0..num_cols {
+                    if col_pct[c].is_some() {
+                        col_w[c] = pct_w[c]
+                    } else if col_fixed[c].is_some() {
+                        col_w[c] = fixed_w[c]
+                    } else {
+                        let delta = if total_auto_max > 0.001 {
+                            dist * (col_max[c] / total_auto_max)
+                        } else {
+                            dist / auto_cnt.to_f64()
+                        }
+                        col_w[c] = col_max[c] + delta
+                    }
+                }
+            } else if fixed_cnt > 0u64 {
+                for c in 0..num_cols {
+                    if col_pct[c].is_some() {
+                        col_w[c] = pct_w[c]
+                    } else {
+                        let delta = if total_fixed_max > 0.001 {
+                            dist * (fixed_w[c] / total_fixed_max)
+                        } else {
+                            dist / fixed_cnt.to_f64()
+                        }
+                        col_w[c] = fixed_w[c] + delta
+                    }
+                }
+            } else if pct_cnt > 0u64 {
+                for c in 0..num_cols {
+                    let delta = if total_pct_w > 0.001 {
+                        dist * (pct_w[c] / total_pct_w)
+                    } else {
+                        dist / pct_cnt.to_f64()
+                    }
+                    col_w[c] = pct_w[c] + delta
+                }
             }
         }
     }
@@ -6603,8 +6960,8 @@ priv fn layout_table_box_impl(
     for c in 0..num_cols {
         actual_cols_w = actual_cols_w + col_w[c]
     }
-    let final_cw = if table_has_explicit_w { cw } else { std.f64.min(cw, actual_cols_w) }
-    let box_w = final_cw + h_chrome
+    let final_cw = if table_has_explicit_w { std.f64.max(eff_cw, actual_cols_w) } else { actual_cols_w }
+    let box_w = final_cw + eff_h_chrome
 
     if forced_outer_w is .None {
         let leftover = std.f64.max(0.0, avail_w - box_w)
@@ -6620,92 +6977,107 @@ priv fn layout_table_box_impl(
 
     // Column X offsets relative to table box origin
     let col_x: Vec<f64> = Vec.with_capacity<f64>(num_cols)
-    let cx = border.left + pad.left + spacing_h
+    let cx = eff_border_l + eff_pad.left + spacing_h
     for c in 0..num_cols {
         col_x.push(cx)
         cx = cx + col_w[c] + spacing_h
     }
 
+    // Precompute cross-section top/bottom border sides for collapsed border conflict resolution
+    let n_secs = ordered_secs.len()
+    let sec_first_top: Vec<Vec<BorderSide>> = Vec.with_capacity<Vec<BorderSide>>(n_secs)
+    let sec_last_bot: Vec<Vec<BorderSide>> = Vec.with_capacity<Vec<BorderSide>>(n_secs)
+    let sec_nonempty: Vec<bool> = Vec.with_capacity<bool>(n_secs)
+    for si in 0..n_secs {
+        let ftop: Vec<BorderSide> = Vec.filled<BorderSide>(num_cols, BorderSide.none())
+        let lbot: Vec<BorderSide> = Vec.filled<BorderSide>(num_cols, BorderSide.none())
+        let rows = ordered_secs[si].rows
+        if !rows.is_empty() {
+            sec_nonempty.push(true)
+            for ci in 0..rows[0].cells.len() {
+                let cell = rows[0].cells[ci]
+                let bt = table_clamp_border_side(state.styled.styles[cell.node_id.to_u64()].border_top)
+                let end_c = std.num.min(num_cols, cell.col + cell.colspan)
+                for c in cell.col..end_c {
+                    ftop[c] = table_win_border(ftop[c], bt)
+                }
+            }
+            let last_r = rows.len() - 1u64
+            for ri in 0..rows.len() {
+                for ci in 0..rows[ri].cells.len() {
+                    let cell = rows[ri].cells[ci]
+                    if ri + cell.rowspan >= rows.len() {
+                        let bb = table_clamp_border_side(state.styled.styles[cell.node_id.to_u64()].border_bottom)
+                        let end_c = std.num.min(num_cols, cell.col + cell.colspan)
+                        for c in cell.col..end_c {
+                            lbot[c] = table_win_border(lbot[c], bb)
+                        }
+                    }
+                }
+            }
+            let _ = last_r
+        } else {
+            sec_nonempty.push(false)
+        }
+        sec_first_top.push(move ftop)
+        sec_last_bot.push(move lbot)
+    }
+
     // Lay out captions & sections in visual order: top captions -> thead -> tbody -> tfoot -> bottom captions
     let section_boxes: Vec<LayoutBox> = []
-    let cur_y = border.top + pad.top + spacing_v
+    let cur_y = eff_border_t + eff_pad.top + spacing_v
 
     for ci in 0..caption_ids.len() {
         let cap_id = caption_ids[ci]
         let cap_s = state.styled.styles[cap_id.to_u64()]
         if cap_s.caption_side != CaptionSide.Bottom && s.caption_side != CaptionSide.Bottom {
             let cap_b = layout_block_box_inner(mut state, mut fonts, cap_id, final_cw, avail_h, href, .Some(final_cw))
-            shift_box_tree(mut cap_b, border.left + pad.left - cap_b.rect.x, cur_y + cap_b.margin.top - cap_b.rect.y)
+            shift_box_tree(mut cap_b, eff_border_l + eff_pad.left - cap_b.rect.x, cur_y + cap_b.margin.top - cap_b.rect.y)
             cur_y = cur_y + cap_b.margin.top + cap_b.rect.h + cap_b.margin.bottom
             section_boxes.push(move cap_b)
         }
     }
 
-    let has_prev_sec_rows = false
-    for si in 0..header_sections.len() {
-        let sb = layout_table_section(
-            mut state,
-            mut fonts,
-            header_sections[si],
-            col_x.view_of(),
-            col_w.view_of(),
-            col_bgs.view_of(),
-            spacing_h,
-            spacing_v,
-            is_collapse,
-            has_prev_sec_rows,
-            final_cw,
-            avail_h,
-            href,
-        )
-        if !header_sections[si].rows.is_empty() {
-            has_prev_sec_rows = true
+    let empty_sides: Vec<BorderSide> = Vec.filled<BorderSide>(num_cols, BorderSide.none())
+    let prev_nonempty_idx: Option<u64> = .None
+    for si in 0..n_secs {
+        // Find next non-empty section (if any)
+        let next_nonempty_idx: Option<u64> = .None
+        for nj in (si + 1u64)..n_secs {
+            if sec_nonempty[nj] {
+                next_nonempty_idx = .Some(nj)
+                break
+            }
         }
-        shift_box_tree(mut sb, 0.0, cur_y - sb.rect.y)
-        cur_y = cur_y + sb.rect.h + (if sb.rect.h > 0.0 { spacing_v } else { 0.0 })
-        section_boxes.push(move sb)
-    }
-    for si in 0..body_sections.len() {
+        let has_prev = prev_nonempty_idx.is_some()
+        let has_next = next_nonempty_idx.is_some()
+        let prev_bot_view = if prev_nonempty_idx is .Some(pi) { sec_last_bot[pi].view_of() } else { empty_sides.view_of() }
+        let next_top_view = if next_nonempty_idx is .Some(ni) { sec_first_top[ni].view_of() } else { empty_sides.view_of() }
+
         let sb = layout_table_section(
             mut state,
             mut fonts,
-            body_sections[si],
+            ordered_secs[si],
             col_x.view_of(),
             col_w.view_of(),
             col_bgs.view_of(),
             spacing_h,
             spacing_v,
             is_collapse,
-            has_prev_sec_rows,
+            has_prev,
+            has_next,
+            prev_bot_view,
+            next_top_view,
+            tbl_bt,
+            tbl_bb,
+            tbl_bl,
+            tbl_br,
             final_cw,
             avail_h,
             href,
         )
-        if !body_sections[si].rows.is_empty() {
-            has_prev_sec_rows = true
-        }
-        shift_box_tree(mut sb, 0.0, cur_y - sb.rect.y)
-        cur_y = cur_y + sb.rect.h + (if sb.rect.h > 0.0 { spacing_v } else { 0.0 })
-        section_boxes.push(move sb)
-    }
-    for si in 0..footer_sections.len() {
-        let sb = layout_table_section(
-            mut state,
-            mut fonts,
-            footer_sections[si],
-            col_x.view_of(),
-            col_w.view_of(),
-            col_bgs.view_of(),
-            spacing_h,
-            spacing_v,
-            is_collapse,
-            has_prev_sec_rows,
-            final_cw,
-            avail_h,
-            href,
-        )
-        if !footer_sections[si].rows.is_empty() {
-            has_prev_sec_rows = true
+        if sec_nonempty[si] {
+            prev_nonempty_idx = .Some(si)
         }
         shift_box_tree(mut sb, 0.0, cur_y - sb.rect.y)
         cur_y = cur_y + sb.rect.h + (if sb.rect.h > 0.0 { spacing_v } else { 0.0 })
@@ -6717,23 +7089,31 @@ priv fn layout_table_box_impl(
         let cap_s = state.styled.styles[cap_id.to_u64()]
         if cap_s.caption_side == CaptionSide.Bottom || s.caption_side == CaptionSide.Bottom {
             let cap_b = layout_block_box_inner(mut state, mut fonts, cap_id, final_cw, avail_h, href, .Some(final_cw))
-            shift_box_tree(mut cap_b, border.left + pad.left - cap_b.rect.x, cur_y + cap_b.margin.top - cap_b.rect.y)
+            shift_box_tree(mut cap_b, eff_border_l + eff_pad.left - cap_b.rect.x, cur_y + cap_b.margin.top - cap_b.rect.y)
             cur_y = cur_y + cap_b.margin.top + cap_b.rect.h + cap_b.margin.bottom
             section_boxes.push(move cap_b)
         }
     }
 
-    let auto_ch = std.f64.max(0.0, cur_y - (border.top + pad.top))
-    let box_h = auto_ch + v_chrome
+    let auto_ch = std.f64.max(0.0, cur_y - (eff_border_t + eff_pad.top))
+    let box_h = auto_ch + eff_v_chrome
+
+    // In collapsed border model, outer table borders were resolved into perimeter cells — do not double-paint on <table>
+    if is_collapse {
+        s.border_top = BorderSide.none()
+        s.border_right = BorderSide.none()
+        s.border_bottom = BorderSide.none()
+        s.border_left = BorderSide.none()
+    }
 
     let b = LayoutBox {
         node_id: .Some(node_id)
         kind: BoxKind.Table
         rect: Rect { x: 0.0, y: 0.0, w: box_w, h: box_h }
-        content_rect: Rect { x: border.left + pad.left, y: border.top + pad.top, w: final_cw, h: auto_ch }
+        content_rect: Rect { x: eff_border_l + eff_pad.left, y: eff_border_t + eff_pad.top, w: final_cw, h: auto_ch }
         margin
-        padding: pad
-        border
+        padding: eff_pad
+        border: EdgeValues { top: eff_border_t, right: eff_border_r, bottom: eff_border_b, left: eff_border_l }
         style: s
         text_runs: []
         image_id: .None
@@ -6750,12 +7130,27 @@ priv fn layout_table_box_impl(
     b
 }
 
+priv fn parse_attr_pct_opt(node: DomNode, name: str) -> Option<f64> {
+    let .Some(raw) = node.get_attr(name) else {
+        return .None
+    }
+    let trimmed = raw.trim()
+    if !trimmed.ends_with("%") || trimmed.len() <= 1u64 {
+        return .None
+    }
+    let num_s = trimmed[0..(trimmed.len() - 1u64)].trim()
+    let v = try { std.num.parse_f64(num_s)? } catch { std.Malformed { .. } => return .None }
+    if v > 0.0 { .Some(v) } else { .None }
+}
+
 priv fn measure_section_cols(
     state: LayoutState,
     fonts: FontRegistry,
     sections: [TableSectionInfo],
     avail_cols_w: f64,
-    mut col_explicit: Vec<Option<f64>>,
+    is_collapse: bool,
+    mut col_pct: Vec<Option<f64>>,
+    mut col_fixed: Vec<Option<f64>>,
     mut col_min: Vec<f64>,
     mut col_max: Vec<f64>,
 ) -> () {
@@ -6763,7 +7158,7 @@ priv fn measure_section_cols(
         let rows = sections[si].rows
         let n_rows = rows.len()
         let sample_stride: u64 = if n_rows > 160u64 { 8u64 } else { 1u64 }
-        // Pass 1: single-column cells
+        // Pass 1: single-column cells (measure intrinsic min/max for EVERY cell, plus explicit width hints!)
         for ri in 0..n_rows {
             if sample_stride > 1u64 && ri >= 80u64 && ri + 10u64 < n_rows && (ri % sample_stride) != 0u64 {
                 continue
@@ -6775,22 +7170,42 @@ priv fn measure_section_cols(
                     continue
                 }
                 let c = cell.col
-                if col_explicit[c] is .None {
-                    let cell_w = state.styled.styles[cell.node_id.to_u64()].width
-                    if cell_w.resolve_opt(avail_cols_w) is .Some(w) {
-                        col_explicit[c] = .Some(w)
-                    } else {
-                        let cn = state.dom.nodes[cell.node_id.to_u64()]
-                        if parse_attr_length_pt(cn, "width") is .Some(aw) {
-                            col_explicit[c] = .Some(aw)
+                let cs = state.styled.styles[cell.node_id.to_u64()]
+                let cell_pad = resolve_padding(cs, avail_cols_w)
+                let cell_bl = border_side_w(cs.border_left)
+                let cell_br = border_side_w(cs.border_right)
+                let eff_bh = if is_collapse { 0.5 * (cell_bl + cell_br) } else { cell_bl + cell_br }
+                let content_box_add = cell_pad.left + cell_pad.right + eff_bh
+
+                // Record percentage or fixed width constraint (Blink table_layout_utils.cc:140-175)
+                if cs.width.kind == LengthKind.Percent && cs.width.pct > 0.0 {
+                    if col_pct[c] is .None {
+                        col_pct[c] = .Some(cs.width.pct)
+                    }
+                } else if cs.width.resolve_opt(avail_cols_w) is .Some(w) {
+                    let bw = if cs.box_sizing == BoxSizing.BorderBox { w } else { w + content_box_add }
+                    let prev_f = col_fixed[c] ?? 0.0
+                    col_fixed[c] = .Some(std.f64.max(prev_f, bw))
+                } else {
+                    let cn = state.dom.nodes[cell.node_id.to_u64()]
+                    if parse_attr_pct_opt(cn, "width") is .Some(ap) {
+                        if col_pct[c] is .None {
+                            col_pct[c] = .Some(ap)
                         }
+                    } else if parse_attr_length_pt(cn, "width") is .Some(aw) {
+                        // HTML <td width="92"> + cellpadding="6" uses content-box unless CSS box-sizing: border-box!
+                        let bw = if cs.box_sizing == BoxSizing.BorderBox { aw } else { aw + content_box_add }
+                        let prev_f = col_fixed[c] ?? 0.0
+                        col_fixed[c] = .Some(std.f64.max(prev_f, bw))
                     }
                 }
-                if col_explicit[c] is .None {
-                    let iw = measure_node_intrinsic(state, fonts, cell.node_id, 0u32)
-                    col_min[c] = std.f64.max(col_min[c], iw.min_w)
-                    col_max[c] = std.f64.max(col_max[c], iw.max_w)
-                }
+
+                let iw = measure_node_intrinsic(state, fonts, cell.node_id, 0u32)
+                let collapse_trim = if is_collapse { 0.5 * (cell_bl + cell_br) } else { 0.0 }
+                let cell_min = std.f64.max(0.0, iw.min_w - collapse_trim)
+                let cell_max = std.f64.max(cell_min, iw.max_w - collapse_trim)
+                col_min[c] = std.f64.max(col_min[c], cell_min)
+                col_max[c] = std.f64.max(col_max[c], cell_max)
             }
         }
         // Pass 2: distribute colspan > 1 intrinsic widths across spanned auto columns
@@ -6805,26 +7220,34 @@ priv fn measure_section_cols(
                     continue
                 }
                 let end_c = std.num.min(col_min.len(), cell.col + cell.colspan)
+                let cs = state.styled.styles[cell.node_id.to_u64()]
+                let collapse_trim = if is_collapse {
+                    0.5 * (border_side_w(cs.border_left) + border_side_w(cs.border_right))
+                } else {
+                    0.0
+                }
                 let iw = measure_node_intrinsic(state, fonts, cell.node_id, 0u32)
+                let cell_min = std.f64.max(0.0, iw.min_w - collapse_trim)
+                let cell_max = std.f64.max(cell_min, iw.max_w - collapse_trim)
                 let cur_min = 0.0
                 let cur_max = 0.0
                 let auto_cnt: u64 = 0
                 for c in cell.col..end_c {
                     cur_min = cur_min + col_min[c]
                     cur_max = cur_max + col_max[c]
-                    if col_explicit[c] is .None { auto_cnt = auto_cnt + 1u64 }
+                    if col_pct[c] is .None && col_fixed[c] is .None { auto_cnt = auto_cnt + 1u64 }
                 }
                 if auto_cnt > 0u64 {
-                    if iw.min_w > cur_min {
-                        let add = (iw.min_w - cur_min) / auto_cnt.to_f64()
+                    if cell_min > cur_min {
+                        let add = (cell_min - cur_min) / auto_cnt.to_f64()
                         for c in cell.col..end_c {
-                            if col_explicit[c] is .None { col_min[c] = col_min[c] + add }
+                            if col_pct[c] is .None && col_fixed[c] is .None { col_min[c] = col_min[c] + add }
                         }
                     }
-                    if iw.max_w > cur_max {
-                        let add = (iw.max_w - cur_max) / auto_cnt.to_f64()
+                    if cell_max > cur_max {
+                        let add = (cell_max - cur_max) / auto_cnt.to_f64()
                         for c in cell.col..end_c {
-                            if col_explicit[c] is .None { col_max[c] = col_max[c] + add }
+                            if col_pct[c] is .None && col_fixed[c] is .None { col_max[c] = col_max[c] + add }
                         }
                     }
                 }
@@ -6833,11 +7256,19 @@ priv fn measure_section_cols(
     }
 }
 
+priv fn table_clamp_border_side(b: BorderSide) -> BorderSide {
+    if b.style == BorderStyle.None || b.width <= 0.0 {
+        BorderSide.none()
+    } else {
+        BorderSide { width: blink_clamp_line_width(b.width), style: b.style, color: b.color }
+    }
+}
+
 priv fn border_collapse_rank(b: BorderSide) -> i32 {
     if b.style == BorderStyle.None || b.width <= 0.0 {
         return 0
     }
-    let w_rank = (b.width * 100.0).to_i32() * 10
+    let w_rank = (blink_clamp_line_width(b.width) * 100.0).to_i32() * 10
     let s_rank = match b.style {
         BorderStyle.Double => 8
         BorderStyle.Solid => 7
@@ -6852,6 +7283,10 @@ priv fn border_collapse_rank(b: BorderSide) -> i32 {
     w_rank + s_rank
 }
 
+priv fn table_win_border(a: BorderSide, b: BorderSide) -> BorderSide {
+    if border_collapse_rank(b) > border_collapse_rank(a) { b } else { a }
+}
+
 priv fn layout_table_section(
     mut state: LayoutState,
     mut fonts: FontRegistry,
@@ -6862,35 +7297,180 @@ priv fn layout_table_section(
     spacing_h: f64,
     spacing_v: f64,
     is_collapse: bool,
-    strip_first_row_top_border: bool,
+    has_prev_sec: bool,
+    has_next_sec: bool,
+    prev_sec_bot: [BorderSide],
+    next_sec_top: [BorderSide],
+    tbl_bt: BorderSide,
+    tbl_bb: BorderSide,
+    tbl_bl: BorderSide,
+    tbl_br: BorderSide,
     table_w: f64,
     avail_h: f64,
     inherited_href: str,
 ) -> LayoutBox {
     let n_rows = sec.rows.len()
+    let num_cols = col_w.len()
     let row_h: Vec<f64> = Vec.filled<f64>(n_rows, 0.0)
     let row_cell_boxes: Vec<Vec<LayoutBox>> = Vec.with_capacity<Vec<LayoutBox>>(n_rows)
 
-    // Pass 1: Lay out all cells at their exact spanned column width
+    // Pass 1: Resolve collapsed borders per Blink TableBorders::GetCellBorders & lay out every cell
     for ri in 0..n_rows {
         let tr = sec.rows[ri]
-        let cells_out: Vec<LayoutBox> = Vec.with_capacity<LayoutBox>(tr.cells.len())
-        for ci in 0..tr.cells.len() {
+        let nc = tr.cells.len()
+        let cells_out: Vec<LayoutBox> = Vec.with_capacity<LayoutBox>(nc)
+        for ci in 0..nc {
             let cell = tr.cells[ci]
+            let c0 = cell.col
+            let end_c = std.num.min(num_cols, c0 + cell.colspan)
             let span_w = 0.0
-            let end_c = std.num.min(col_w.len(), cell.col + cell.colspan)
-            for c in cell.col..end_c {
+            for c in c0..end_c {
                 span_w = span_w + col_w[c]
             }
-            if end_c > cell.col + 1u64 {
-                span_w = span_w + spacing_h * (end_c - cell.col - 1u64).to_f64()
+            if end_c > c0 + 1u64 {
+                span_w = span_w + spacing_h * (end_c - c0 - 1u64).to_f64()
             }
 
             let cs_cell = state.styled.styles[cell.node_id.to_u64()]
-            let cell_bl = border_side_w(cs_cell.border_left)
-            let cell_br = border_side_w(cs_cell.border_right)
-            // CSS 2.1 §17.6.2 collapsing border model: each cell only loses half of its left/right borders!
-            let cell_layout_w = if is_collapse { span_w + 0.5 * (cell_bl + cell_br) } else { span_w }
+            let cell_bt_side = table_clamp_border_side(cs_cell.border_top)
+            let cell_bb_side = table_clamp_border_side(cs_cell.border_bottom)
+            let cell_bl_side = table_clamp_border_side(cs_cell.border_left)
+            let cell_br_side = table_clamp_border_side(cs_cell.border_right)
+            let cell_bt_full = cell_bt_side.width
+            let cell_bb_full = cell_bb_side.width
+            let cell_bl_full = cell_bl_side.width
+            let cell_br_full = cell_br_side.width
+
+            let win_top = cell_bt_side
+            let win_bot = cell_bb_side
+            let win_left = cell_bl_side
+            let win_right = cell_br_side
+            let paint_top = win_top.width > 0.0
+            let paint_bot = win_bot.width > 0.0
+            let paint_left = win_left.width > 0.0
+            let paint_right = win_right.width > 0.0
+
+            if is_collapse {
+                // Top edge conflict resolution across ALL overlapping cells in rows ending at ri (fixes colspan bug!)
+                if ri == 0u64 {
+                    if has_prev_sec {
+                        let prev_b = BorderSide.none()
+                        for c in c0..std.num.min(end_c, prev_sec_bot.len()) {
+                            prev_b = table_win_border(prev_b, prev_sec_bot[c])
+                        }
+                        win_top = table_win_border(prev_b, cell_bt_side)
+                        paint_top = win_top.width > 0.0 && border_collapse_rank(cell_bt_side) > border_collapse_rank(prev_b)
+                    } else {
+                        win_top = table_win_border(cell_bt_side, tbl_bt)
+                        paint_top = win_top.width > 0.0
+                    }
+                } else {
+                    let above_b = BorderSide.none()
+                    // Fast path: check immediate previous row ri - 1 first, and any earlier rowspan reaching ri
+                    let check_start = if ri > 8u64 { ri - 8u64 } else { 0u64 }
+                    for ar in check_start..ri {
+                        let a_cells = sec.rows[ar].cells
+                        for ai in 0..a_cells.len() {
+                            let ac = a_cells[ai]
+                            if ar + ac.rowspan == ri && ac.col < end_c && ac.col + ac.colspan > c0 {
+                                let abb = table_clamp_border_side(state.styled.styles[ac.node_id.to_u64()].border_bottom)
+                                above_b = table_win_border(above_b, abb)
+                            }
+                        }
+                    }
+                    win_top = table_win_border(above_b, cell_bt_side)
+                    paint_top = win_top.width > 0.0 && border_collapse_rank(cell_bt_side) > border_collapse_rank(above_b)
+                }
+
+                // Bottom edge conflict resolution across ALL overlapping cells in below_r
+                let below_r = ri + cell.rowspan
+                if below_r < n_rows {
+                    let below_t = BorderSide.none()
+                    let b_cells = sec.rows[below_r].cells
+                    for bi in 0..b_cells.len() {
+                        let bc = b_cells[bi]
+                        if bc.col < end_c && bc.col + bc.colspan > c0 {
+                            let bbt = table_clamp_border_side(state.styled.styles[bc.node_id.to_u64()].border_top)
+                            below_t = table_win_border(below_t, bbt)
+                        }
+                    }
+                    win_bot = table_win_border(cell_bb_side, below_t)
+                    paint_bot = win_bot.width > 0.0 && border_collapse_rank(cell_bb_side) >= border_collapse_rank(below_t)
+                } else if has_next_sec {
+                    let next_t = BorderSide.none()
+                    for c in c0..std.num.min(end_c, next_sec_top.len()) {
+                        next_t = table_win_border(next_t, next_sec_top[c])
+                    }
+                    win_bot = table_win_border(cell_bb_side, next_t)
+                    paint_bot = win_bot.width > 0.0 && border_collapse_rank(cell_bb_side) >= border_collapse_rank(next_t)
+                } else {
+                    win_bot = table_win_border(cell_bb_side, tbl_bb)
+                    paint_bot = win_bot.width > 0.0
+                }
+
+                // Left edge conflict resolution
+                if c0 == 0u64 {
+                    win_left = table_win_border(cell_bl_side, tbl_bl)
+                    paint_left = win_left.width > 0.0
+                } else {
+                    let left_r = BorderSide.none()
+                    if ci > 0u64 && tr.cells[ci - 1u64].col + tr.cells[ci - 1u64].colspan == c0 {
+                        left_r = table_clamp_border_side(state.styled.styles[tr.cells[ci - 1u64].node_id.to_u64()].border_right)
+                    } else {
+                        let check_start = if ri > 8u64 { ri - 8u64 } else { 0u64 }
+                        for ar in check_start..ri {
+                            let a_cells = sec.rows[ar].cells
+                            for ai in 0..a_cells.len() {
+                                let ac = a_cells[ai]
+                                if ar + ac.rowspan > ri && ac.col + ac.colspan == c0 {
+                                    let abr = table_clamp_border_side(state.styled.styles[ac.node_id.to_u64()].border_right)
+                                    left_r = table_win_border(left_r, abr)
+                                }
+                            }
+                        }
+                    }
+                    win_left = table_win_border(left_r, cell_bl_side)
+                    paint_left = win_left.width > 0.0 && border_collapse_rank(cell_bl_side) > border_collapse_rank(left_r)
+                }
+
+                // Right edge conflict resolution
+                if end_c >= num_cols {
+                    win_right = table_win_border(cell_br_side, tbl_br)
+                    paint_right = win_right.width > 0.0
+                } else {
+                    let right_l = BorderSide.none()
+                    if ci + 1u64 < nc && tr.cells[ci + 1u64].col == end_c {
+                        right_l = table_clamp_border_side(state.styled.styles[tr.cells[ci + 1u64].node_id.to_u64()].border_left)
+                    } else {
+                        let check_start = if ri > 8u64 { ri - 8u64 } else { 0u64 }
+                        for ar in check_start..ri {
+                            let a_cells = sec.rows[ar].cells
+                            for ai in 0..a_cells.len() {
+                                let ac = a_cells[ai]
+                                if ar + ac.rowspan > ri && ac.col == end_c {
+                                    let abl = table_clamp_border_side(state.styled.styles[ac.node_id.to_u64()].border_left)
+                                    right_l = table_win_border(right_l, abl)
+                                }
+                            }
+                        }
+                    }
+                    win_right = table_win_border(cell_br_side, right_l)
+                    paint_right = win_right.width > 0.0 && border_collapse_rank(cell_br_side) >= border_collapse_rank(right_l)
+                }
+            }
+
+            // Blink TableBorders::GetCellBorders (table_borders.cc:379-384):
+            // In border-collapse: collapse, EVERY cell's layout border inset is HALF of the winning border on each edge!
+            let half_wt = if is_collapse { win_top.width * 0.5 } else { cell_bt_full }
+            let half_wb = if is_collapse { win_bot.width * 0.5 } else { cell_bb_full }
+            let half_wl = if is_collapse { win_left.width * 0.5 } else { cell_bl_full }
+            let half_wr = if is_collapse { win_right.width * 0.5 } else { cell_br_full }
+
+            let cell_layout_w = if is_collapse {
+                span_w + (cell_bl_full - half_wl) + (cell_br_full - half_wr)
+            } else {
+                span_w
+            }
 
             let cb = layout_block_box_inner(
                 mut state,
@@ -6901,14 +7481,31 @@ priv fn layout_table_section(
                 inherited_href,
                 .Some(cell_layout_w),
             )
-            if is_collapse && (cell_bl > 0.0 || cell_br > 0.0) {
+            if is_collapse {
                 cb.rect.w = span_w
-                let half_bl = 0.5 * cell_bl
-                if half_bl > 0.0 {
-                    cb.content_rect.x = cb.content_rect.x - half_bl
-                    for r in mut cb.text_runs { r.x = r.x - half_bl }
-                    for ch in mut cb.children { shift_box_tree(mut ch, -half_bl, 0.0) }
+                let dx_in = half_wl - cell_bl_full
+                let dy_in = half_wt - cell_bt_full
+                if dx_in != 0.0 || dy_in != 0.0 {
+                    cb.content_rect.x = cb.content_rect.x + dx_in
+                    cb.content_rect.y = cb.content_rect.y + dy_in
+                    for r in mut cb.text_runs {
+                        r.x = r.x + dx_in
+                        r.y = r.y + dy_in
+                    }
+                    for ch in mut cb.children {
+                        shift_box_tree(mut ch, dx_in, dy_in)
+                    }
                 }
+                if cb.style.height.is_auto() {
+                    cb.rect.h = std.f64.max(0.0, cb.rect.h - (cell_bt_full + cell_bb_full) + (half_wt + half_wb))
+                }
+                cb.border = EdgeValues { top: half_wt, right: half_wr, bottom: half_wb, left: half_wl }
+                cb.style.border_top = if paint_top { win_top } else { BorderSide.none() }
+                cb.style.border_bottom = if paint_bot { win_bot } else { BorderSide.none() }
+                cb.style.border_left = if paint_left { win_left } else { BorderSide.none() }
+                cb.style.border_right = if paint_right { win_right } else { BorderSide.none() }
+                // Ensure cell style carries BorderCollapse.Collapse so paginate.blood centers collapsed strokes
+                cb.style.border_collapse = BorderCollapse.Collapse
             }
             cb.kind = BoxKind.TableCell
             cb.margin = EdgeValues.zero()
@@ -6927,102 +7524,6 @@ priv fn layout_table_section(
             row_h[ri] = std.f64.max(row_h[ri], tr_h)
         }
         row_cell_boxes.push(move cells_out)
-    }
-
-    // CSS 2.1 border-collapse conflict resolution across horizontal & vertical shared edges
-    if is_collapse {
-        // Cross-section seam: collapse row 0 top border against previous section's bottom border (thead -> tbody / tbody -> tfoot)
-        if strip_first_row_top_border && n_rows > 0u64 {
-            for ci in 0..row_cell_boxes[0].len() {
-                let bw_strip = row_cell_boxes[0][ci].border.top
-                if bw_strip > 0.0 {
-                    row_cell_boxes[0][ci].style.border_top = BorderSide.none()
-                    row_cell_boxes[0][ci].border.top = 0.0
-                    row_cell_boxes[0][ci].content_rect.y = row_cell_boxes[0][ci].content_rect.y - bw_strip
-                    for r in mut row_cell_boxes[0][ci].text_runs { r.y = r.y - bw_strip }
-                    for ch in mut row_cell_boxes[0][ci].children { shift_box_tree(mut ch, 0.0, -bw_strip) }
-                    if row_cell_boxes[0][ci].style.height.is_auto() {
-                        row_cell_boxes[0][ci].rect.h = std.f64.max(0.0, row_cell_boxes[0][ci].rect.h - bw_strip)
-                    }
-                }
-            }
-        }
-        for ri in 0..n_rows {
-            let tr = sec.rows[ri]
-            let nc = tr.cells.len()
-            // Horizontal adjacency within row (cell[ci].right vs cell[ci+1].left)
-            for ci in 0..nc {
-                let c_info = tr.cells[ci]
-                if ci + 1u64 < nc && c_info.col + c_info.colspan == tr.cells[ci + 1u64].col {
-                    let next_ci = ci + 1u64
-                    let r_side = row_cell_boxes[ri][ci].style.border_right
-                    let l_side = row_cell_boxes[ri][next_ci].style.border_left
-                    if border_collapse_rank(l_side) > border_collapse_rank(r_side) {
-                        row_cell_boxes[ri][ci].style.border_right = BorderSide.none()
-                        row_cell_boxes[ri][ci].border.right = 0.0
-                    } else if r_side.width > 0.0 && l_side.width > 0.0 {
-                        row_cell_boxes[ri][next_ci].style.border_left = r_side
-                        row_cell_boxes[ri][next_ci].border.left = r_side.width
-                        row_cell_boxes[ri][ci].style.border_right = BorderSide.none()
-                        row_cell_boxes[ri][ci].border.right = 0.0
-                    } else if r_side.width > 0.0 {
-                        row_cell_boxes[ri][ci].style.border_right = BorderSide.none()
-                        row_cell_boxes[ri][ci].border.right = 0.0
-                        row_cell_boxes[ri][next_ci].style.border_left = r_side
-                        row_cell_boxes[ri][next_ci].border.left = r_side.width
-                    }
-                }
-                // Vertical adjacency with row below (cell.bottom vs below_cell.top)
-                let below_r = ri + c_info.rowspan
-                if below_r < n_rows {
-                    let below_tr = sec.rows[below_r]
-                    for bi in 0..below_tr.cells.len() {
-                        if below_tr.cells[bi].col == c_info.col {
-                            let bot_side = row_cell_boxes[ri][ci].style.border_bottom
-                            let top_side = row_cell_boxes[below_r][bi].style.border_top
-                            if bot_side.width > 0.0 && top_side.width > 0.0 {
-                                if border_collapse_rank(top_side) > border_collapse_rank(bot_side) {
-                                    let bw_strip = row_cell_boxes[ri][ci].border.bottom
-                                    row_cell_boxes[ri][ci].style.border_bottom = BorderSide.none()
-                                    row_cell_boxes[ri][ci].border.bottom = 0.0
-                                    if bw_strip > 0.0 && row_cell_boxes[ri][ci].style.height.is_auto() {
-                                        row_cell_boxes[ri][ci].rect.h = std.f64.max(0.0, row_cell_boxes[ri][ci].rect.h - bw_strip)
-                                    }
-                                } else {
-                                    let bw_strip = row_cell_boxes[below_r][bi].border.top
-                                    row_cell_boxes[below_r][bi].style.border_top = BorderSide.none()
-                                    row_cell_boxes[below_r][bi].border.top = 0.0
-                                    if bw_strip > 0.0 {
-                                        row_cell_boxes[below_r][bi].content_rect.y = row_cell_boxes[below_r][bi].content_rect.y - bw_strip
-                                        for r in mut row_cell_boxes[below_r][bi].text_runs { r.y = r.y - bw_strip }
-                                        for ch in mut row_cell_boxes[below_r][bi].children { shift_box_tree(mut ch, 0.0, -bw_strip) }
-                                        if row_cell_boxes[below_r][bi].style.height.is_auto() {
-                                            row_cell_boxes[below_r][bi].rect.h = std.f64.max(0.0, row_cell_boxes[below_r][bi].rect.h - bw_strip)
-                                        }
-                                    }
-                                }
-                            }
-                            break
-                        }
-                    }
-                }
-            }
-        }
-        // Recompute row heights after collapsed vertical borders are reclaimed
-        for ri in 0..n_rows {
-            let tr = sec.rows[ri]
-            let new_h = 0.0
-            for ci in 0..tr.cells.len() {
-                if tr.cells[ci].rowspan == 1u64 {
-                    new_h = std.f64.max(new_h, row_cell_boxes[ri][ci].rect.h)
-                }
-            }
-            let tr_height_len = state.styled.styles[tr.node_id.to_u64()].height
-            if tr_height_len.resolve_opt(avail_h) is .Some(tr_h) {
-                new_h = std.f64.max(new_h, tr_h)
-            }
-            row_h[ri] = new_h
-        }
     }
 
     // Pass 2: Satisfy rowspan > 1 cell heights across spanned rows
@@ -7188,11 +7689,11 @@ priv fn layout_element_push_non_block(
 ) -> () {
     let node = state.dom.nodes[node_id.to_u64()]
     if node.tag == "svg" || node.tag == "SVG" || node.is_svg {
-        out.push(layout_svg_element(mut state, mut fonts, node_id, eff_w, eff_h, inherited_href))
+        out.push(layout_svg_element(mut state, mut fonts, node_id, eff_w, eff_h, inherited_href, eff_forced))
         return
     }
     if node.tag == "img" {
-        out.push(layout_img_element(mut state, mut fonts, node_id, eff_w, eff_h, inherited_href))
+        out.push(layout_img_element(mut state, mut fonts, node_id, eff_w, eff_h, inherited_href, eff_forced))
         return
     }
     if is_form_control_tag(node.tag) {
@@ -7361,9 +7862,7 @@ pub fn layout_document_with_pages(
     for i in 0..sheet.page_rules.len() {
         let pname = sheet.page_rules[i].name
         if !pname.is_empty() && !named_dims.contains(pname) {
-            let geom = resolve_named_page_geometry(sheet, options, 1u32, pname, false)
-            let nw = std.f64.max(36.0, geom.width - geom.margin_left - geom.margin_right)
-            let nh = std.f64.max(36.0, geom.height - geom.margin_top - geom.margin_bottom)
+            let (nw, nh) = resolve_page_content_area(sheet, options, 1u32, pname, false)
             named_dims.insert(pname.clone(), (nw, nh))
         }
     }

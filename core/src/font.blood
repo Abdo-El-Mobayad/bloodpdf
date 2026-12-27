@@ -2801,13 +2801,34 @@ pub fn FontRegistry.metrics(reg: FontRegistry, font_id: u32) -> FontMetrics {
     std14_metrics(std14_by_id(font_id))
 }
 
+// Exact Blink / CoreText 16.16 fixed-point metric scaling + SkScalarRoundToScalar:
+// CTFont stores normalized metrics as floor(units * 65536 / upem) / 65536,
+// then Blink FontMetrics::AscentDescentWithHacks rounds via floor(x + 0.5).
+priv fn font_round_metric_px(fs_px: f64, metric_units: f64, upem: f64) -> f64 {
+    if metric_units < 0.0 {
+        return -font_round_metric_px(fs_px, -metric_units, upem)
+    }
+    let fixed = std.f64.floor((metric_units * 65536.0) / upem) / 65536.0
+    std.f64.floor(fs_px * fixed + 0.5)
+}
+
 pub fn FontRegistry.ascent_pt(reg: FontRegistry, font_id: u32, font_size: f64) -> f64 {
     let m = reg.metrics(font_id)
+    if reg.is_truetype(font_id) {
+        let upem = if m.units_per_em > 0 { m.units_per_em.to_f64() } else { 1000.0 }
+        let fs_px = font_blink_effective_size(font_size) * (96.0 / 72.0)
+        return font_round_metric_px(fs_px, m.ascent.to_f64(), upem) * 0.75
+    }
     (m.ascent.to_f64() / 1000.0) * font_size
 }
 
 pub fn FontRegistry.descent_pt(reg: FontRegistry, font_id: u32, font_size: f64) -> f64 {
     let m = reg.metrics(font_id)
+    if reg.is_truetype(font_id) {
+        let upem = if m.units_per_em > 0 { m.units_per_em.to_f64() } else { 1000.0 }
+        let fs_px = font_blink_effective_size(font_size) * (96.0 / 72.0)
+        return -(font_round_metric_px(fs_px, -m.descent.to_f64(), upem) * 0.75)
+    }
     (m.descent.to_f64() / 1000.0) * font_size
 }
 
@@ -2815,12 +2836,12 @@ pub fn FontRegistry.normal_line_height_pt(reg: FontRegistry, font_id: u32, font_
     let m = reg.metrics(font_id)
     if reg.is_truetype(font_id) {
         // Exact Blink SimpleFontData::PlatformInit integer CSS-px quantization:
-        // fs_px = pt * (96/72), lh_px = round(fs_px*asc/upem) + round(fs_px*(-desc)/upem) + round(fs_px*gap/upem)
+        // fs_px = eff_pt * (96/72), lh_px = round(ascent) + round(descent) + round(line_gap)
         let upem = if m.units_per_em > 0 { m.units_per_em.to_f64() } else { 1000.0 }
-        let fs_px = font_size * (96.0 / 72.0)
-        let asc_px = std.f64.round(fs_px * m.ascent.to_f64() / upem)
-        let desc_px = std.f64.round(fs_px * (-m.descent.to_f64()) / upem)
-        let gap_px = std.f64.round(fs_px * m.line_gap.to_f64() / upem)
+        let fs_px = font_blink_effective_size(font_size) * (96.0 / 72.0)
+        let asc_px = font_round_metric_px(fs_px, m.ascent.to_f64(), upem)
+        let desc_px = font_round_metric_px(fs_px, -m.descent.to_f64(), upem)
+        let gap_px = font_round_metric_px(fs_px, m.line_gap.to_f64(), upem)
         let total_pt = (asc_px + desc_px + gap_px) * 0.75
         if total_pt > 0.0 { total_pt } else { font_size * 1.2 }
     } else {
