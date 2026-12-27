@@ -706,6 +706,7 @@ pub fn decode_jpeg(id: u32, bytes: [u8]) -> DecodedImage fails { PdfError } {
 
     let pos: u64 = 2
     let n = bytes.len()
+    let saw_adobe_app14 = false
     while pos < n {
         // Advance to next 0xFF marker prefix
         if bytes[pos] != 0xFF {
@@ -735,6 +736,14 @@ pub fn decode_jpeg(id: u32, bytes: [u8]) -> DecodedImage fails { PdfError } {
         let seg_len = png_u16_be(bytes, pos).to_u64()
         if seg_len < 2 || pos + seg_len > n {
             fail PdfError { message: "invalid JPEG marker segment length" }
+        }
+
+        // Detect Adobe APP14 ("Adobe", 12-byte payload -> seg_len >= 14) for CMYK/YCCK inversion
+        if marker == 0xEE && seg_len >= 14
+            && bytes[pos + 2] == 65 && bytes[pos + 3] == 100 && bytes[pos + 4] == 111
+            && bytes[pos + 5] == 98 && bytes[pos + 6] == 101
+        {
+            saw_adobe_app14 = true
         }
 
         if is_jpeg_sof_marker(marker) {
@@ -768,6 +777,7 @@ pub fn decode_jpeg(id: u32, bytes: [u8]) -> DecodedImage fails { PdfError } {
                 color_space: cs
                 data: raw_copy.into_vec()
                 alpha: []
+                invert_cmyk: comps == 4 && saw_adobe_app14
             }
         }
 

@@ -78,7 +78,9 @@ priv fn html_closes_paragraph(tag_lower: str) -> bool {
         || tag_lower == "ol"
         || tag_lower == "p"
         || tag_lower == "pre"
+        || tag_lower == "search"
         || tag_lower == "section"
+        || tag_lower == "summary"
         || tag_lower == "table"
         || tag_lower == "ul"
 }
@@ -408,6 +410,76 @@ priv fn html_lookup_named_entity(name: str) -> Option<u32> {
         "psi" => .Some(0x03C8)
         "omega" => .Some(0x03C9)
 
+        // Additional WHATWG HTML5 named entities (European, punctuation, currency, math, spaces)
+        "ETH" => .Some(0x00D0)
+        "eth" => .Some(0x00F0)
+        "THORN" => .Some(0x00DE)
+        "thorn" => .Some(0x00FE)
+        "fnof" => .Some(0x0192)
+        "Ccaron" => .Some(0x010C)
+        "ccaron" => .Some(0x010D)
+        "Zcaron" => .Some(0x017D)
+        "zcaron" => .Some(0x017E)
+        "Lstrok" => .Some(0x0141)
+        "lstrok" => .Some(0x0142)
+        "Nacute" => .Some(0x0143)
+        "nacute" => .Some(0x0144)
+        "Sacute" => .Some(0x015A)
+        "sacute" => .Some(0x015B)
+        "Zacute" => .Some(0x0179)
+        "zacute" => .Some(0x017A)
+        "Zdot" => .Some(0x017B)
+        "zdot" => .Some(0x017C)
+        "Aogon" => .Some(0x0104)
+        "aogon" => .Some(0x0105)
+        "Eogon" => .Some(0x0118)
+        "eogon" => .Some(0x0119)
+        "ZeroWidthSpace" => .Some(0x200B)
+        "hairsp" => .Some(0x200A)
+        "NoBreak" => .Some(0x2060)
+        "hyphen" | "dash" => .Some(0x2010)
+        "horbar" => .Some(0x2015)
+        "lira" => .Some(0x20A4)
+        "won" => .Some(0x20A9)
+        "rupee" => .Some(0x20B9)
+        "ruble" => .Some(0x20BD)
+        "alefsym" | "aleph" => .Some(0x2135)
+        "weierp" => .Some(0x2118)
+        "image" => .Some(0x2111)
+        "real" => .Some(0x211C)
+        "lceil" => .Some(0x2308)
+        "rceil" => .Some(0x2309)
+        "lfloor" => .Some(0x230A)
+        "rfloor" => .Some(0x230B)
+        "lang" => .Some(0x27E8)
+        "rang" => .Some(0x27E9)
+        "ballot" => .Some(0x2610)
+        "blacktriangleright" => .Some(0x25B8)
+        "blacktriangledown" => .Some(0x25BE)
+        "sol" => .Some(0x002F)
+        "bsol" => .Some(0x005C)
+        "num" => .Some(0x0023)
+        "percnt" => .Some(0x0025)
+        "commat" => .Some(0x0040)
+        "dollar" => .Some(0x0024)
+        "equals" => .Some(0x003D)
+        "plus" => .Some(0x002B)
+        "colon" => .Some(0x003A)
+        "semi" => .Some(0x003B)
+        "excl" => .Some(0x0021)
+        "quest" => .Some(0x003F)
+        "lpar" => .Some(0x0028)
+        "rpar" => .Some(0x0029)
+        "lsqb" => .Some(0x005B)
+        "rsqb" => .Some(0x005D)
+        "lcub" => .Some(0x007B)
+        "rcub" => .Some(0x007D)
+        "ast" => .Some(0x002A)
+        "lowbar" => .Some(0x005F)
+        "tilde" => .Some(0x02DC)
+        "circ" => .Some(0x02C6)
+        "vert" => .Some(0x007C)
+
         _ => .None
     }
 }
@@ -424,7 +496,7 @@ priv fn html_hex_val(b: u8) -> Option<u32> {
     }
 }
 
-pub fn decode_html_entities(input: str) -> str {
+priv fn decode_html_entities_inner(input: str, in_attr: bool) -> str {
     let n = input.len()
     // Fast path: no '&' at all
     if !input.contains("&") {
@@ -496,13 +568,17 @@ pub fn decode_html_entities(input: str) -> str {
                     continue
                 }
             } else {
-                // Legacy semicolon-less support for core entities (amp, lt, gt, nbsp, quot, copy, reg)
-                let name: view str = input[i + 1..j]
-                if name == "nbsp" || name == "amp" || name == "lt" || name == "gt" || name == "quot" || name == "copy" || name == "reg" {
-                    if html_lookup_named_entity(name) is .Some(cp) {
-                        html_push_utf8_scalar(mut out, cp)
-                        i = j
-                        continue
+                // WHATWG HTML5 §13.2.5.73: in attribute values, do NOT decode a
+                // semicolon-less named entity if followed by '=' or ASCII alphanumeric
+                let blocked_by_attr = in_attr && j < n && (input.byte(j) == '=' || std.text.is_ascii_alnum(input.byte(j)))
+                if !blocked_by_attr {
+                    let name: view str = input[i + 1..j]
+                    if name == "nbsp" || name == "amp" || name == "lt" || name == "gt" || name == "quot" || name == "copy" || name == "reg" {
+                        if html_lookup_named_entity(name) is .Some(cp) {
+                            html_push_utf8_scalar(mut out, cp)
+                            i = j
+                            continue
+                        }
                     }
                 }
             }
@@ -511,6 +587,14 @@ pub fn decode_html_entities(input: str) -> str {
         i += 1
     }
     std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn decode_html_entities(input: str) -> str {
+    decode_html_entities_inner(input, false)
+}
+
+pub fn decode_html_entities_attr(input: str) -> str {
+    decode_html_entities_inner(input, true)
 }
 
 // ============================================================================
@@ -646,7 +730,7 @@ priv fn HtmlBuilder.auto_close_before_start(mut b: HtmlBuilder, tag_lower: str) 
         return
     }
     if html_closes_paragraph(tag_lower) {
-        b.close_if_open_in_scope("p", ["div", "li", "td", "th"])
+        b.close_if_open_in_scope("p", ["div", "li", "td", "th", "section", "article", "aside", "header", "footer", "nav", "main", "blockquote", "caption"])
     }
     if tag_lower == "li" {
         b.close_if_open_in_scope("li", ["ul", "ol", "menu"])
@@ -665,6 +749,23 @@ priv fn HtmlBuilder.auto_close_before_start(mut b: HtmlBuilder, tag_lower: str) 
         b.close_if_open_in_scope("td", ["thead", "tbody", "tfoot"])
         b.close_if_open_in_scope("th", ["thead", "tbody", "tfoot"])
         b.close_if_open_in_scope("tr", ["thead", "tbody", "tfoot"])
+        b.close_if_open_in_scope("colgroup", ["table"])
+        b.close_if_open_in_scope("caption", ["table"])
+        // WHATWG HTML5: <tr> directly inside <table> inserts an implicit <tbody>
+        let pid = b.current_parent()
+        if b.nodes[pid.to_u64()].kind == NodeKind.Element && b.nodes[pid.to_u64()].tag == "table" {
+            let tbody_id = b.append_node(DomNode {
+                id: 0
+                kind: NodeKind.Element
+                tag: "tbody"
+                is_svg: false
+                text: ""
+                attrs: []
+                parent: .None
+                children: []
+            })
+            b.open_stack.push(tbody_id)
+        }
     } else if tag_lower == "thead" || tag_lower == "tbody" || tag_lower == "tfoot" {
         b.close_if_open_in_scope("td", ["table"])
         b.close_if_open_in_scope("th", ["table"])
@@ -673,8 +774,19 @@ priv fn HtmlBuilder.auto_close_before_start(mut b: HtmlBuilder, tag_lower: str) 
         b.close_if_open_in_scope("tbody", ["table"])
         b.close_if_open_in_scope("tfoot", ["table"])
         b.close_if_open_in_scope("colgroup", ["table"])
+        b.close_if_open_in_scope("caption", ["table"])
+    } else if tag_lower == "caption" {
+        b.close_if_open_in_scope("td", ["table"])
+        b.close_if_open_in_scope("th", ["table"])
+        b.close_if_open_in_scope("tr", ["table"])
+        b.close_if_open_in_scope("thead", ["table"])
+        b.close_if_open_in_scope("tbody", ["table"])
+        b.close_if_open_in_scope("tfoot", ["table"])
+        b.close_if_open_in_scope("colgroup", ["table"])
+        b.close_if_open_in_scope("caption", ["table"])
     } else if tag_lower == "colgroup" {
         b.close_if_open_in_scope("colgroup", ["table"])
+        b.close_if_open_in_scope("caption", ["table"])
     } else if html_is_heading_tag(tag_lower) {
         // Auto-close an unclosed heading if another heading immediately starts
         let parent_id = b.current_parent()
@@ -824,7 +936,7 @@ priv fn html_parse_attributes(input: str, mut pos: u64, preserve_case: bool) -> 
                     }
                     let raw_v: view str = input[val_start..pos]
                     let raw_val = raw_v.to_owned()
-                    attr_val = decode_html_entities(raw_val)
+                    attr_val = decode_html_entities_attr(raw_val)
                     if pos < n && input.byte(pos) == q {
                         pos += 1
                     }
@@ -838,7 +950,7 @@ priv fn html_parse_attributes(input: str, mut pos: u64, preserve_case: bool) -> 
                     }
                     let raw_v: view str = input[val_start..pos]
                     let raw_val = raw_v.to_owned()
-                    attr_val = decode_html_entities(raw_val)
+                    attr_val = decode_html_entities_attr(raw_val)
                 }
             }
         }

@@ -17,16 +17,132 @@ test "utf8 decode encode roundtrip and malformed resilience" {
     assert res[res.len() - 1] == 0x42u32
 }
 
+test "utf8 1 2 3 4 byte codepoints and encode invalid scalar safety" {
+    // 1-byte ('A'), 2-byte ('ğ' U+011F), 3-byte ('₺' U+20BA, '€' U+20AC), 4-byte ('😀' U+1F600, max U+10FFFF)
+    let raw: Vec<u8> = [
+        0x41,                         // 'A' (1-byte)
+        0xC4, 0x9F,                   // 'ğ' U+011F (2-byte)
+        0xE2, 0x82, 0xBA,             // '₺' U+20BA (3-byte)
+        0xE2, 0x82, 0xAC,             // '€' U+20AC (3-byte)
+        0xF0, 0x9F, 0x98, 0x80,       // '😀' U+1F600 (4-byte)
+        0xF4, 0x8F, 0xBF, 0xBF,       // U+10FFFF (4-byte upper bound)
+    ]
+    let cps = decode_utf8_bytes_lossy(raw.view_of())
+    assert cps.len() == 6
+    assert cps[0] == 0x0041u32
+    assert cps[1] == 0x011Fu32
+    assert cps[2] == 0x20BAu32
+    assert cps[3] == 0x20ACu32
+    assert cps[4] == 0x1F600u32
+    assert cps[5] == 0x10FFFFu32
+    assert decode_utf8_codepoints(encode_utf8_codepoints(cps)).len() == 6
+
+    // Encoding invalid codepoints (surrogates & > U+10FFFF) must safely emit U+FFFD
+    let bad_cps: Vec<u32> = [0x41, 0xD800, 0xDFFF, 0x110000, 0xFFFF_FFFF, 0x42]
+    let encoded = encode_utf8_codepoints(bad_cps)
+    let back = decode_utf8_codepoints(encoded)
+    assert back.len() == 6
+    assert back[0] == 0x41u32
+    assert back[1] == 0xFFFDu32
+    assert back[2] == 0xFFFDu32
+    assert back[3] == 0xFFFDu32
+    assert back[4] == 0xFFFDu32
+    assert back[5] == 0x42u32
+}
+
+test "utf8 malformed overlong truncated lone continuation and surrogates" {
+    // Overlong 2-byte NUL (0xC0 0x80), overlong 2-byte 0x7F (0xC1 0xBF)
+    let ov2: Vec<u8> = [0xC0, 0x80, 0xC1, 0xBF]
+    let r2 = decode_utf8_bytes_lossy(ov2.view_of())
+    for i in 0..r2.len() { assert r2[i] == 0xFFFDu32 }
+
+    // Overlong 3-byte '/' (0xE0 0x80 0xAF) and overlong 4-byte (0xF0 0x80 0x80 0xAF)
+    let ov34: Vec<u8> = [0xE0, 0x80, 0xAF, 0xF0, 0x80, 0x80, 0xAF]
+    let r34 = decode_utf8_bytes_lossy(ov34.view_of())
+    for i in 0..r34.len() { assert r34[i] == 0xFFFDu32 }
+
+    // UTF-16 surrogate encoded in UTF-8 (U+D800 = ED A0 80) and > U+10FFFF (F4 90 80 80)
+    let surr: Vec<u8> = [0xED, 0xA0, 0x80, 0xF4, 0x90, 0x80, 0x80]
+    let rs = decode_utf8_bytes_lossy(surr.view_of())
+    for i in 0..rs.len() { assert rs[i] == 0xFFFDu32 }
+
+    // Truncated 2-byte, 3-byte, 4-byte at EOF + lone continuation + 0xFE/0xFF
+    let trunc2: Vec<u8> = [0xC3]
+    assert decode_utf8_bytes_lossy(trunc2.view_of())[0] == 0xFFFDu32
+    let trunc3: Vec<u8> = [0xE2, 0x82]
+    let rt3 = decode_utf8_bytes_lossy(trunc3.view_of())
+    assert rt3.len() == 2 && rt3[0] == 0xFFFDu32 && rt3[1] == 0xFFFDu32
+    let trunc4: Vec<u8> = [0xF0, 0x9F, 0x98]
+    let rt4 = decode_utf8_bytes_lossy(trunc4.view_of())
+    assert rt4.len() == 3 && rt4[0] == 0xFFFDu32
+    let lone: Vec<u8> = [0x80, 0xBF, 0xFE, 0xFF]
+    let rl = decode_utf8_bytes_lossy(lone.view_of())
+    assert rl.len() == 4
+    for i in 0..4 { assert rl[i] == 0xFFFDu32 }
+}
+
 test "text transform uppercase lowercase capitalize with turkish chars" {
     assert transform_text("ğüşöç", TextTransform.Uppercase) == "ĞÜŞÖÇ"
     assert transform_text("ĞÜŞÖÇ", TextTransform.Lowercase) == "ğüşöç"
     assert transform_text("hello-world test", TextTransform.Capitalize) == "Hello-World Test"
 }
 
+test "text transform none extended latin and word separator boundaries" {
+    assert transform_text("Keep Case 123", TextTransform.None) == "Keep Case 123"
+    assert transform_text("", TextTransform.Uppercase) == ""
+
+    // Turkish dotted/dotless I + Latin-Extended pairs
+    assert transform_text("ı", TextTransform.Uppercase) == "I"
+    assert transform_text("İ", TextTransform.Lowercase) == "i"
+    assert transform_text("éàœšžÿ", TextTransform.Uppercase) == "ÉÀŒŠŽŸ"
+    assert transform_text("ÉÀŒŠŽŸ", TextTransform.Lowercase) == "éàœšžÿ"
+
+    // Capitalize honors space, '-', '/', '(', '[', '{' boundaries and preserves inner chars
+    assert transform_text("foo/bar (baz) [qux] {ğül}", TextTransform.Capitalize) == "Foo/Bar (Baz) [Qux] {Ğül}"
+}
+
 test "whitespace normalization modes" {
     assert collapse_whitespace("a   b\n\tc", WhiteSpace.Normal) == "a b c"
     assert collapse_whitespace("a  b\nc", WhiteSpace.Pre) == "a  b\nc"
     assert collapse_whitespace("a   b\n  c", WhiteSpace.PreLine) == "a b\nc"
+}
+
+test "whitespace pre prewrap preline tabs crlf and wrapping behavior" {
+    let reg = FontRegistry.new()
+
+    // Pre: preserves spaces, expands tab to 4 spaces, normalizes CRLF & CR, never wraps
+    assert collapse_whitespace("  a\tb\r\nc\rd", WhiteSpace.Pre) == "  a    b\nc\nd"
+    let pre_st = ComputedStyle.default()
+    pre_st.white_space = WhiteSpace.Pre
+    let pre_lines = wrap_text(reg, 8, "  indented line that is long\n\n  third", 10.0, 40.0, pre_st)
+    assert pre_lines.len() == 3
+    assert pre_lines[0].text == "  indented line that is long"
+    assert pre_lines[0].hard_break
+    assert pre_lines[1].text == ""
+    assert pre_lines[2].text == "  third"
+    assert pre_lines[2].is_last
+
+    // PreWrap: preserves spaces & explicit newlines AND wraps long lines within max_width
+    // Courier 10pt = 6pt/char -> 60pt fits 10 chars
+    let pw_st = ComputedStyle.default()
+    pw_st.white_space = WhiteSpace.PreWrap
+    let pw_lines = wrap_text(reg, 8, "  aa  bb  cc\n  end", 10.0, 60.0, pw_st)
+    assert pw_lines.len() == 3
+    assert pw_lines[0].text == "  aa  bb  "
+    assert pw_lines[1].text == "cc"
+    assert pw_lines[1].hard_break
+    assert pw_lines[2].text == "  end"
+    assert pw_lines[2].is_last
+
+    // PreLine: collapses horizontal spaces, preserves \n, wraps long lines
+    let pl_st = ComputedStyle.default()
+    pl_st.white_space = WhiteSpace.PreLine
+    let pl_lines = wrap_text(reg, 8, "one   two   three\n  four", 10.0, 60.0, pl_st)
+    assert pl_lines.len() == 3
+    assert pl_lines[0].text == "one two"
+    assert pl_lines[1].text == "three"
+    assert pl_lines[1].hard_break
+    assert pl_lines[2].text == "four"
 }
 
 test "word wrapping hyphen break long token break and justification" {
@@ -59,6 +175,172 @@ test "word wrapping hyphen break long token break and justification" {
     assert nw_lines[0].text == "one two three four"
 }
 
+test "word wrapping exact measurement kerning letter and word spacing" {
+    // Register synthetic TTF where 'A' = 680, 'V' = 660, kern(A,V) = -80 -> "AV" at 10pt = 12.6pt (without kern: 13.4pt)
+    let reg = FontRegistry.new()
+    let fid = try {
+        reg.register_ttf(FontInput {
+            family: "KernTest"
+            weight: 400
+            style: FontStyle.Normal
+            data: font_test_build_synthetic_ttf()
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+
+    let st = ComputedStyle.default()
+    st.font_size = 10.0
+    // Max width 12.8pt: fits "AV" ONLY because of -0.8pt kerning!
+    let k_lines = wrap_text(reg, fid, "AV", 10.0, 12.8, st)
+    assert k_lines.len() == 1
+    assert std.f64.abs(k_lines[0].width - 12.6) < 0.01
+
+    // Adding letter_spacing = 1.0pt makes "AV" = 13.6pt -> forces wrap into 2 lines!
+    let ls_st = ComputedStyle.default()
+    ls_st.font_size = 10.0
+    ls_st.letter_spacing = 1.0
+    let ls_lines = wrap_text(reg, fid, "AV", 10.0, 12.8, ls_st)
+    assert ls_lines.len() == 2
+    assert ls_lines[0].text == "A"
+    assert ls_lines[1].text == "V"
+
+    // Courier with letter_spacing = 2pt: "abcd" = 4*6 + 3*2 = 30pt exact
+    let cs = ComputedStyle.default()
+    cs.letter_spacing = 2.0
+    let c_lines = wrap_text(reg, 8, "abcd", 10.0, 30.0, cs)
+    assert c_lines.len() == 1
+    assert std.f64.abs(c_lines[0].width - 30.0) < 0.01
+
+    // Word spacing pushes second word onto next line
+    let ws = ComputedStyle.default()
+    ws.word_spacing = 20.0
+    // "aa bb" = 2*6 + (6+20) + 2*6 = 50pt -> max_width 40pt wraps!
+    let ws_lines = wrap_text(reg, 8, "aa bb", 10.0, 40.0, ws)
+    assert ws_lines.len() == 2
+    assert ws_lines[0].text == "aa"
+    assert ws_lines[1].text == "bb"
+}
+
+test "word wrapping narrow container long url break_all and text_indent" {
+    let reg = FontRegistry.new()
+    let st = ComputedStyle.default()
+
+    // Long URL prefers breaking after '/' and '-' before mid-word break
+    // Courier 10pt = 6pt/char -> 72pt = 12 chars
+    let url_lines = wrap_text(reg, 8, "https://example.com/long-path", 10.0, 72.0, st)
+    assert url_lines.len() >= 3
+    assert url_lines[0].text == "https://"
+
+    // Extremely narrow container (1pt < 1 char) must advance 1 char per line without hanging
+    let tiny = wrap_text(reg, 8, "ABCD", 10.0, 1.0, st)
+    assert tiny.len() == 4
+    assert tiny[0].text == "A" && tiny[1].text == "B" && tiny[2].text == "C" && tiny[3].text == "D"
+
+    // word_break_all breaks mid-word even when a prior space exists
+    let ba = ComputedStyle.default()
+    ba.word_break_all = true
+    // 48pt = 8 chars: "hi world" fits 8, "hi bloodpdf" -> "hi blood" + "pdf"
+    let ba_lines = wrap_text(reg, 8, "hi bloodpdf", 10.0, 48.0, ba)
+    assert ba_lines.len() == 2
+    assert ba_lines[0].text == "hi blood"
+    assert ba_lines[1].text == "pdf"
+
+    // text_indent narrows ONLY line 0 (60pt - 24pt = 36pt = 6 chars on line 0; 60pt = 10 chars on line 1)
+    let ti = ComputedStyle.default()
+    ti.text_indent = 24.0
+    let ti_lines = wrap_text(reg, 8, "aaa bbb ccc ddd", 10.0, 60.0, ti)
+    assert ti_lines.len() == 3
+    assert ti_lines[0].text == "aaa"
+    assert ti_lines[1].text == "bbb ccc"
+    assert ti_lines[2].text == "ddd"
+    assert ti_lines[0].width <= 36.01
+}
+
+test "word wrapping empty and whitespace only inputs" {
+    let reg = FontRegistry.new()
+    let norm = ComputedStyle.default()
+    assert wrap_text(reg, 8, "", 10.0, 100.0, norm).is_empty()
+    assert wrap_text(reg, 8, "   \t\n  ", 10.0, 100.0, norm).is_empty()
+
+    let pre = ComputedStyle.default()
+    pre.white_space = WhiteSpace.Pre
+    assert wrap_text(reg, 8, "", 10.0, 100.0, pre).is_empty()
+    let blanks = wrap_text(reg, 8, "\n\n", 10.0, 100.0, pre)
+    assert blanks.len() == 3
+    assert blanks[0].text == "" && blanks[1].text == "" && blanks[2].text == ""
+}
+
+test "text align left center right justify and justify non-expansion rules" {
+    assert align_line_x(20.0, 100.0, 40.0, TextAlign.Left) == 20.0
+    assert align_line_x(20.0, 100.0, 40.0, TextAlign.Justify) == 20.0
+    assert align_line_x(20.0, 100.0, 40.0, TextAlign.Center) == 50.0
+    assert align_line_x(20.0, 100.0, 40.0, TextAlign.Right) == 80.0
+    // Line wider than container clamps cleanly to container_x
+    assert align_line_x(20.0, 50.0, 80.0, TextAlign.Center) == 20.0
+    assert align_line_x(20.0, 50.0, 80.0, TextAlign.Right) == 20.0
+
+    let reg = FontRegistry.new()
+    let jst = ComputedStyle.default()
+    jst.font_size = 10.0
+    jst.text_align = TextAlign.Justify
+
+    // Courier 10pt = 6pt/char. Container = 60pt (10 chars).
+    // "aa bb cc dd eeee" -> Line 0: "aa bb cc" (8 chars = 48pt, 2 spaces -> +6pt/space => 60pt exact!)
+    // Line 1 (last): "dd eeee" (7 chars = 42pt) -> word_spacing MUST stay 0.0!
+    let jlines = wrap_text(reg, 8, "aa bb cc dd eeee", 10.0, 60.0, jst)
+    assert jlines.len() == 2
+    assert jlines[0].text == "aa bb cc"
+    assert std.f64.abs(jlines[0].word_spacing - 6.0) < 0.01
+    assert std.f64.abs(jlines[0].width - 60.0) < 0.01
+    assert jlines[1].text == "dd eeee"
+    assert jlines[1].is_last
+    assert jlines[1].word_spacing == 0.0
+
+    // Single-word wrapped line (0 spaces) MUST NOT expand word_spacing
+    let single = wrap_text(reg, 8, "superlongword next", 10.0, 72.0, jst)
+    assert single.len() >= 2
+    assert single[0].word_spacing == 0.0
+
+    // Hard break line (before \n in PreLine) MUST NOT expand word_spacing
+    let pl_j = ComputedStyle.default()
+    pl_j.font_size = 10.0
+    pl_j.white_space = WhiteSpace.PreLine
+    pl_j.text_align = TextAlign.Justify
+    let hb = wrap_text(reg, 8, "hi there\nnext line", 10.0, 120.0, pl_j)
+    assert hb.len() == 2
+    assert hb[0].hard_break
+    assert hb[0].word_spacing == 0.0
+
+    // Extreme stretch clamp: 2 words (1 space) in 200pt box caps extra at font_size * 3.0 = 30pt
+    let clamped = wrap_text(reg, 8, "a b supercalifragilisticexpialidocious", 10.0, 200.0, jst)
+    assert clamped.len() >= 2
+    assert std.f64.abs(clamped[0].word_spacing - 30.0) < 0.01
+}
+
+test "line height normal unitless multiplier and explicit pt px" {
+    let normal = ComputedStyle.default()
+    assert normal.font_size == 12.0
+    assert normal.line_height_is_mult
+    assert std.f64.abs(normal.resolved_line_height() - 16.2) < 0.001
+
+    let mult = ComputedStyle.default()
+    mult.font_size = 10.0
+    mult.line_height = 1.5
+    mult.line_height_is_mult = true
+    assert std.f64.abs(mult.resolved_line_height() - 15.0) < 0.001
+
+    let explicit_pt = ComputedStyle.default()
+    explicit_pt.font_size = 10.0
+    explicit_pt.line_height = 20.0
+    explicit_pt.line_height_is_mult = false
+    assert std.f64.abs(explicit_pt.resolved_line_height() - 20.0) < 0.001
+
+    let explicit_px = ComputedStyle.default()
+    explicit_px.font_size = 10.0
+    explicit_px.line_height = Length.px(24.0).value // 24px = 18pt
+    explicit_px.line_height_is_mult = false
+    assert std.f64.abs(explicit_px.resolved_line_height() - 18.0) < 0.001
+}
+
 test "list style markers and text alignment and decorations" {
     assert format_list_marker(ListStyleType.None, 1) == ""
     assert format_list_marker(ListStyleType.Disc, 1) == "• "
@@ -83,4 +365,239 @@ test "list style markers and text alignment and decorations" {
     }
     let decs = build_text_decoration_commands(run, st, std14_metrics(Standard14Font.Helvetica))
     assert decs.len() == 3
+}
+
+test "list style markers all types multi-digit alpha and roman numerals" {
+    assert format_list_marker(ListStyleType.None, 5) == ""
+    assert format_list_marker(ListStyleType.Disc, 1) == "• "
+    assert format_list_marker(ListStyleType.Circle, 2) == "◦ "
+    assert format_list_marker(ListStyleType.Square, 3) == "▪ "
+    assert format_list_marker(ListStyleType.Decimal, 0) == "1. "
+    assert format_list_marker(ListStyleType.Decimal, 10) == "10. "
+    assert format_list_marker(ListStyleType.Decimal, 123) == "123. "
+
+    // Alpha sequences across single & multi-letter boundaries
+    assert format_list_marker(ListStyleType.LowerAlpha, 0) == "a. "
+    assert format_list_marker(ListStyleType.LowerAlpha, 26) == "z. "
+    assert format_list_marker(ListStyleType.LowerAlpha, 27) == "aa. "
+    assert format_list_marker(ListStyleType.LowerAlpha, 52) == "az. "
+    assert format_list_marker(ListStyleType.LowerAlpha, 53) == "ba. "
+    assert format_list_marker(ListStyleType.LowerAlpha, 702) == "zz. "
+    assert format_list_marker(ListStyleType.UpperAlpha, 26) == "Z. "
+    assert format_list_marker(ListStyleType.UpperAlpha, 28) == "AB. "
+
+    // Roman numerals including subtractive cases 4, 9, 14, 42, 99, 400, 999, 1999 & >=4000 fallback
+    assert format_list_marker(ListStyleType.LowerRoman, 1) == "i. "
+    assert format_list_marker(ListStyleType.LowerRoman, 4) == "iv. "
+    assert format_list_marker(ListStyleType.LowerRoman, 9) == "ix. "
+    assert format_list_marker(ListStyleType.LowerRoman, 14) == "xiv. "
+    assert format_list_marker(ListStyleType.LowerRoman, 42) == "xlii. "
+    assert format_list_marker(ListStyleType.LowerRoman, 99) == "xcix. "
+    assert format_list_marker(ListStyleType.LowerRoman, 400) == "cd. "
+    assert format_list_marker(ListStyleType.LowerRoman, 999) == "cmxcix. "
+    assert format_list_marker(ListStyleType.UpperRoman, 4) == "IV. "
+    assert format_list_marker(ListStyleType.UpperRoman, 9) == "IX. "
+    assert format_list_marker(ListStyleType.UpperRoman, 14) == "XIV. "
+    assert format_list_marker(ListStyleType.UpperRoman, 42) == "XLII. "
+    assert format_list_marker(ListStyleType.UpperRoman, 99) == "XCIX. "
+    assert format_list_marker(ListStyleType.UpperRoman, 1999) == "MCMXCIX. "
+    assert format_list_marker(ListStyleType.UpperRoman, 4000) == "4000. "
+}
+
+test "text decoration underline line-through overline positions and edge cases" {
+    let m = std14_metrics(Standard14Font.Helvetica)
+    let base_run = TextRun {
+        x: 10.0, y: 100.0, font_id: 0, font_size: 16.0, color: Color.rgb(20, 30, 40),
+        text: "Decor", gids: [], letter_spacing: 0.0, word_spacing: 0.0, width: 45.0
+    }
+
+    // No decorations enabled -> 0 commands
+    let none_st = ComputedStyle.default()
+    assert build_text_decoration_commands(base_run, none_st, m).is_empty()
+
+    // Zero width or transparent color -> 0 commands even when enabled
+    let all_st = ComputedStyle.default()
+    all_st.text_underline = true
+    all_st.text_line_through = true
+    all_st.text_overline = true
+    let zero_run = TextRun {
+        x: 10.0, y: 100.0, font_id: 0, font_size: 16.0, color: Color.black(),
+        text: "", gids: [], letter_spacing: 0.0, word_spacing: 0.0, width: 0.0
+    }
+    assert build_text_decoration_commands(zero_run, all_st, m).is_empty()
+    let trans_run = TextRun {
+        x: 10.0, y: 100.0, font_id: 0, font_size: 16.0, color: Color.transparent(),
+        text: "Hide", gids: [], letter_spacing: 0.0, word_spacing: 0.0, width: 45.0
+    }
+    assert build_text_decoration_commands(trans_run, all_st, m).is_empty()
+
+    // All 3 enabled: verify x spans [10, 55] and y ordering: overline < line_through < baseline (100) < underline
+    let cmds = build_text_decoration_commands(base_run, all_st, m)
+    assert cmds.len() == 3
+    let uy: f64 = 0.0
+    let ly: f64 = 0.0
+    let oy: f64 = 0.0
+    match cmds[0] {
+        DrawCommand.DrawLine { x1, y1, x2, y2, width, .. } => {
+            assert x1 == 10.0 && x2 == 55.0 && y1 == y2 && width > 1.0
+            uy = y1
+        }
+        _ => assert false
+    }
+    match cmds[1] {
+        DrawCommand.DrawLine { y1, .. } => { ly = y1 }
+        _ => assert false
+    }
+    match cmds[2] {
+        DrawCommand.DrawLine { y1, .. } => { oy = y1 }
+        _ => assert false
+    }
+    assert oy < ly && ly < 100.0 && 100.0 < uy
+
+    // Tiny font clamps decoration stroke thickness to minimum 0.5pt
+    let tiny_st = ComputedStyle.default()
+    tiny_st.text_underline = true
+    let tiny_run = TextRun {
+        x: 0.0, y: 20.0, font_id: 0, font_size: 4.0, color: Color.black(),
+        text: "x", gids: [], letter_spacing: 0.0, word_spacing: 0.0, width: 5.0
+    }
+    let tiny_cmds = build_text_decoration_commands(tiny_run, tiny_st, m)
+    assert tiny_cmds.len() == 1
+    match tiny_cmds[0] {
+        DrawCommand.DrawLine { width, .. } => assert std.f64.abs(width - 0.5) < 0.001
+        _ => assert false
+    }
+}
+
+test "text transform lang tr az turkish i I and german sharp s" {
+    // Turkish & Azeri locale: i -> İ, I -> ı
+    assert transform_text_lang("istanbul", TextTransform.Uppercase, "tr") == "İSTANBUL"
+    assert transform_text_lang("istanbul", TextTransform.Uppercase, "tr-TR") == "İSTANBUL"
+    assert transform_text_lang("istanbul", TextTransform.Uppercase, "az") == "İSTANBUL"
+    assert transform_text_lang("IĞDIR", TextTransform.Lowercase, "tr") == "ığdır"
+    assert transform_text_lang("İSTANBUL", TextTransform.Lowercase, "tr") == "istanbul"
+    assert transform_text_lang("istanbul ırmak", TextTransform.Capitalize, "tr") == "İstanbul Irmak"
+
+    // English / default locale keeps ASCII i -> I and I -> i
+    assert transform_text_lang("istanbul", TextTransform.Uppercase, "en") == "ISTANBUL"
+    assert transform_text_lang("I", TextTransform.Lowercase, "") == "i"
+
+    // German sharp s: ß -> SS (uppercase), Ss (capitalize)
+    assert transform_text_lang("straße", TextTransform.Uppercase, "de") == "STRASSE"
+    assert transform_text_lang("ßeta", TextTransform.Capitalize, "de") == "Sseta"
+
+    // wrap_text honors style.lang automatically
+    let reg = FontRegistry.new()
+    let st = ComputedStyle.default()
+    st.text_transform = TextTransform.Uppercase
+    st.lang = "tr"
+    let lines = wrap_text(reg, 8, "istanbul", 10.0, 200.0, st)
+    assert lines.len() == 1 && lines[0].text == "İSTANBUL"
+}
+
+test "font variant small-caps segmentation and shaping" {
+    let segs = split_small_caps_segments("Hello World 123", 10.0, "")
+    assert segs.len() == 5
+    assert segs[0].text == "H" && !segs[0].is_small_cap && std.f64.abs(segs[0].font_size - 10.0) < 0.001
+    assert segs[1].text == "ELLO" && segs[1].is_small_cap && std.f64.abs(segs[1].font_size - 7.8) < 0.001
+    assert segs[2].text == " W" && !segs[2].is_small_cap
+    assert segs[3].text == "ORLD" && segs[3].is_small_cap
+    assert segs[4].text == " 123" && !segs[4].is_small_cap
+
+    // Turkish lang="tr" small-caps uppercases 'i' -> 'İ'
+    let tr_segs = split_small_caps_segments("İli", 10.0, "tr")
+    assert tr_segs.len() == 2
+    assert tr_segs[0].text == "İ" && !tr_segs[0].is_small_cap
+    assert tr_segs[1].text == "Lİ" && tr_segs[1].is_small_cap
+
+    // Shaping produces monotonically increasing x coordinates
+    let reg = FontRegistry.new()
+    let runs = shape_small_caps_runs(mut reg, 8, "Ab", 10.0, Color.black(), 20.0, 50.0, 0.0, 0.0, "")
+    assert runs.len() == 2
+    assert std.f64.abs(runs[0].x - 20.0) < 0.001
+    assert runs[1].x > runs[0].x
+    assert std.f64.abs(runs[0].font_size - 10.0) < 0.001
+    assert std.f64.abs(runs[1].font_size - 7.8) < 0.001
+}
+
+test "direction rtl bidi visual reordering and bracket mirroring" {
+    assert text_has_rtl_chars("שלום 2026")
+    assert text_has_rtl_chars("مرحبا")
+    assert !text_has_rtl_chars("İstanbul 2026")
+
+    // Hebrew + embedded LTR number: "שלום 2026 עולם" -> LTR "2026" stays intact, RTL runs reverse
+    let vis_he = reorder_rtl_visual("שלום 2026 עולם")
+    assert vis_he == "םלוע 2026 םולש"
+
+    // Arabic + embedded Latin word: "مرحبا PDF عالم" -> "PDF" stays LTR while Arabic runs reverse
+    let vis_ar = reorder_rtl_visual("مرحبا PDF عالم")
+    assert vis_ar.contains("PDF")
+    assert vis_ar != "مرحبا PDF عالم"
+
+    // Bracket mirroring inside RTL run: "(שלום)" -> "(םולש)"
+    let vis_br = reorder_rtl_visual("(שלום)")
+    assert vis_br == "(םולש)"
+}
+
+test "signed list markers negative zero reversed and counter_value" {
+    // Signed decimal markers (ol[reversed] countdown through 0 and negative)
+    assert format_list_marker_signed(ListStyleType.Decimal, 3) == "3. "
+    assert format_list_marker_signed(ListStyleType.Decimal, 0) == "0. "
+    assert format_list_marker_signed(ListStyleType.Decimal, -2) == "-2. "
+
+    // Non-positive alpha & roman fall back to decimal per CSS Counter Styles L3
+    assert format_list_marker_signed(ListStyleType.LowerAlpha, 0) == "0. "
+    assert format_list_marker_signed(ListStyleType.UpperAlpha, -1) == "-1. "
+    assert format_list_marker_signed(ListStyleType.LowerRoman, 0) == "0. "
+    assert format_list_marker_signed(ListStyleType.UpperRoman, -3) == "-3. "
+    assert format_list_marker_signed(ListStyleType.UpperRoman, 4) == "IV. "
+
+    // Bare format_counter_value for CSS counter()/counters()
+    assert format_counter_value(ListStyleType.Decimal, 12) == "12"
+    assert format_counter_value(ListStyleType.Decimal, -5) == "-5"
+    assert format_counter_value(ListStyleType.LowerRoman, 14) == "xiv"
+    assert format_counter_value(ListStyleType.UpperAlpha, 28) == "AB"
+}
+
+test "text decoration color thickness and styles solid double dashed dotted wavy" {
+    let m = std14_metrics(Standard14Font.Helvetica)
+    let run = TextRun {
+        x: 10.0, y: 100.0, font_id: 0, font_size: 12.0, color: Color.black(),
+        text: "Styled", gids: [], letter_spacing: 0.0, word_spacing: 0.0, width: 40.0
+    }
+
+    let st = ComputedStyle.default()
+    st.text_underline = true
+    st.text_decoration_color = .Some(Color.rgb(220, 20, 60))
+    st.text_decoration_thickness = 2.5
+    st.text_decoration_style = TextDecorationStyle.Wavy
+
+    let cmds = build_text_decoration_commands(run, st, m)
+    assert cmds.len() == 1
+    match cmds[0] {
+        DrawCommand.DrawTextDecoration { x1, x2, color, width, style, .. } => {
+            assert x1 == 10.0 && x2 == 50.0
+            assert color == Color.rgb(220, 20, 60)
+            assert std.f64.abs(width - 2.5) < 0.001
+            assert style == TextDecorationStyle.Wavy
+        }
+        _ => assert false
+    }
+
+    // Check Double, Dotted, Dashed emit DrawTextDecoration with matching style
+    st.text_decoration_style = TextDecorationStyle.Double
+    match build_text_decoration_commands(run, st, m)[0] {
+        DrawCommand.DrawTextDecoration { style, .. } => assert style == TextDecorationStyle.Double
+        _ => assert false
+    }
+    st.text_decoration_style = TextDecorationStyle.Dashed
+    match build_text_decoration_commands(run, st, m)[0] {
+        DrawCommand.DrawTextDecoration { style, .. } => assert style == TextDecorationStyle.Dashed
+        _ => assert false
+    }
+    st.text_decoration_style = TextDecorationStyle.Dotted
+    match build_text_decoration_commands(run, st, m)[0] {
+        DrawCommand.DrawTextDecoration { style, .. } => assert style == TextDecorationStyle.Dotted
+        _ => assert false
+    }
 }

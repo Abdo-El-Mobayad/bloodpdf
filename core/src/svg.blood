@@ -207,60 +207,6 @@ priv fn svg_clamp_u8(v: f64) -> u8 {
     if v <= 0.0 { 0 } else if v >= 255.0 { 255 } else { std.f64.round(v).to_u8() }
 }
 
-priv fn svg_hue_to_rgb(p: f64, q: f64, t_in: f64) -> f64 {
-    let t = t_in
-    if t < 0.0 { t += 1.0 }
-    if t > 1.0 { t -= 1.0 }
-    if t < 1.0 / 6.0 { return p + (q - p) * 6.0 * t }
-    if t < 0.5 { return q }
-    if t < 2.0 / 3.0 { return p + (q - p) * (2.0 / 3.0 - t) * 6.0 }
-    p
-}
-
-priv fn svg_named_color(lower: str) -> Option<Color> {
-    if lower == "black" { return .Some(Color.rgb(0, 0, 0)) }
-    if lower == "white" { return .Some(Color.rgb(255, 255, 255)) }
-    if lower == "red" { return .Some(Color.rgb(255, 0, 0)) }
-    if lower == "green" { return .Some(Color.rgb(0, 128, 0)) }
-    if lower == "blue" { return .Some(Color.rgb(0, 0, 255)) }
-    if lower == "yellow" { return .Some(Color.rgb(255, 255, 0)) }
-    if lower == "cyan" || lower == "aqua" { return .Some(Color.rgb(0, 255, 255)) }
-    if lower == "magenta" || lower == "fuchsia" { return .Some(Color.rgb(255, 0, 255)) }
-    if lower == "gray" || lower == "grey" { return .Some(Color.rgb(128, 128, 128)) }
-    if lower == "darkgray" || lower == "darkgrey" { return .Some(Color.rgb(169, 169, 169)) }
-    if lower == "lightgray" || lower == "lightgrey" { return .Some(Color.rgb(211, 211, 211)) }
-    if lower == "silver" { return .Some(Color.rgb(192, 192, 192)) }
-    if lower == "maroon" { return .Some(Color.rgb(128, 0, 0)) }
-    if lower == "olive" { return .Some(Color.rgb(128, 128, 0)) }
-    if lower == "lime" { return .Some(Color.rgb(0, 255, 0)) }
-    if lower == "teal" { return .Some(Color.rgb(0, 128, 128)) }
-    if lower == "navy" { return .Some(Color.rgb(0, 0, 128)) }
-    if lower == "purple" { return .Some(Color.rgb(128, 0, 128)) }
-    if lower == "orange" { return .Some(Color.rgb(255, 165, 0)) }
-    if lower == "crimson" { return .Some(Color.rgb(220, 20, 60)) }
-    if lower == "coral" { return .Some(Color.rgb(255, 127, 80)) }
-    if lower == "tomato" { return .Some(Color.rgb(255, 99, 71)) }
-    if lower == "gold" { return .Some(Color.rgb(255, 215, 0)) }
-    if lower == "indigo" { return .Some(Color.rgb(75, 0, 130)) }
-    if lower == "violet" { return .Some(Color.rgb(238, 130, 238)) }
-    if lower == "pink" { return .Some(Color.rgb(255, 192, 203)) }
-    if lower == "brown" { return .Some(Color.rgb(165, 42, 42)) }
-    if lower == "steelblue" { return .Some(Color.rgb(70, 130, 180)) }
-    if lower == "dodgerblue" { return .Some(Color.rgb(30, 144, 255)) }
-    if lower == "royalblue" { return .Some(Color.rgb(65, 105, 225)) }
-    if lower == "skyblue" { return .Some(Color.rgb(135, 206, 235)) }
-    if lower == "slategray" || lower == "slategrey" { return .Some(Color.rgb(112, 128, 144)) }
-    if lower == "darkslategray" || lower == "darkslategrey" { return .Some(Color.rgb(47, 79, 79)) }
-    if lower == "dimgray" || lower == "dimgrey" { return .Some(Color.rgb(105, 105, 105)) }
-    if lower == "whitesmoke" { return .Some(Color.rgb(245, 245, 245)) }
-    if lower == "gainsboro" { return .Some(Color.rgb(220, 220, 220)) }
-    if lower == "seagreen" { return .Some(Color.rgb(46, 139, 87)) }
-    if lower == "forestgreen" { return .Some(Color.rgb(34, 139, 34)) }
-    if lower == "limegreen" { return .Some(Color.rgb(50, 205, 50)) }
-    if lower == "transparent" { return .Some(Color.transparent()) }
-    .None
-}
-
 priv fn svg_parse_color(raw: str, current_color: Color) -> Option<Color> {
     let s = svg_lower_ascii(raw.trim())
     if s.is_empty() || s == "none" {
@@ -272,83 +218,7 @@ priv fn svg_parse_color(raw: str, current_color: Color) -> Option<Color> {
     if s == "transparent" {
         return .Some(Color.transparent())
     }
-    if s.byte(0) == 35 { // '#'
-        let hex_len = s.len() - 1
-        if hex_len == 3 || hex_len == 4 {
-            let r = svg_hex_nibble(s.byte(1))
-            let g = svg_hex_nibble(s.byte(2))
-            let b = svg_hex_nibble(s.byte(3))
-            let a = if hex_len == 4 { svg_hex_nibble(s.byte(4)) } else { 15 }
-            if r >= 0 && g >= 0 && b >= 0 && a >= 0 {
-                return .Some(Color.rgba((r * 17).to_u8(), (g * 17).to_u8(), (b * 17).to_u8(), (a * 17).to_u8()))
-            }
-        } else if hex_len == 6 || hex_len == 8 {
-            let r1 = svg_hex_nibble(s.byte(1))
-            let r2 = svg_hex_nibble(s.byte(2))
-            let g1 = svg_hex_nibble(s.byte(3))
-            let g2 = svg_hex_nibble(s.byte(4))
-            let b1 = svg_hex_nibble(s.byte(5))
-            let b2 = svg_hex_nibble(s.byte(6))
-            let a1 = if hex_len == 8 { svg_hex_nibble(s.byte(7)) } else { 15 }
-            let a2 = if hex_len == 8 { svg_hex_nibble(s.byte(8)) } else { 15 }
-            if r1 >= 0 && r2 >= 0 && g1 >= 0 && g2 >= 0 && b1 >= 0 && b2 >= 0 && a1 >= 0 && a2 >= 0 {
-                return .Some(Color.rgba(
-                    ((r1 << 4) | r2).to_u8(),
-                    ((g1 << 4) | g2).to_u8(),
-                    ((b1 << 4) | b2).to_u8(),
-                    ((a1 << 4) | a2).to_u8(),
-                ))
-            }
-        }
-        return .None
-    }
-    if s.starts_with("rgb(") || s.starts_with("rgba(") {
-        let open = if s.starts_with("rgba(") { 5u64 } else { 4u64 }
-        let close = if s.ends_with(")") { s.len() - 1 } else { s.len() }
-        let sub: str = s[open..close].clone()
-        let inner = sub.replace("/", " ")
-        let nums = svg_parse_all_numbers(inner)
-        if nums.len() >= 3 {
-            let a = if nums.len() >= 4 {
-                if nums[3] <= 1.0 { svg_clamp_u8(nums[3] * 255.0) } else { svg_clamp_u8(nums[3]) }
-            } else {
-                255u8
-            }
-            return .Some(Color.rgba(svg_clamp_u8(nums[0]), svg_clamp_u8(nums[1]), svg_clamp_u8(nums[2]), a))
-        }
-        return .None
-    }
-    if s.starts_with("hsl(") || s.starts_with("hsla(") {
-        let open = if s.starts_with("hsla(") { 5u64 } else { 4u64 }
-        let close = if s.ends_with(")") { s.len() - 1 } else { s.len() }
-        let sub: str = s[open..close].clone()
-        let inner = sub.replace("/", " ").replace("%", " ")
-        let nums = svg_parse_all_numbers(inner)
-        if nums.len() >= 3 {
-            let h = std.f64.rem_euclid(nums[0], 360.0) / 360.0
-            let sat = std.f64.clamp(nums[1] / 100.0, 0.0, 1.0)
-            let lit = std.f64.clamp(nums[2] / 100.0, 0.0, 1.0)
-            let a = if nums.len() >= 4 {
-                if nums[3] <= 1.0 { svg_clamp_u8(nums[3] * 255.0) } else { svg_clamp_u8(nums[3]) }
-            } else {
-                255u8
-            }
-            let (rf, gf, bf) = if sat == 0.0 {
-                (lit, lit, lit)
-            } else {
-                let q = if lit < 0.5 { lit * (1.0 + sat) } else { lit + sat - lit * sat }
-                let p = 2.0 * lit - q
-                (
-                    svg_hue_to_rgb(p, q, h + 1.0 / 3.0),
-                    svg_hue_to_rgb(p, q, h),
-                    svg_hue_to_rgb(p, q, h - 1.0 / 3.0),
-                )
-            }
-            return .Some(Color.rgba(svg_clamp_u8(rf * 255.0), svg_clamp_u8(gf * 255.0), svg_clamp_u8(bf * 255.0), a))
-        }
-        return .None
-    }
-    svg_named_color(s)
+    parse_color(s)
 }
 
 // ============================================================================
@@ -1076,64 +946,168 @@ priv fn svg_apply_node_attrs(mut st: SvgState, node: DomNode, vb_w: f64) {
     }
 }
 
-priv fn svg_collect_gradients(dom: DomTree, node_id: u32, mut grads: Map<str, LinearGradient>) {
+priv struct SvgDefs {
+    linear_grads: Map<str, LinearGradient>
+    radial_grads: Map<str, RadialGradient>
+    clip_paths: Map<str, u32>
+    ids: Map<str, u32>
+}
+
+priv fn svg_parse_href_id(node: DomNode) -> Option<str> {
+    let raw_opt: Option<str> = if svg_get_attr_ci(node, "href") is .Some(h) {
+        .Some(h)
+    } else {
+        svg_get_attr_ci(node, "xlink:href")
+    }
+    let .Some(raw) = raw_opt else {
+        return .None
+    }
+    let t = raw.trim()
+    if t.starts_with("#") && t.len() > 1 {
+        .Some(t[1..t.len()].clone())
+    } else {
+        .None
+    }
+}
+
+priv fn svg_collect_gradient_stops(dom: DomTree, node: DomNode) -> Vec<GradientStop> {
+    let stops: Vec<GradientStop> = []
+    for ci in 0..node.children.len() {
+        let cid = node.children[ci].to_u64()
+        if cid >= dom.nodes.len() {
+            continue
+        }
+        let child = dom.nodes[cid]
+        if svg_lower_ascii(child.tag) == "stop" {
+            let off_raw = svg_get_attr_ci(child, "offset") ?? "0"
+            let off = if off_raw.trim().ends_with("%") {
+                svg_parse_f64(off_raw, 0.0) / 100.0
+            } else {
+                svg_parse_f64(off_raw, 0.0)
+            }
+            let col_str = svg_get_attr_ci(child, "stop-color") ?? "black"
+            let op_str = svg_get_attr_ci(child, "stop-opacity") ?? "1"
+            if svg_get_attr_ci(child, "style") is .Some(st_s) {
+                let decls = svg_parse_inline_style(st_s)
+                for di in 0..decls.len() {
+                    let (dp, dv) = decls[di]
+                    if dp == "stop-color" { col_str = dv.clone() }
+                    else if dp == "stop-opacity" { op_str = dv.clone() }
+                }
+            }
+            let base_c = svg_parse_color(col_str, Color.black()) ?? Color.black()
+            let sop = std.f64.clamp(svg_parse_f64(op_str, 1.0), 0.0, 1.0)
+            let final_a = svg_clamp_u8(base_c.a.to_f64() * sop)
+            stops.push(GradientStop {
+                offset: std.f64.clamp(off, 0.0, 1.0)
+                color: Color.rgba(base_c.r, base_c.g, base_c.b, final_a)
+            })
+        }
+    }
+    stops
+}
+
+priv fn svg_parse_grad_coord(s: str, fallback: f64) -> f64 {
+    let t = s.trim()
+    if t.ends_with("%") {
+        svg_parse_f64(t, fallback * 100.0) / 100.0
+    } else {
+        svg_parse_f64(t, fallback)
+    }
+}
+
+priv fn svg_collect_defs_pass(dom: DomTree, node_id: u32, mut defs: SvgDefs) {
     if node_id.to_u64() >= dom.nodes.len() {
         return
     }
     let node = dom.nodes[node_id.to_u64()]
+    if node.kind != NodeKind.Element {
+        return
+    }
+    if svg_get_attr_ci(node, "id") is .Some(eid) {
+        let trimmed = eid.trim()
+        if !trimmed.is_empty() {
+            defs.ids.insert(trimmed, node_id)
+        }
+    }
     let tag = svg_lower_ascii(node.tag)
-    if tag == "lineargradient" {
+    if tag == "clippath" {
+        if svg_get_attr_ci(node, "id") is .Some(cid) {
+            let trimmed = cid.trim()
+            if !trimmed.is_empty() {
+                defs.clip_paths.insert(trimmed, node_id)
+            }
+        }
+    } else if tag == "lineargradient" {
         if svg_get_attr_ci(node, "id") is .Some(gid) {
-            let x1 = if svg_get_attr_ci(node, "x1") is .Some(s) { svg_parse_length(s, 1.0, 1.0) ?? 0.0 } else { 0.0 }
-            let y1 = if svg_get_attr_ci(node, "y1") is .Some(s) { svg_parse_length(s, 1.0, 1.0) ?? 0.0 } else { 0.0 }
-            let x2 = if svg_get_attr_ci(node, "x2") is .Some(s) { svg_parse_length(s, 1.0, 1.0) ?? 1.0 } else { 1.0 }
-            let y2 = if svg_get_attr_ci(node, "y2") is .Some(s) { svg_parse_length(s, 1.0, 1.0) ?? 0.0 } else { 0.0 }
-            // CSS angle convention: 0deg = bottom->top, 90deg = left->right, 180deg = top->bottom
+            let x1 = if svg_get_attr_ci(node, "x1") is .Some(s) { svg_parse_grad_coord(s, 0.0) } else { 0.0 }
+            let y1 = if svg_get_attr_ci(node, "y1") is .Some(s) { svg_parse_grad_coord(s, 0.0) } else { 0.0 }
+            let x2 = if svg_get_attr_ci(node, "x2") is .Some(s) { svg_parse_grad_coord(s, 1.0) } else { 1.0 }
+            let y2 = if svg_get_attr_ci(node, "y2") is .Some(s) { svg_parse_grad_coord(s, 0.0) } else { 0.0 }
             let dx = x2 - x1
             let dy = y2 - y1
             let angle_deg = std.f64.rem_euclid(std.f64.atan2(dx, -dy) * (180.0 / std.f64.PI), 360.0)
-            let stops: Vec<GradientStop> = []
-            for ci in 0..node.children.len() {
-                let cid = node.children[ci].to_u64()
-                if cid >= dom.nodes.len() {
-                    continue
-                }
-                let child = dom.nodes[cid]
-                if svg_lower_ascii(child.tag) == "stop" {
-                    let off_raw = svg_get_attr_ci(child, "offset") ?? "0"
-                    let off = if off_raw.trim().ends_with("%") {
-                        svg_parse_f64(off_raw, 0.0) / 100.0
-                    } else {
-                        svg_parse_f64(off_raw, 0.0)
+            let spread = svg_lower_ascii(svg_get_attr_ci(node, "spreadmethod") ?? "pad")
+            let repeating = spread == "repeat"
+            let stops = svg_collect_gradient_stops(dom, node)
+            if stops.is_empty() {
+                if svg_parse_href_id(node) is .Some(ref_id) {
+                    if defs.linear_grads.get_view(ref_id) is .Some(pg) {
+                        stops = pg.stops.clone()
+                    } else if defs.radial_grads.get_view(ref_id) is .Some(rg) {
+                        stops = rg.stops.clone()
                     }
-                    let col_str = svg_get_attr_ci(child, "stop-color") ?? "black"
-                    let op_str = svg_get_attr_ci(child, "stop-opacity") ?? "1"
-                    if svg_get_attr_ci(child, "style") is .Some(st_s) {
-                        let decls = svg_parse_inline_style(st_s)
-                        for di in 0..decls.len() {
-                            let (dp, dv) = decls[di]
-                            if dp == "stop-color" { col_str = dv.clone() }
-                            else if dp == "stop-opacity" { op_str = dv.clone() }
-                        }
-                    }
-                    let base_c = svg_parse_color(col_str, Color.black()) ?? Color.black()
-                    let sop = std.f64.clamp(svg_parse_f64(op_str, 1.0), 0.0, 1.0)
-                    let final_a = svg_clamp_u8(base_c.a.to_f64() * sop)
-                    stops.push(GradientStop {
-                        offset: std.f64.clamp(off, 0.0, 1.0)
-                        color: Color.rgba(base_c.r, base_c.g, base_c.b, final_a)
-                    })
                 }
             }
             if !stops.is_empty() {
-                grads.insert(gid, LinearGradient { angle_deg, stops })
+                defs.linear_grads.insert(gid, LinearGradient { angle_deg, stops, repeating })
+            }
+        }
+        return
+    } else if tag == "radialgradient" {
+        if svg_get_attr_ci(node, "id") is .Some(gid) {
+            let units = svg_lower_ascii(svg_get_attr_ci(node, "gradientunits") ?? "objectboundingbox")
+            let is_pct = units != "userspaceonuse"
+            let cx = if svg_get_attr_ci(node, "cx") is .Some(s) { svg_parse_grad_coord(s, 0.5) } else { 0.5 }
+            let cy = if svg_get_attr_ci(node, "cy") is .Some(s) { svg_parse_grad_coord(s, 0.5) } else { 0.5 }
+            let r = if svg_get_attr_ci(node, "r") is .Some(s) { svg_parse_grad_coord(s, 0.5) } else { 0.5 }
+            let fx = if svg_get_attr_ci(node, "fx") is .Some(s) { svg_parse_grad_coord(s, cx) } else { cx }
+            let fy = if svg_get_attr_ci(node, "fy") is .Some(s) { svg_parse_grad_coord(s, cy) } else { cy }
+            let r0 = if svg_get_attr_ci(node, "fr") is .Some(s) { svg_parse_grad_coord(s, 0.0) } else { 0.0 }
+            let spread = svg_lower_ascii(svg_get_attr_ci(node, "spreadmethod") ?? "pad")
+            let repeating = spread == "repeat"
+            let stops = svg_collect_gradient_stops(dom, node)
+            if stops.is_empty() {
+                if svg_parse_href_id(node) is .Some(ref_id) {
+                    if defs.radial_grads.get_view(ref_id) is .Some(rg) {
+                        stops = rg.stops.clone()
+                    } else if defs.linear_grads.get_view(ref_id) is .Some(lg) {
+                        stops = lg.stops.clone()
+                    }
+                }
+            }
+            if !stops.is_empty() {
+                defs.radial_grads.insert(gid, RadialGradient {
+                    cx, cy, rx: r, ry: r, fx, fy, r0, is_pct, repeating, stops
+                })
             }
         }
         return
     }
     for i in 0..node.children.len() {
-        svg_collect_gradients(dom, node.children[i], mut grads)
+        svg_collect_defs_pass(dom, node.children[i], mut defs)
     }
+}
+
+priv fn svg_collect_defs(dom: DomTree, root_id: u32) -> SvgDefs {
+    let defs = SvgDefs {
+        linear_grads: Map.new<str, LinearGradient>()
+        radial_grads: Map.new<str, RadialGradient>()
+        clip_paths: Map.new<str, u32>()
+        ids: Map.new<str, u32>()
+    }
+    svg_collect_defs_pass(dom, root_id, mut defs)
+    defs
 }
 
 priv fn svg_collect_text_content(dom: DomTree, node_id: u32, mut out: std.bytes.Bytes) {
@@ -1248,10 +1222,214 @@ priv fn svg_viewbox_matrix(
 // SVG Element Emitter
 // ============================================================================
 
+priv fn svg_extract_shape_ops(node: DomNode, tag: str, vb_w: f64, vb_h: f64, font_size: f64) -> Vec<PathOp> {
+    if tag == "path" {
+        if svg_get_attr_ci(node, "d") is .Some(d) {
+            return parse_svg_path_d(d)
+        }
+    } else if tag == "rect" {
+        let x = if svg_get_attr_ci(node, "x") is .Some(s) { svg_parse_length(s, vb_w, font_size) ?? 0.0 } else { 0.0 }
+        let y = if svg_get_attr_ci(node, "y") is .Some(s) { svg_parse_length(s, vb_h, font_size) ?? 0.0 } else { 0.0 }
+        let w = if svg_get_attr_ci(node, "width") is .Some(s) { svg_parse_length(s, vb_w, font_size) ?? 0.0 } else { 0.0 }
+        let h = if svg_get_attr_ci(node, "height") is .Some(s) { svg_parse_length(s, vb_h, font_size) ?? 0.0 } else { 0.0 }
+        let rx_opt: Option<f64> = if svg_get_attr_ci(node, "rx") is .Some(s) { svg_parse_length(s, vb_w, font_size) } else { .None }
+        let ry_opt: Option<f64> = if svg_get_attr_ci(node, "ry") is .Some(s) { svg_parse_length(s, vb_h, font_size) } else { .None }
+        let rx = if rx_opt is .Some(v) { v } else if ry_opt is .Some(v) { v } else { 0.0 }
+        let ry = if ry_opt is .Some(v) { v } else if rx_opt is .Some(v) { v } else { 0.0 }
+        return svg_build_rect_ops(x, y, w, h, rx, ry)
+    } else if tag == "circle" {
+        let cx = if svg_get_attr_ci(node, "cx") is .Some(s) { svg_parse_length(s, vb_w, font_size) ?? 0.0 } else { 0.0 }
+        let cy = if svg_get_attr_ci(node, "cy") is .Some(s) { svg_parse_length(s, vb_h, font_size) ?? 0.0 } else { 0.0 }
+        let r = if svg_get_attr_ci(node, "r") is .Some(s) { svg_parse_length(s, vb_w, font_size) ?? 0.0 } else { 0.0 }
+        return svg_build_ellipse_ops(cx, cy, r, r)
+    } else if tag == "ellipse" {
+        let cx = if svg_get_attr_ci(node, "cx") is .Some(s) { svg_parse_length(s, vb_w, font_size) ?? 0.0 } else { 0.0 }
+        let cy = if svg_get_attr_ci(node, "cy") is .Some(s) { svg_parse_length(s, vb_h, font_size) ?? 0.0 } else { 0.0 }
+        let rx = if svg_get_attr_ci(node, "rx") is .Some(s) { svg_parse_length(s, vb_w, font_size) ?? 0.0 } else { 0.0 }
+        let ry = if svg_get_attr_ci(node, "ry") is .Some(s) { svg_parse_length(s, vb_h, font_size) ?? 0.0 } else { 0.0 }
+        return svg_build_ellipse_ops(cx, cy, rx, ry)
+    } else if tag == "line" {
+        let x1 = if svg_get_attr_ci(node, "x1") is .Some(s) { svg_parse_length(s, vb_w, font_size) ?? 0.0 } else { 0.0 }
+        let y1 = if svg_get_attr_ci(node, "y1") is .Some(s) { svg_parse_length(s, vb_h, font_size) ?? 0.0 } else { 0.0 }
+        let x2 = if svg_get_attr_ci(node, "x2") is .Some(s) { svg_parse_length(s, vb_w, font_size) ?? 0.0 } else { 0.0 }
+        let y2 = if svg_get_attr_ci(node, "y2") is .Some(s) { svg_parse_length(s, vb_h, font_size) ?? 0.0 } else { 0.0 }
+        return [PathOp.MoveTo { x: x1, y: y1 }, PathOp.LineTo { x: x2, y: y2 }]
+    } else if tag == "polygon" || tag == "polyline" {
+        if svg_get_attr_ci(node, "points") is .Some(pts_str) {
+            let nums = svg_parse_all_numbers(pts_str)
+            if nums.len() >= 4 {
+                let ops: Vec<PathOp> = []
+                ops.push(PathOp.MoveTo { x: nums[0], y: nums[1] })
+                let idx: u64 = 2
+                while idx + 1 < nums.len() {
+                    ops.push(PathOp.LineTo { x: nums[idx], y: nums[idx + 1] })
+                    idx += 2
+                }
+                if tag == "polygon" {
+                    ops.push(PathOp.Close)
+                }
+                return ops
+            }
+        }
+    }
+    []
+}
+
+priv fn svg_collect_clip_ops(
+    dom: DomTree,
+    clip_node_id: u32,
+    base_ctm: Matrix2D,
+    vb_w: f64,
+    vb_h: f64,
+    font_size: f64,
+    defs: SvgDefs,
+    depth: u32,
+    mut out_ops: Vec<PathOp>,
+) -> FillRule {
+    if clip_node_id.to_u64() >= dom.nodes.len() || depth > 8 {
+        return FillRule.NonZero
+    }
+    let clip_node = dom.nodes[clip_node_id.to_u64()]
+    let ctm = if svg_get_attr_ci(clip_node, "transform") is .Some(t) {
+        Matrix2D.mul(base_ctm, parse_svg_transform(t))
+    } else {
+        base_ctm
+    }
+    let rule = FillRule.NonZero
+    for i in 0..clip_node.children.len() {
+        let cid = clip_node.children[i].to_u64()
+        if cid >= dom.nodes.len() {
+            continue
+        }
+        let child = dom.nodes[cid]
+        if child.kind != NodeKind.Element {
+            continue
+        }
+        let ctag = svg_lower_ascii(child.tag)
+        if svg_get_attr_ci(child, "clip-rule") is .Some(cr) {
+            if svg_lower_ascii(cr.trim()) == "evenodd" {
+                rule = FillRule.EvenOdd
+            }
+        }
+        let child_ctm = if svg_get_attr_ci(child, "transform") is .Some(t) {
+            Matrix2D.mul(ctm, parse_svg_transform(t))
+        } else {
+            ctm
+        }
+        if ctag == "use" {
+            if svg_parse_href_id(child) is .Some(ref_id) {
+                if defs.ids.lookup(ref_id) is .Some(target_id) {
+                    let ux = if svg_get_attr_ci(child, "x") is .Some(s) { svg_parse_length(s, vb_w, font_size) ?? 0.0 } else { 0.0 }
+                    let uy = if svg_get_attr_ci(child, "y") is .Some(s) { svg_parse_length(s, vb_h, font_size) ?? 0.0 } else { 0.0 }
+                    let u_ctm = Matrix2D.mul(child_ctm, Matrix2D.translate(ux, uy))
+                    if target_id.to_u64() < dom.nodes.len() {
+                        let tnode = dom.nodes[target_id.to_u64()]
+                        let ttag = svg_lower_ascii(tnode.tag)
+                        let raw_ops = svg_extract_shape_ops(tnode, ttag, vb_w, vb_h, font_size)
+                        let tx = svg_transform_ops(raw_ops.view_of(), u_ctm)
+                        for k in 0..tx.len() { out_ops.push(tx[k]) }
+                    }
+                }
+            }
+        } else {
+            let raw_ops = svg_extract_shape_ops(child, ctag, vb_w, vb_h, font_size)
+            if !raw_ops.is_empty() {
+                let tx = svg_transform_ops(raw_ops.view_of(), child_ctm)
+                for k in 0..tx.len() { out_ops.push(tx[k]) }
+            }
+        }
+    }
+    rule
+}
+
+priv fn svg_get_clip_path_id(node: DomNode) -> Option<str> {
+    if svg_get_attr_ci(node, "clip-path") is .Some(cp) {
+        if svg_parse_url_ref(cp) is .Some(id) {
+            return .Some(id)
+        }
+    }
+    if svg_get_attr_ci(node, "style") is .Some(st_s) {
+        let decls = svg_parse_inline_style(st_s)
+        for i in 0..decls.len() {
+            let (p, v) = decls[i]
+            if p == "clip-path" {
+                if svg_parse_url_ref(v) is .Some(id) {
+                    return .Some(id)
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn svg_emit_text_span(
+    txt: str,
+    st: SvgState,
+    ux: f64,
+    uy: f64,
+    mut reg: FontRegistry,
+    mut cmds: Vec<DrawCommand>,
+) -> f64 {
+    if txt.is_empty() || !st.fill.has_color {
+        return 0.0
+    }
+    let font_id = reg.resolve(st.font_family, st.font_weight, st.font_style)
+    let eff_alpha = st.opacity * st.fill_opacity
+    let col = Color.rgba(
+        st.fill.color.r,
+        st.fill.color.g,
+        st.fill.color.b,
+        svg_clamp_u8(st.fill.color.a.to_f64() * eff_alpha),
+    )
+
+    let baseline_dy = if st.dominant_baseline == "middle" || st.dominant_baseline == "central" {
+        st.font_size * 0.35
+    } else if st.dominant_baseline == "hanging" || st.dominant_baseline == "text-before-edge" {
+        st.font_size * 0.78
+    } else {
+        0.0
+    }
+
+    let w_user = reg.measure_text(font_id, txt, st.font_size, 0.0)
+    let has_rot_skew = std.f64.abs(st.ctm.b) > 1.0e-5 || std.f64.abs(st.ctm.c) > 1.0e-5
+    if !has_rot_skew {
+        let scale = svg_matrix_scale_factor(st.ctm)
+        let pt_size = st.font_size * scale
+        if pt_size <= 0.05 {
+            return w_user
+        }
+        let w_pt = reg.measure_text(font_id, txt, pt_size, 0.0)
+        let p = Matrix2D.apply(st.ctm, Point { x: ux, y: uy + baseline_dy })
+        let tx = if st.text_anchor == "middle" {
+            p.x - w_pt * 0.5
+        } else if st.text_anchor == "end" {
+            p.x - w_pt
+        } else {
+            p.x
+        }
+        let run = reg.shape_run(font_id, txt, pt_size, col, tx, p.y, 0.0, 0.0)
+        cmds.push(DrawCommand.DrawText { run })
+    } else {
+        let tx_user = if st.text_anchor == "middle" {
+            ux - w_user * 0.5
+        } else if st.text_anchor == "end" {
+            ux - w_user
+        } else {
+            ux
+        }
+        let run = reg.shape_run(font_id, txt, st.font_size, col, tx_user, uy + baseline_dy, 0.0, 0.0)
+        cmds.push(DrawCommand.SaveState)
+        cmds.push(DrawCommand.Transform { matrix: st.ctm })
+        cmds.push(DrawCommand.DrawText { run })
+        cmds.push(DrawCommand.RestoreState)
+    }
+    w_user
+}
+
 priv fn svg_emit_shape(
     ops: Vec<PathOp>,
     st: SvgState,
-    grads: Map<str, LinearGradient>,
+    defs: SvgDefs,
     mut cmds: Vec<DrawCommand>,
 ) {
     if ops.is_empty() || !st.visible || st.opacity <= 0.0 {
@@ -1267,8 +1445,24 @@ priv fn svg_emit_shape(
         .None
     }
     let fill_gradient: Option<LinearGradient> = if !st.fill.gradient_id.is_empty() && fill_alpha > 0.0 {
-        if grads.get_view(st.fill.gradient_id) is .Some(g) {
-            .Some(LinearGradient { angle_deg: g.angle_deg, stops: g.stops.clone() })
+        if defs.linear_grads.get_view(st.fill.gradient_id) is .Some(g) {
+            .Some(LinearGradient { angle_deg: g.angle_deg, stops: g.stops.clone(), repeating: g.repeating })
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
+    let fill_radial_gradient: Option<RadialGradient> = if !st.fill.gradient_id.is_empty()
+        && fill_gradient.is_none() && fill_alpha > 0.0
+    {
+        if defs.radial_grads.get_view(st.fill.gradient_id) is .Some(rg) {
+            .Some(RadialGradient {
+                cx: rg.cx, cy: rg.cy, rx: rg.rx, ry: rg.ry,
+                fx: rg.fx, fy: rg.fy, r0: rg.r0,
+                is_pct: rg.is_pct, repeating: rg.repeating,
+                stops: rg.stops.clone(),
+            })
         } else {
             .None
         }
@@ -1286,7 +1480,7 @@ priv fn svg_emit_shape(
         .None
     }
 
-    if fill_color.is_none() && fill_gradient.is_none() && stroke_color.is_none() {
+    if fill_color.is_none() && fill_gradient.is_none() && fill_radial_gradient.is_none() && stroke_color.is_none() {
         return
     }
 
@@ -1309,6 +1503,7 @@ priv fn svg_emit_shape(
             dash_offset: st.dash_offset * scale
             fill_opacity: fill_alpha
             stroke_opacity: stroke_alpha
+            fill_radial_gradient
         }
     })
 }
@@ -1319,11 +1514,12 @@ priv fn svg_render_element(
     parent_st: SvgState,
     vb_w: f64,
     vb_h: f64,
-    grads: Map<str, LinearGradient>,
+    defs: SvgDefs,
+    depth: u32,
     mut reg: FontRegistry,
     mut cmds: Vec<DrawCommand>,
 ) {
-    if node_id.to_u64() >= dom.nodes.len() {
+    if node_id.to_u64() >= dom.nodes.len() || depth > 16 {
         return
     }
     let node = dom.nodes[node_id.to_u64()]
@@ -1333,7 +1529,7 @@ priv fn svg_render_element(
     let tag = svg_lower_ascii(node.tag)
     if tag == "defs" || tag == "title" || tag == "desc" || tag == "metadata"
         || tag == "style" || tag == "lineargradient" || tag == "radialgradient"
-        || tag == "clippath" || tag == "mask"
+        || tag == "clippath" || tag == "mask" || tag == "symbol"
     {
         return
     }
@@ -1344,129 +1540,200 @@ priv fn svg_render_element(
         return
     }
 
-    if tag == "g" || tag == "a" || tag == "svg" {
-        for i in 0..node.children.len() {
-            svg_render_element(dom, node.children[i], st, vb_w, vb_h, grads, mut reg, mut cmds)
-        }
-        return
-    }
-
-    if tag == "path" {
-        if svg_get_attr_ci(node, "d") is .Some(d) {
-            let ops = parse_svg_path_d(d)
-            svg_emit_shape(ops, st, grads, mut cmds)
-        }
-    } else if tag == "rect" {
-        let x = if svg_get_attr_ci(node, "x") is .Some(s) { svg_parse_length(s, vb_w, st.font_size) ?? 0.0 } else { 0.0 }
-        let y = if svg_get_attr_ci(node, "y") is .Some(s) { svg_parse_length(s, vb_h, st.font_size) ?? 0.0 } else { 0.0 }
-        let w = if svg_get_attr_ci(node, "width") is .Some(s) { svg_parse_length(s, vb_w, st.font_size) ?? 0.0 } else { 0.0 }
-        let h = if svg_get_attr_ci(node, "height") is .Some(s) { svg_parse_length(s, vb_h, st.font_size) ?? 0.0 } else { 0.0 }
-        let rx_opt: Option<f64> = if svg_get_attr_ci(node, "rx") is .Some(s) { svg_parse_length(s, vb_w, st.font_size) } else { .None }
-        let ry_opt: Option<f64> = if svg_get_attr_ci(node, "ry") is .Some(s) { svg_parse_length(s, vb_h, st.font_size) } else { .None }
-        let rx = if rx_opt is .Some(v) { v } else if ry_opt is .Some(v) { v } else { 0.0 }
-        let ry = if ry_opt is .Some(v) { v } else if rx_opt is .Some(v) { v } else { 0.0 }
-        let ops = svg_build_rect_ops(x, y, w, h, rx, ry)
-        svg_emit_shape(ops, st, grads, mut cmds)
-    } else if tag == "circle" {
-        let cx = if svg_get_attr_ci(node, "cx") is .Some(s) { svg_parse_length(s, vb_w, st.font_size) ?? 0.0 } else { 0.0 }
-        let cy = if svg_get_attr_ci(node, "cy") is .Some(s) { svg_parse_length(s, vb_h, st.font_size) ?? 0.0 } else { 0.0 }
-        let r = if svg_get_attr_ci(node, "r") is .Some(s) { svg_parse_length(s, vb_w, st.font_size) ?? 0.0 } else { 0.0 }
-        let ops = svg_build_ellipse_ops(cx, cy, r, r)
-        svg_emit_shape(ops, st, grads, mut cmds)
-    } else if tag == "ellipse" {
-        let cx = if svg_get_attr_ci(node, "cx") is .Some(s) { svg_parse_length(s, vb_w, st.font_size) ?? 0.0 } else { 0.0 }
-        let cy = if svg_get_attr_ci(node, "cy") is .Some(s) { svg_parse_length(s, vb_h, st.font_size) ?? 0.0 } else { 0.0 }
-        let rx = if svg_get_attr_ci(node, "rx") is .Some(s) { svg_parse_length(s, vb_w, st.font_size) ?? 0.0 } else { 0.0 }
-        let ry = if svg_get_attr_ci(node, "ry") is .Some(s) { svg_parse_length(s, vb_h, st.font_size) ?? 0.0 } else { 0.0 }
-        let ops = svg_build_ellipse_ops(cx, cy, rx, ry)
-        svg_emit_shape(ops, st, grads, mut cmds)
-    } else if tag == "line" {
-        let x1 = if svg_get_attr_ci(node, "x1") is .Some(s) { svg_parse_length(s, vb_w, st.font_size) ?? 0.0 } else { 0.0 }
-        let y1 = if svg_get_attr_ci(node, "y1") is .Some(s) { svg_parse_length(s, vb_h, st.font_size) ?? 0.0 } else { 0.0 }
-        let x2 = if svg_get_attr_ci(node, "x2") is .Some(s) { svg_parse_length(s, vb_w, st.font_size) ?? 0.0 } else { 0.0 }
-        let y2 = if svg_get_attr_ci(node, "y2") is .Some(s) { svg_parse_length(s, vb_h, st.font_size) ?? 0.0 } else { 0.0 }
-        let ops: Vec<PathOp> = [PathOp.MoveTo { x: x1, y: y1 }, PathOp.LineTo { x: x2, y: y2 }]
-        svg_emit_shape(ops, st, grads, mut cmds)
-    } else if tag == "polygon" || tag == "polyline" {
-        if svg_get_attr_ci(node, "points") is .Some(pts_str) {
-            let nums = svg_parse_all_numbers(pts_str)
-            if nums.len() >= 4 {
-                let ops: Vec<PathOp> = []
-                ops.push(PathOp.MoveTo { x: nums[0], y: nums[1] })
-                let idx: u64 = 2
-                while idx + 1 < nums.len() {
-                    ops.push(PathOp.LineTo { x: nums[idx], y: nums[idx + 1] })
-                    idx += 2
-                }
-                if tag == "polygon" {
-                    ops.push(PathOp.Close)
-                }
-                svg_emit_shape(ops, st, grads, mut cmds)
+    // Apply clip-path="url(#id)" if specified on this element
+    let pushed_clip = false
+    if svg_get_clip_path_id(node) is .Some(clip_id) {
+        if defs.clip_paths.lookup(clip_id) is .Some(clip_nid) {
+            let clip_ops: Vec<PathOp> = []
+            let clip_rule = svg_collect_clip_ops(
+                dom, clip_nid, st.ctm, vb_w, vb_h, st.font_size, defs, 0, mut clip_ops
+            )
+            if !clip_ops.is_empty() {
+                cmds.push(DrawCommand.SaveState)
+                cmds.push(DrawCommand.ClipPath { ops: clip_ops, fill_rule: clip_rule })
+                pushed_clip = true
             }
         }
-    } else if tag == "text" {
-        let txt_buf = std.bytes.Bytes.new()
-        svg_collect_text_content(dom, node_id, mut txt_buf)
-        let txt = txt_buf.into_str_lossy().trim()
-        if txt.is_empty() || !st.fill.has_color {
-            return
+    }
+
+    if tag == "g" || tag == "a" || tag == "svg" {
+        for i in 0..node.children.len() {
+            svg_render_element(dom, node.children[i], st, vb_w, vb_h, defs, depth + 1, mut reg, mut cmds)
         }
+    } else if tag == "use" {
+        if svg_parse_href_id(node) is .Some(ref_id) {
+            if defs.ids.lookup(ref_id) is .Some(target_id) {
+                if target_id.to_u64() < dom.nodes.len() {
+                    let ux = if svg_get_attr_ci(node, "x") is .Some(s) { svg_parse_length(s, vb_w, st.font_size) ?? 0.0 } else { 0.0 }
+                    let uy = if svg_get_attr_ci(node, "y") is .Some(s) { svg_parse_length(s, vb_h, st.font_size) ?? 0.0 } else { 0.0 }
+                    let use_st = svg_clone_state(st)
+                    let target_node = dom.nodes[target_id.to_u64()]
+                    let ttag = svg_lower_ascii(target_node.tag)
+                    if ttag == "symbol" {
+                        let uw_opt: Option<f64> = if svg_get_attr_ci(node, "width") is .Some(s) {
+                            svg_parse_length(s, vb_w, st.font_size)
+                        } else if svg_get_attr_ci(target_node, "width") is .Some(s) {
+                            svg_parse_length(s, vb_w, st.font_size)
+                        } else {
+                            .None
+                        }
+                        let uh_opt: Option<f64> = if svg_get_attr_ci(node, "height") is .Some(s) {
+                            svg_parse_length(s, vb_h, st.font_size)
+                        } else if svg_get_attr_ci(target_node, "height") is .Some(s) {
+                            svg_parse_length(s, vb_h, st.font_size)
+                        } else {
+                            .None
+                        }
+                        let sym_vb_w = vb_w
+                        let sym_vb_h = vb_h
+                        if svg_parse_viewbox(target_node) is .Some((svx, svy, svw, svh)) {
+                            sym_vb_w = svw
+                            sym_vb_h = svh
+                            let dst_w = uw_opt ?? svw
+                            let dst_h = uh_opt ?? svh
+                            let par = svg_get_attr_ci(target_node, "preserveaspectratio") ?? "xMidYMid meet"
+                            let sym_m = svg_viewbox_matrix(
+                                svx, svy, svw, svh, Rect { x: ux, y: uy, w: dst_w, h: dst_h }, par
+                            )
+                            use_st.ctm = Matrix2D.mul(use_st.ctm, sym_m)
+                        } else if ux != 0.0 || uy != 0.0 {
+                            use_st.ctm = Matrix2D.mul(use_st.ctm, Matrix2D.translate(ux, uy))
+                        }
+                        svg_apply_node_attrs(mut use_st, target_node, sym_vb_w)
+                        for ci in 0..target_node.children.len() {
+                            svg_render_element(
+                                dom, target_node.children[ci], use_st, sym_vb_w, sym_vb_h, defs, depth + 1, mut reg, mut cmds
+                            )
+                        }
+                    } else {
+                        if ux != 0.0 || uy != 0.0 {
+                            use_st.ctm = Matrix2D.mul(use_st.ctm, Matrix2D.translate(ux, uy))
+                        }
+                        svg_render_element(dom, target_id, use_st, vb_w, vb_h, defs, depth + 1, mut reg, mut cmds)
+                    }
+                }
+            }
+        }
+    } else if tag == "path" || tag == "rect" || tag == "circle" || tag == "ellipse"
+        || tag == "line" || tag == "polygon" || tag == "polyline"
+    {
+        let ops = svg_extract_shape_ops(node, tag, vb_w, vb_h, st.font_size)
+        svg_emit_shape(ops, st, defs, mut cmds)
+    } else if tag == "text" {
         let ux = if svg_get_attr_ci(node, "x") is .Some(s) { svg_parse_length(s, vb_w, st.font_size) ?? 0.0 } else { 0.0 }
         let uy = if svg_get_attr_ci(node, "y") is .Some(s) { svg_parse_length(s, vb_h, st.font_size) ?? 0.0 } else { 0.0 }
         let dx = if svg_get_attr_ci(node, "dx") is .Some(s) { svg_parse_length(s, vb_w, st.font_size) ?? 0.0 } else { 0.0 }
         let dy = if svg_get_attr_ci(node, "dy") is .Some(s) { svg_parse_length(s, vb_h, st.font_size) ?? 0.0 } else { 0.0 }
 
-        let font_id = reg.resolve(st.font_family, st.font_weight, st.font_style)
-        let eff_alpha = st.opacity * st.fill_opacity
-        let col = Color.rgba(
-            st.fill.color.r,
-            st.fill.color.g,
-            st.fill.color.b,
-            svg_clamp_u8(st.fill.color.a.to_f64() * eff_alpha),
-        )
-
-        let baseline_dy = if st.dominant_baseline == "middle" || st.dominant_baseline == "central" {
-            st.font_size * 0.35
-        } else if st.dominant_baseline == "hanging" || st.dominant_baseline == "text-before-edge" {
-            st.font_size * 0.78
+        // Check if this <text> has any <tspan> child elements
+        let has_tspan = for ci in 0..node.children.len() {
+            let cid = node.children[ci].to_u64()
+            if cid < dom.nodes.len()
+                && dom.nodes[cid].kind == NodeKind.Element
+                && svg_lower_ascii(dom.nodes[cid].tag) == "tspan"
+            {
+                break true
+            }
         } else {
-            0.0
+            false
         }
 
-        // Check if CTM has rotation/skew or non-uniform scale
-        let has_rot_skew = std.f64.abs(st.ctm.b) > 1.0e-5 || std.f64.abs(st.ctm.c) > 1.0e-5
-        if !has_rot_skew {
-            let scale = svg_matrix_scale_factor(st.ctm)
-            let pt_size = st.font_size * scale
-            if pt_size <= 0.05 {
-                return
-            }
-            let w_pt = reg.measure_text(font_id, txt, pt_size, 0.0)
-            let p = Matrix2D.apply(st.ctm, Point { x: ux + dx, y: uy + dy + baseline_dy })
-            let tx = if st.text_anchor == "middle" {
-                p.x - w_pt * 0.5
-            } else if st.text_anchor == "end" {
-                p.x - w_pt
-            } else {
-                p.x
-            }
-            let run = reg.shape_run(font_id, txt, pt_size, col, tx, p.y, 0.0, 0.0)
-            cmds.push(DrawCommand.DrawText { run })
+        if !has_tspan {
+            let txt_buf = std.bytes.Bytes.new()
+            svg_collect_text_content(dom, node_id, mut txt_buf)
+            let txt = collapse_whitespace(txt_buf.into_str_lossy(), WhiteSpace.Normal).trim()
+            let _ = svg_emit_text_span(txt, st, ux + dx, uy + dy, mut reg, mut cmds)
         } else {
-            let w_user = reg.measure_text(font_id, txt, st.font_size, 0.0)
-            let tx_user = if st.text_anchor == "middle" {
-                ux + dx - w_user * 0.5
-            } else if st.text_anchor == "end" {
-                ux + dx - w_user
-            } else {
-                ux + dx
+            let pen_x = ux + dx
+            let pen_y = uy + dy
+            let emitted_any = false
+            let pending_space = false
+            for ci in 0..node.children.len() {
+                let cid = node.children[ci].to_u64()
+                if cid >= dom.nodes.len() {
+                    continue
+                }
+                let child = dom.nodes[cid]
+                if child.kind == NodeKind.Text {
+                    let collapsed = collapse_whitespace(child.text, WhiteSpace.Normal)
+                    if collapsed.is_empty() {
+                        continue
+                    }
+                    let core = collapsed.trim()
+                    if core.is_empty() {
+                        if emitted_any {
+                            pending_space = true
+                        }
+                        continue
+                    }
+                    let has_lead = collapsed.starts_with(" ")
+                    let has_trail = collapsed.ends_with(" ")
+                    let emit_txt = if emitted_any && (pending_space || has_lead) {
+                        " ${core}"
+                    } else {
+                        core
+                    }
+                    pen_x += svg_emit_text_span(emit_txt, st, pen_x, pen_y, mut reg, mut cmds)
+                    emitted_any = true
+                    pending_space = has_trail
+                } else if child.kind == NodeKind.Element && svg_lower_ascii(child.tag) == "tspan" {
+                    let ts_st = svg_clone_state(st)
+                    svg_apply_node_attrs(mut ts_st, child, vb_w)
+                    if !ts_st.visible || ts_st.opacity <= 0.0 {
+                        continue
+                    }
+                    let has_explicit_xy = false
+                    if svg_get_attr_ci(child, "x") is .Some(xs) {
+                        if svg_parse_length(xs, vb_w, ts_st.font_size) is .Some(xv) {
+                            pen_x = xv
+                            has_explicit_xy = true
+                        }
+                    }
+                    if svg_get_attr_ci(child, "y") is .Some(ys) {
+                        if svg_parse_length(ys, vb_h, ts_st.font_size) is .Some(yv) {
+                            pen_y = yv
+                            has_explicit_xy = true
+                        }
+                    }
+                    if svg_get_attr_ci(child, "dx") is .Some(dxs) {
+                        pen_x += svg_parse_length(dxs, vb_w, ts_st.font_size) ?? 0.0
+                    }
+                    if svg_get_attr_ci(child, "dy") is .Some(dys) {
+                        pen_y += svg_parse_length(dys, vb_h, ts_st.font_size) ?? 0.0
+                    }
+                    if has_explicit_xy {
+                        pending_space = false
+                    }
+                    let ts_buf = std.bytes.Bytes.new()
+                    svg_collect_text_content(dom, child.id, mut ts_buf)
+                    let collapsed = collapse_whitespace(ts_buf.into_str_lossy(), WhiteSpace.Normal)
+                    if collapsed.is_empty() {
+                        continue
+                    }
+                    let core = collapsed.trim()
+                    if core.is_empty() {
+                        if emitted_any && !has_explicit_xy {
+                            pending_space = true
+                        }
+                        continue
+                    }
+                    let has_lead = collapsed.starts_with(" ")
+                    let has_trail = collapsed.ends_with(" ")
+                    let emit_txt = if emitted_any && !has_explicit_xy && (pending_space || has_lead) {
+                        " ${core}"
+                    } else {
+                        core
+                    }
+                    pen_x += svg_emit_text_span(emit_txt, ts_st, pen_x, pen_y, mut reg, mut cmds)
+                    emitted_any = true
+                    pending_space = has_trail
+                }
             }
-            let run = reg.shape_run(font_id, txt, st.font_size, col, tx_user, uy + dy + baseline_dy, 0.0, 0.0)
-            cmds.push(DrawCommand.SaveState)
-            cmds.push(DrawCommand.Transform { matrix: st.ctm })
-            cmds.push(DrawCommand.DrawText { run })
-            cmds.push(DrawCommand.RestoreState)
         }
+    }
+
+    if pushed_clip {
+        cmds.push(DrawCommand.RestoreState)
     }
 }
 
@@ -1492,8 +1759,7 @@ pub fn render_svg_node(
     let par = svg_get_attr_ci(root, "preserveaspectratio") ?? "xMidYMid meet"
     let base_ctm = svg_viewbox_matrix(vb_x, vb_y, vb_w, vb_h, target, par)
 
-    let grads = Map.new<str, LinearGradient>()
-    svg_collect_gradients(dom, svg_node_id, mut grads)
+    let defs = svg_collect_defs(dom, svg_node_id)
 
     let root_st = svg_default_state(base_ctm, inherited_color)
     svg_apply_node_attrs(mut root_st, root, vb_w)
@@ -1509,7 +1775,7 @@ pub fn render_svg_node(
     }
 
     for i in 0..root.children.len() {
-        svg_render_element(dom, root.children[i], root_st, vb_w, vb_h, grads, mut reg, mut cmds)
+        svg_render_element(dom, root.children[i], root_st, vb_w, vb_h, defs, 0, mut reg, mut cmds)
     }
 
     if clip {

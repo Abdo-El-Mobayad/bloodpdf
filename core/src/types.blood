@@ -96,12 +96,29 @@ pub fn EdgeValues.uniform(v: f64) -> EdgeValues {
     EdgeValues { top: v, right: v, bottom: v, left: v }
 }
 
+// Bitmask constants for CornerRadii.pct_mask (1 = value is percentage of box width/height)
+pub const RADII_PCT_TL_X: u8 = 1u8
+pub const RADII_PCT_TR_X: u8 = 2u8
+pub const RADII_PCT_BR_X: u8 = 4u8
+pub const RADII_PCT_BL_X: u8 = 8u8
+pub const RADII_PCT_TL_Y: u8 = 16u8
+pub const RADII_PCT_TR_Y: u8 = 32u8
+pub const RADII_PCT_BR_Y: u8 = 64u8
+pub const RADII_PCT_BL_Y: u8 = 128u8
+
 @derive(Copy)
 pub struct CornerRadii {
     pub tl: f64
     pub tr: f64
     pub br: f64
     pub bl: f64
+    // Vertical corner radii for elliptical border-radius (< 0.0 means circular: ry = rx)
+    pub tl_y: f32 = -1.0f32
+    pub tr_y: f32 = -1.0f32
+    pub br_y: f32 = -1.0f32
+    pub bl_y: f32 = -1.0f32
+    // Bitmask of RADII_PCT_* flags (bits 0..3 = X pct, bits 4..7 = Y pct)
+    pub pct_mask: u8 = 0u8
 }
 
 pub fn CornerRadii.zero() -> CornerRadii {
@@ -112,8 +129,100 @@ pub fn CornerRadii.uniform(r: f64) -> CornerRadii {
     CornerRadii { tl: r, tr: r, br: r, bl: r }
 }
 
+pub fn CornerRadii.elliptical(
+    tl_x: f64, tr_x: f64, br_x: f64, bl_x: f64,
+    tl_y: f64, tr_y: f64, br_y: f64, bl_y: f64
+) -> CornerRadii {
+    CornerRadii {
+        tl: tl_x, tr: tr_x, br: br_x, bl: bl_x,
+        tl_y: tl_y.to_f32(), tr_y: tr_y.to_f32(), br_y: br_y.to_f32(), bl_y: bl_y.to_f32()
+    }
+}
+
+pub fn CornerRadii.with_pct(
+    tl_x: f64, tr_x: f64, br_x: f64, bl_x: f64,
+    tl_y: f64, tr_y: f64, br_y: f64, bl_y: f64,
+    pct_mask: u8
+) -> CornerRadii {
+    CornerRadii {
+        tl: tl_x, tr: tr_x, br: br_x, bl: bl_x,
+        tl_y: tl_y.to_f32(), tr_y: tr_y.to_f32(), br_y: br_y.to_f32(), bl_y: bl_y.to_f32(),
+        pct_mask
+    }
+}
+
 pub fn CornerRadii.is_zero(c: CornerRadii) -> bool {
-    c.tl <= 0.0 && c.tr <= 0.0 && c.br <= 0.0 && c.bl <= 0.0
+    let tl_z = c.tl <= 0.0 || c.tl_y == 0.0f32
+    let tr_z = c.tr <= 0.0 || c.tr_y == 0.0f32
+    let br_z = c.br <= 0.0 || c.br_y == 0.0f32
+    let bl_z = c.bl <= 0.0 || c.bl_y == 0.0f32
+    tl_z && tr_z && br_z && bl_z
+}
+
+pub fn CornerRadii.has_pct(c: CornerRadii) -> bool {
+    c.pct_mask != 0u8
+}
+
+pub fn CornerRadii.resolve(c: CornerRadii, w: f64, h: f64) -> CornerRadii {
+    let tl_x_pct = (c.pct_mask & RADII_PCT_TL_X) != 0u8
+    let tr_x_pct = (c.pct_mask & RADII_PCT_TR_X) != 0u8
+    let br_x_pct = (c.pct_mask & RADII_PCT_BR_X) != 0u8
+    let bl_x_pct = (c.pct_mask & RADII_PCT_BL_X) != 0u8
+    let tl_y_pct = (c.pct_mask & RADII_PCT_TL_Y) != 0u8
+    let tr_y_pct = (c.pct_mask & RADII_PCT_TR_Y) != 0u8
+    let br_y_pct = (c.pct_mask & RADII_PCT_BR_Y) != 0u8
+    let bl_y_pct = (c.pct_mask & RADII_PCT_BL_Y) != 0u8
+
+    let rx_tl = if tl_x_pct { (c.tl / 100.0) * w } else { c.tl }
+    let rx_tr = if tr_x_pct { (c.tr / 100.0) * w } else { c.tr }
+    let rx_br = if br_x_pct { (c.br / 100.0) * w } else { c.br }
+    let rx_bl = if bl_x_pct { (c.bl / 100.0) * w } else { c.bl }
+
+    let ty_f = c.tl_y.to_f64()
+    let try_f = c.tr_y.to_f64()
+    let bry_f = c.br_y.to_f64()
+    let bly_f = c.bl_y.to_f64()
+
+    let ry_tl = if ty_f < 0.0 {
+        if tl_x_pct { (c.tl / 100.0) * h } else { c.tl }
+    } else if tl_y_pct {
+        (ty_f / 100.0) * h
+    } else {
+        ty_f
+    }
+    let ry_tr = if try_f < 0.0 {
+        if tr_x_pct { (c.tr / 100.0) * h } else { c.tr }
+    } else if tr_y_pct {
+        (try_f / 100.0) * h
+    } else {
+        try_f
+    }
+    let ry_br = if bry_f < 0.0 {
+        if br_x_pct { (c.br / 100.0) * h } else { c.br }
+    } else if br_y_pct {
+        (bry_f / 100.0) * h
+    } else {
+        bry_f
+    }
+    let ry_bl = if bly_f < 0.0 {
+        if bl_x_pct { (c.bl / 100.0) * h } else { c.bl }
+    } else if bl_y_pct {
+        (bly_f / 100.0) * h
+    } else {
+        bly_f
+    }
+
+    CornerRadii {
+        tl: if rx_tl > 0.0 && ry_tl > 0.0 { rx_tl } else { 0.0 }
+        tr: if rx_tr > 0.0 && ry_tr > 0.0 { rx_tr } else { 0.0 }
+        br: if rx_br > 0.0 && ry_br > 0.0 { rx_br } else { 0.0 }
+        bl: if rx_bl > 0.0 && ry_bl > 0.0 { rx_bl } else { 0.0 }
+        tl_y: if rx_tl > 0.0 && ry_tl > 0.0 { ry_tl.to_f32() } else { 0.0f32 }
+        tr_y: if rx_tr > 0.0 && ry_tr > 0.0 { ry_tr.to_f32() } else { 0.0f32 }
+        br_y: if rx_br > 0.0 && ry_br > 0.0 { ry_br.to_f32() } else { 0.0f32 }
+        bl_y: if rx_bl > 0.0 && ry_bl > 0.0 { ry_bl.to_f32() } else { 0.0f32 }
+        pct_mask: 0u8
+    }
 }
 
 // 2D affine matrix: x' = a*x + c*y + e, y' = b*x + d*y + f
@@ -308,6 +417,7 @@ pub fn Length.resolve_opt(l: Length, base: f64) -> Option<f64> {
 @derive(Copy, Eq, Show)
 pub enum Display {
     Block
+    FlowRoot
     Inline
     InlineBlock
     Flex
@@ -404,6 +514,238 @@ pub enum BorderStyle {
     Dashed
     Dotted
     Double
+    Groove
+    Ridge
+    Inset
+    Outset
+}
+
+@derive(Copy, Eq, Show)
+pub enum TextDecorationStyle {
+    Solid
+    Double
+    Dotted
+    Dashed
+    Wavy
+}
+
+@derive(Copy, Eq, Show)
+pub enum FloatKind {
+    None
+    Left
+    Right
+}
+
+@derive(Copy, Eq, Show)
+pub enum ClearKind {
+    None
+    Left
+    Right
+    Both
+}
+
+@derive(Copy, Eq, Show)
+pub enum ObjectFit {
+    Fill
+    Contain
+    Cover
+    None
+    ScaleDown
+}
+
+@derive(Copy, Eq, Show)
+pub enum AlignContent {
+    Stretch
+    FlexStart
+    FlexEnd
+    Center
+    SpaceBetween
+    SpaceAround
+    SpaceEvenly
+}
+
+@derive(Copy, Eq, Show)
+pub enum JustifyItems {
+    Stretch
+    Start
+    End
+    Center
+    Auto
+}
+
+@derive(Copy, Eq, Show)
+pub enum GridAutoFlow {
+    Row
+    Column
+    RowDense
+    ColumnDense
+}
+
+@derive(Copy, Eq, Show)
+pub enum CaptionSide {
+    Top
+    Bottom
+}
+
+@derive(Copy, Eq, Show)
+pub enum Direction {
+    Ltr
+    Rtl
+}
+
+@derive(Copy, Eq, Show)
+pub enum TextOverflow {
+    Clip
+    Ellipsis
+}
+
+@derive(Copy, Eq, Show)
+pub enum FontVariant {
+    Normal
+    SmallCaps
+}
+
+@derive(Copy, Eq, Show)
+pub enum TextAlignLast {
+    Auto
+    Left
+    Center
+    Right
+    Justify
+}
+
+@derive(Copy, Eq, Show)
+pub enum StringPolicy {
+    First
+    Start
+    Last
+    FirstExcept
+}
+
+@derive(Copy, Eq, Show)
+pub enum BackgroundRepeat {
+    Repeat
+    RepeatX
+    RepeatY
+    NoRepeat
+}
+
+@derive(Copy, Eq, Show)
+pub enum BackgroundSizeKind {
+    Auto
+    Cover
+    Contain
+    Explicit
+}
+
+@derive(Copy)
+pub struct BackgroundSize {
+    pub kind: BackgroundSizeKind
+    pub width: Length
+    pub height: Length
+}
+
+pub fn BackgroundSize.auto() -> BackgroundSize {
+    BackgroundSize { kind: BackgroundSizeKind.Auto, width: Length.auto(), height: Length.auto() }
+}
+
+@derive(Copy)
+pub struct BackgroundPosition {
+    pub x: Length
+    pub y: Length
+}
+
+pub fn BackgroundPosition.zero() -> BackgroundPosition {
+    BackgroundPosition { x: Length.percent(0.0), y: Length.percent(0.0) }
+}
+
+pub struct BackgroundImage {
+    pub url: str
+    pub size: BackgroundSize
+    pub position: BackgroundPosition
+    pub repeat: BackgroundRepeat
+}
+
+pub fn BackgroundImage.none() -> BackgroundImage {
+    BackgroundImage {
+        url: ""
+        size: BackgroundSize.auto()
+        position: BackgroundPosition.zero()
+        repeat: BackgroundRepeat.Repeat
+    }
+}
+
+@derive(Copy)
+pub struct ObjectPosition {
+    pub x: Length
+    pub y: Length
+}
+
+pub fn ObjectPosition.center() -> ObjectPosition {
+    ObjectPosition { x: Length.percent(50.0), y: Length.percent(50.0) }
+}
+
+@derive(Copy)
+pub struct TransformOrigin {
+    pub x: Length
+    pub y: Length
+}
+
+pub fn TransformOrigin.center() -> TransformOrigin {
+    TransformOrigin { x: Length.percent(50.0), y: Length.percent(50.0) }
+}
+
+@derive(Copy)
+pub struct LengthPoint {
+    pub x: Length
+    pub y: Length
+}
+
+pub enum ClipPathSpec {
+    None
+    Inset {
+        top: Length
+        right: Length
+        bottom: Length
+        left: Length
+        radii: CornerRadii
+    }
+    Circle {
+        radius: Length
+        cx: Length
+        cy: Length
+    }
+    Ellipse {
+        rx: Length
+        ry: Length
+        cx: Length
+        cy: Length
+    }
+    Polygon {
+        points: Vec<LengthPoint>
+        fill_rule: FillRule
+    }
+}
+
+@derive(Copy)
+pub struct OutlineSide {
+    pub width: f64
+    pub style: BorderStyle
+    pub color: Color
+}
+
+pub fn OutlineSide.none() -> OutlineSide {
+    OutlineSide { width: 0.0, style: BorderStyle.None, color: Color.transparent() }
+}
+
+pub struct CounterOp {
+    pub name: str
+    pub value: i32
+}
+
+pub struct StringSetOp {
+    pub name: str
+    pub content: Vec<ContentToken>
 }
 
 @derive(Copy, Eq, Show)
@@ -500,12 +842,17 @@ pub struct GridTrackSize {
     pub min_pt: f64
     pub max_val: f64
     pub max_is_fr: bool
+    pub repeat_auto_fill: bool = false
+    pub repeat_auto_fit: bool = false
+    pub min_is_pct: bool = false
+    pub max_is_pct: bool = false
 }
 
 @derive(Copy, Eq, Show)
 pub struct GridPlacement {
     pub start: i32
     pub span: u32
+    pub end: i32 = 0
 }
 
 pub fn GridPlacement.auto() -> GridPlacement {
@@ -532,6 +879,20 @@ pub struct GradientStop {
 pub struct LinearGradient {
     pub angle_deg: f64
     pub stops: Vec<GradientStop>
+    pub repeating: bool = false
+}
+
+pub struct RadialGradient {
+    pub cx: f64 = 0.5
+    pub cy: f64 = 0.5
+    pub rx: f64 = 0.5
+    pub ry: f64 = 0.5
+    pub fx: f64 = 0.5
+    pub fy: f64 = 0.5
+    pub r0: f64 = 0.0
+    pub is_pct: bool = true
+    pub repeating: bool = false
+    pub stops: Vec<GradientStop>
 }
 
 @derive(Copy)
@@ -546,7 +907,7 @@ pub struct BoxShadow {
 
 @derive(Copy)
 pub enum TransformOp {
-    Translate { x: f64, y: f64 }
+    Translate { x: f64, y: f64, x_pct: f64 = 0.0, y_pct: f64 = 0.0 }
     Scale { x: f64, y: f64 }
     Rotate { deg: f64 }
     SkewX { deg: f64 }
@@ -571,16 +932,27 @@ pub struct CssRule {
     pub selector: str
     pub declarations: Vec<CssDeclaration>
     pub order: u32
+    pub layer: u32 = 0
 }
 
 @derive(Copy, Eq, Show)
 pub enum MarginBoxKind {
+    TopLeftCorner
     TopLeft
     TopCenter
     TopRight
+    TopRightCorner
+    BottomLeftCorner
     BottomLeft
     BottomCenter
     BottomRight
+    BottomRightCorner
+    LeftTop
+    LeftMiddle
+    LeftBottom
+    RightTop
+    RightMiddle
+    RightBottom
 }
 
 pub enum ContentToken {
@@ -588,7 +960,9 @@ pub enum ContentToken {
     CounterPage
     CounterPages
     Attr { name: str }
-    StringRef { name: str }
+    StringRef { name: str, policy: StringPolicy = StringPolicy.First }
+    Counter { name: str, style: ListStyleType = ListStyleType.Decimal }
+    Counters { name: str, separator: str, style: ListStyleType = ListStyleType.Decimal }
 }
 
 pub struct PageMarginBox {
@@ -605,6 +979,9 @@ pub struct PageMarginBox {
     pub border_top: BorderSide
     pub border_bottom: BorderSide
     pub padding: EdgeValues
+    pub border_left: BorderSide = BorderSide.none()
+    pub border_right: BorderSide = BorderSide.none()
+    pub background_color: Color = Color.transparent()
 }
 
 @derive(Copy, Eq, Show)
@@ -613,6 +990,7 @@ pub enum PageSelector {
     First
     Left
     Right
+    Blank
 }
 
 pub struct PageRule {
@@ -626,6 +1004,7 @@ pub struct PageRule {
     pub margin_left: Option<f64>
     pub background: Option<Color>
     pub margin_boxes: Vec<PageMarginBox>
+    pub name: str = ""
 }
 
 pub struct FontFaceRule {
@@ -738,6 +1117,48 @@ pub struct ComputedStyle {
     pub content: Vec<ContentToken>
     pub has_content: bool
     pub custom_props: Map<str, str>
+
+    // Wave 2 HTML5 + CSS3 conformance fields
+    pub float: FloatKind
+    pub clear: ClearKind
+    pub outline: OutlineSide
+    pub outline_offset: f64
+    pub aspect_ratio: f64
+    pub object_fit: ObjectFit
+    pub object_position: ObjectPosition
+    pub clip_path: ClipPathSpec
+    pub transform_origin: TransformOrigin
+    pub align_content: AlignContent
+    pub justify_items: JustifyItems
+    pub justify_self: JustifyItems
+    pub grid_template_areas: Vec<Vec<str>>
+    pub grid_area: str
+    pub grid_auto_flow: GridAutoFlow
+    pub grid_auto_rows: Vec<GridTrackSize>
+    pub grid_auto_columns: Vec<GridTrackSize>
+    pub caption_side: CaptionSide
+    pub column_count: u32
+    pub column_width: Length
+    pub column_rule: BorderSide
+    pub text_overflow: TextOverflow
+    pub text_align_last: TextAlignLast
+    pub text_decoration_color: Option<Color>
+    pub text_decoration_style: TextDecorationStyle
+    pub text_decoration_thickness: f64
+    pub font_variant: FontVariant
+    pub direction: Direction
+    pub lang: str
+    pub page_name: str
+    pub string_set: Vec<StringSetOp>
+    pub counter_reset: Vec<CounterOp>
+    pub counter_increment: Vec<CounterOp>
+    pub background_radial_gradient: Option<RadialGradient>
+    pub background_image_url: str
+    pub background_size: BackgroundSize
+    pub background_position: BackgroundPosition
+    pub background_repeat: BackgroundRepeat
+    pub vertical_align_offset: Length
+    pub text_indent_pct: f64
 }
 
 pub fn ComputedStyle.default() -> ComputedStyle {
@@ -837,6 +1258,47 @@ pub fn ComputedStyle.default() -> ComputedStyle {
         content: []
         has_content: false
         custom_props: Map.new<str, str>()
+
+        float: FloatKind.None
+        clear: ClearKind.None
+        outline: OutlineSide.none()
+        outline_offset: 0.0
+        aspect_ratio: 0.0
+        object_fit: ObjectFit.Fill
+        object_position: ObjectPosition.center()
+        clip_path: ClipPathSpec.None
+        transform_origin: TransformOrigin.center()
+        align_content: AlignContent.Stretch
+        justify_items: JustifyItems.Stretch
+        justify_self: JustifyItems.Auto
+        grid_template_areas: []
+        grid_area: ""
+        grid_auto_flow: GridAutoFlow.Row
+        grid_auto_rows: []
+        grid_auto_columns: []
+        caption_side: CaptionSide.Top
+        column_count: 0
+        column_width: Length.auto()
+        column_rule: BorderSide.none()
+        text_overflow: TextOverflow.Clip
+        text_align_last: TextAlignLast.Auto
+        text_decoration_color: .None
+        text_decoration_style: TextDecorationStyle.Solid
+        text_decoration_thickness: 0.0
+        font_variant: FontVariant.Normal
+        direction: Direction.Ltr
+        lang: ""
+        page_name: ""
+        string_set: []
+        counter_reset: []
+        counter_increment: []
+        background_radial_gradient: .None
+        background_image_url: ""
+        background_size: BackgroundSize.auto()
+        background_position: BackgroundPosition.zero()
+        background_repeat: BackgroundRepeat.Repeat
+        vertical_align_offset: Length.auto()
+        text_indent_pct: 0.0
     }
 }
 
@@ -955,6 +1417,7 @@ pub struct TextRun {
     pub letter_spacing: f64
     pub word_spacing: f64
     pub width: f64
+    pub kerns: Vec<f64> = []
 }
 
 // ============================================================================
@@ -984,6 +1447,7 @@ pub struct DecodedImage {
     pub color_space: ImageColorSpace
     pub data: Vec<u8>
     pub alpha: Vec<u8>
+    pub invert_cmyk: bool = false
 }
 
 // ============================================================================
@@ -1031,6 +1495,7 @@ pub struct VectorPath {
     pub dash_offset: f64
     pub fill_opacity: f64
     pub stroke_opacity: f64
+    pub fill_radial_gradient: Option<RadialGradient> = .None
 }
 
 pub fn VectorPath.empty() -> VectorPath {
@@ -1083,7 +1548,9 @@ pub enum DrawCommand {
     FillRect { rect: Rect, radii: CornerRadii, color: Color }
     StrokeRect { rect: Rect, radii: CornerRadii, color: Color, width: f64, style: BorderStyle }
     FillLinearGradient { rect: Rect, radii: CornerRadii, gradient: LinearGradient }
+    FillRadialGradient { rect: Rect, radii: CornerRadii, gradient: RadialGradient }
     DrawLine { x1: f64, y1: f64, x2: f64, y2: f64, color: Color, width: f64, style: BorderStyle }
+    DrawTextDecoration { x1: f64, y1: f64, x2: f64, y2: f64, color: Color, width: f64, style: TextDecorationStyle }
     DrawPath { path: VectorPath }
     DrawText { run: TextRun }
     DrawImage { image_id: u32, rect: Rect }
@@ -1107,6 +1574,8 @@ pub struct LayoutBox {
     pub heading_text: str
     pub z_index: i32
     pub children: Vec<LayoutBox>
+    pub background_image_id: Option<u32> = .None
+    pub column_rule_xs: Vec<f64> = []
 }
 
 pub enum LinkTarget {

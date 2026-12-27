@@ -166,3 +166,474 @@ test "html5 attributes quoted unquoted boolean and data uri img" {
         assert img.has_attr("hidden")
     }
 }
+
+test "html5 all void elements produce zero children and do not capture siblings" {
+    let html = """
+        <div id="box">
+            <area shape="rect">
+            <base href="https://example.com/">
+            <br>
+            <col span="2">
+            <embed src="a.swf">
+            <hr>
+            <img src="a.png">
+            <input type="text" value="hi">
+            <link rel="stylesheet" href="a.css">
+            <meta name="viewport" content="width=device-width">
+            <param name="k" value="v">
+            <source src="a.mp4">
+            <track src="a.vtt">
+            <wbr>
+            <p id="tail">still-sibling</p>
+        </div>
+    """
+    let tree = parse_html(html)
+    let box_opt = dom_find_first_tag(tree, "div")
+    assert box_opt is .Some(_)
+    let box_id: u32 = match box_opt { .Some(id) => id, .None => 0 }
+
+    let void_count: u32 = 0
+    let tail_parent: Option<u32> = .None
+    for n in tree.nodes {
+        if n.kind == NodeKind.Element {
+            if n.tag == "area" || n.tag == "base" || n.tag == "br" || n.tag == "col"
+                || n.tag == "embed" || n.tag == "hr" || n.tag == "img" || n.tag == "input"
+                || n.tag == "link" || n.tag == "meta" || n.tag == "param" || n.tag == "source"
+                || n.tag == "track" || n.tag == "wbr"
+            {
+                assert n.children.is_empty()
+                assert n.parent == .Some(box_id)
+                void_count += 1
+            }
+            if n.tag == "p" && n.get_attr("id") == .Some("tail") {
+                tail_parent = n.parent
+            }
+        }
+    }
+    assert void_count == 14
+    assert tail_parent == .Some(box_id)
+}
+
+test "html5 optional auto-closing verifies parent hierarchy for p li headings and tables" {
+    let html = """
+        <section>
+            <p id="p1">First
+            <p id="p2">Second
+            <div id="d1">Block closes p</div>
+            <h1>Heading 1<h2>Heading 2</h2>
+            <ul><li id="l1">A<li id="l2">B</ul>
+            <table>
+                <thead><tr><th>H1<th>H2
+                <tbody><tr><td>C1<td>C2<tr><td>C3<td>C4
+                <tfoot><tr><td>F1<td>F2
+            </table>
+        </section>
+    """
+    let tree = parse_html(html)
+    let sec_id: u32 = match dom_find_first_tag(tree, "section") { .Some(id) => id, .None => 0 }
+    let ul_id: u32 = match dom_find_first_tag(tree, "ul") { .Some(id) => id, .None => 0 }
+    let tbl_id: u32 = match dom_find_first_tag(tree, "table") { .Some(id) => id, .None => 0 }
+    let thead_id: u32 = match dom_find_first_tag(tree, "thead") { .Some(id) => id, .None => 0 }
+    let tbody_id: u32 = match dom_find_first_tag(tree, "tbody") { .Some(id) => id, .None => 0 }
+    let tfoot_id: u32 = match dom_find_first_tag(tree, "tfoot") { .Some(id) => id, .None => 0 }
+
+    assert sec_id > 0 && ul_id > 0 && tbl_id > 0
+    assert tree.nodes[thead_id.to_u64()].parent == .Some(tbl_id)
+    assert tree.nodes[tbody_id.to_u64()].parent == .Some(tbl_id)
+    assert tree.nodes[tfoot_id.to_u64()].parent == .Some(tbl_id)
+    assert tree.nodes[thead_id.to_u64()].children.len() == 1
+    assert tree.nodes[tbody_id.to_u64()].children.len() == 2
+    assert tree.nodes[tfoot_id.to_u64()].children.len() == 1
+
+    for n in tree.nodes {
+        if n.kind == NodeKind.Element {
+            if n.tag == "p" || n.tag == "div" || n.tag == "h1" || n.tag == "h2" {
+                assert n.parent == .Some(sec_id)
+            }
+            if n.tag == "li" {
+                assert n.parent == .Some(ul_id)
+            }
+        }
+    }
+}
+
+test "html5 mismatched end tags stray closers and table boundary recovery" {
+    let html = "</p></div></ghost><main><b><i>inner</b></i><table><tr><td><span>cell</span></main></td></tr></table></br></img><p>after</p></main>"
+    let tree = parse_html(html)
+    let main_opt = dom_find_first_tag(tree, "main")
+    assert main_opt is .Some(_)
+    if main_opt is .Some(mid) {
+        let txt = dom_text_content(tree, mid)
+        assert txt == "innercellafter"
+    }
+    // Stray </main> inside <td> must not close <main> across <table> boundary
+    let p_opt = dom_find_first_tag(tree, "p")
+    assert p_opt is .Some(_)
+    if p_opt is .Some(pid) {
+        assert tree.nodes[pid.to_u64()].parent == main_opt
+    }
+}
+
+test "html5 deeply nested dom 250 levels without crash or stack overflow" {
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    let depth: u32 = 250
+    for _ in 0..depth {
+        buf.push_str("<div>")
+    }
+    buf.push_str("<span id=\"leaf\">deep-ok</span>")
+    for _ in 0..depth {
+        buf.push_str("</div>")
+    }
+    let html = std.text.from_utf8_lossy(buf.view_of())
+    let tree = parse_html(html)
+
+    let div_count: u32 = 0
+    let leaf_id: u32 = 0
+    for n in tree.nodes {
+        if n.kind == NodeKind.Element {
+            if n.tag == "div" { div_count += 1 }
+            if n.tag == "span" && n.get_attr("id") == .Some("leaf") { leaf_id = n.id }
+        }
+    }
+    assert div_count == depth
+    assert leaf_id > 0
+
+    // Walk ancestors up from leaf to verify exact 250-div nesting chain
+    let ancestors: u32 = 0
+    let cur = tree.nodes[leaf_id.to_u64()].parent
+    while cur is .Some(pid) {
+        if tree.nodes[pid.to_u64()].kind == NodeKind.Element {
+            ancestors += 1
+        }
+        cur = tree.nodes[pid.to_u64()].parent
+    }
+    assert ancestors == depth
+    assert dom_text_content(tree, tree.root) == "deep-ok"
+}
+
+test "html5 raw text style script and rcdata title textarea with fake tags and quotes" {
+    let html = """
+        <html>
+        <head>
+            <title>Report &lt;2026&gt; &amp; "Quotes" <b>not-a-tag</b></title>
+            <style>a > b { content: "<div>\\"fake\\"</div>"; } /* <p>ignored</p> */</STYLE>
+            <script>if (a < b && c > d) { const s = "<span id='fake'>hi</span>"; }</script>
+        </head>
+        <body>
+            <textarea><div class="raw">&amp; &lt;ok&gt;</div></textarea>
+            <p id="real">Real body</p>
+        </body>
+        </html>
+    """
+    let tree = parse_html(html)
+    assert tree.meta.title == "Report <2026> & \"Quotes\" <b>not-a-tag</b>"
+    assert tree.styles.len() == 1
+    assert tree.styles[0].contains("a > b")
+    assert tree.styles[0].contains("<div>\\\"fake\\\"</div>")
+
+    let fake_divs: u32 = 0
+    let fake_spans: u32 = 0
+    let fake_bs: u32 = 0
+    let p_count: u32 = 0
+    for n in tree.nodes {
+        if n.kind == NodeKind.Element {
+            if n.tag == "div" { fake_divs += 1 }
+            if n.tag == "span" { fake_spans += 1 }
+            if n.tag == "b" { fake_bs += 1 }
+            if n.tag == "p" { p_count += 1 }
+        }
+    }
+    assert fake_divs == 0
+    assert fake_spans == 0
+    assert fake_bs == 0
+    assert p_count == 1
+
+    let script_opt = dom_find_first_tag(tree, "script")
+    assert script_opt is .Some(_)
+    if script_opt is .Some(sid) {
+        let stxt = dom_text_content(tree, sid)
+        assert stxt.contains("if (a < b && c > d)")
+        assert stxt.contains("<span id='fake'>hi</span>")
+    }
+
+    let ta_opt = dom_find_first_tag(tree, "textarea")
+    assert ta_opt is .Some(_)
+    if ta_opt is .Some(tid) {
+        let ttxt = dom_text_content(tree, tid)
+        assert ttxt == "<div class=\"raw\">& <ok></div>"
+    }
+}
+
+test "html5 foreign svg subtree preserves case and restores html lowercasing after close" {
+    let html = """
+        <DIV CLASS="before">
+            <SVG viewBox="0 0 200 100" preserveAspectRatio="xMinYMin slice">
+                <defs>
+                    <linearGradient id="lg1" gradientUnits="objectBoundingBox">
+                        <stop offset="0%" stop-color="#000" />
+                    </linearGradient>
+                    <radialGradient id="rg1" spreadMethod="pad" />
+                    <clipPath id="cp1" clipPathUnits="userSpaceOnUse"><rect width="10" height="10" /></clipPath>
+                </defs>
+                <g strokeWidth="3" strokeDasharray="4 2" fillOpacity="0.8">
+                    <path d="M0 0 L10 10" />
+                </g>
+            </SVG>
+            <SECTION DATA-ROLE="AfterSvg">Done</SECTION>
+        </DIV>
+    """
+    let tree = parse_html(html)
+    let saw_svg = false
+    let saw_lg = false
+    let saw_rg = false
+    let saw_cp = false
+    let saw_g = false
+    let saw_section = false
+
+    for n in tree.nodes {
+        if n.kind == NodeKind.Element {
+            if n.tag == "svg" && n.is_svg {
+                saw_svg = n.get_attr("viewBox") == .Some("0 0 200 100")
+                    && n.get_attr("preserveAspectRatio") == .Some("xMinYMin slice")
+            }
+            if n.tag == "linearGradient" && n.is_svg {
+                saw_lg = n.get_attr("gradientUnits") == .Some("objectBoundingBox")
+            }
+            if n.tag == "radialGradient" && n.is_svg {
+                saw_rg = n.get_attr("spreadMethod") == .Some("pad")
+            }
+            if n.tag == "clipPath" && n.is_svg {
+                saw_cp = n.get_attr("clipPathUnits") == .Some("userSpaceOnUse")
+            }
+            if n.tag == "g" && n.is_svg {
+                saw_g = n.get_attr("strokeWidth") == .Some("3")
+                    && n.get_attr("strokeDasharray") == .Some("4 2")
+                    && n.get_attr("fillOpacity") == .Some("0.8")
+            }
+            if n.tag == "section" && !n.is_svg {
+                saw_section = n.get_attr("data-role") == .Some("AfterSvg")
+            }
+        }
+    }
+    assert saw_svg && saw_lg && saw_rg && saw_cp && saw_g && saw_section
+}
+
+test "html5 named entities turkish greek uppercase and punctuation" {
+    let core = decode_html_entities("&AMP;&LT;&GT;&QUOT;&apos;&nbsp;&mdash;&ndash;&hellip;&euro;&bull;&check;&times;&rarr;")
+    assert core == "&<>\"'\u{00A0}—–…€•✓×→"
+
+    let turkish = decode_html_entities("&Gbreve;&gbreve;&Idot;&inodot;&Scedil;&scedil;&Ccedil;&ccedil;&Ouml;&ouml;&Uuml;&uuml;")
+    assert turkish == "ĞğİıŞşÇçÖöÜü"
+
+    let greek = decode_html_entities("&Alpha;&alpha;&beta;&gamma;&Delta;&pi;&Omega;")
+    assert greek == "ΑαβγΔπΩ"
+}
+
+test "html5 decimal and hex numeric entities including turkish currency and win1252" {
+    // Decimal Turkish Lira, Hex Euro, Hex Turkish lowercase g-breve and friends
+    assert decode_html_entities("&#8378;") == "₺"
+    assert decode_html_entities("&#x20AC;") == "€"
+    assert decode_html_entities("&#x011F;") == "ğ"
+    assert decode_html_entities("&#x011E;&#x015E;&#x015F;&#x0130;&#x0131;") == "ĞŞşİı"
+    // HTML5 Windows-1252 C1 numeric reference replacements
+    assert decode_html_entities("&#128;&#133;&#150;&#151;&#153;") == "€…–—™"
+    // Supplementary plane (4-byte UTF-8)
+    assert decode_html_entities("&#x1F680; &#128640;") == "🚀 🚀"
+}
+
+test "html5 unknown malformed and out of range entities handled safely" {
+    assert decode_html_entities("&notreal;") == "&notreal;"
+    assert decode_html_entities("&#;") == "&#;"
+    assert decode_html_entities("&#x;") == "&#x;"
+    assert decode_html_entities("&#xZZZZ;") == "&#xZZZZ;"
+    assert decode_html_entities("&;") == "&;"
+    assert decode_html_entities("trailing &") == "trailing &"
+
+    // Out-of-range, overflow, surrogate, and NUL numeric refs -> U+FFFD replacement char
+    assert decode_html_entities("&#99999999;") == "\u{FFFD}"
+    assert decode_html_entities("&#xFFFFFFFFF;") == "\u{FFFD}"
+    assert decode_html_entities("&#x110000;") == "\u{FFFD}"
+    assert decode_html_entities("&#xD800;") == "\u{FFFD}"
+    assert decode_html_entities("&#xDFFF;") == "\u{FFFD}"
+    assert decode_html_entities("&#0;") == "\u{FFFD}"
+}
+
+test "html5 comments unclosed comments cdata doctype and utf8 bom" {
+    let html = "\u{FEFF}<?xml version=\"1.0\"?><!DOCTYPE html><div><!-- first -->hello<![CDATA[ <raw & 1> ]]><!-- unclosed trailing"
+    let tree = parse_html(html)
+    let comment_count: u32 = 0
+    for n in tree.nodes {
+        if n.kind == NodeKind.Comment {
+            comment_count += 1
+        }
+    }
+    assert comment_count == 2
+    let div_opt = dom_find_first_tag(tree, "div")
+    assert div_opt is .Some(_)
+    if div_opt is .Some(did) {
+        assert dom_text_content(tree, did) == "hello <raw & 1> "
+    }
+}
+
+test "html5 attributes quoted single unquoted boolean duplicate and entity decoding" {
+    let html = "<input ID=\"f1\" name='user' tabindex=3 disabled checked class=\"first\" class=\"second\" title=\"5 &lt; 10 &amp; &#8378;\" />"
+    let tree = parse_html(html)
+    let inp_opt = dom_find_first_tag(tree, "input")
+    assert inp_opt is .Some(_)
+    if inp_opt is .Some(id) {
+        let n = tree.nodes[id.to_u64()].clone()
+        assert n.get_attr("id") == .Some("f1")
+        assert n.get_attr("name") == .Some("user")
+        assert n.get_attr("tabindex") == .Some("3")
+        assert n.has_attr("disabled")
+        assert n.has_attr("checked")
+        // HTML5 keeps first occurrence of duplicate attributes
+        assert n.get_attr("class") == .Some("first")
+        assert n.get_attr("title") == .Some("5 < 10 & ₺")
+    }
+}
+
+test "html5 metadata title author subject and description priority" {
+    let html1 = """
+        <html><head>
+            <TITLE>  Doc &amp; Title  </TITLE>
+            <meta NAME="AUTHOR" CONTENT="Alice">
+            <meta name="description" content="Fallback Desc">
+            <meta name="subject" content="Explicit Subject">
+        </head><body></body></html>
+    """
+    let t1 = parse_html(html1)
+    assert t1.meta.title == "Doc & Title"
+    assert t1.meta.author == "Alice"
+    assert t1.meta.subject == "Explicit Subject"
+
+    let html2 = """
+        <html><head>
+            <meta name="description" content="Only Description">
+        </head><body></body></html>
+    """
+    let t2 = parse_html(html2)
+    assert t2.meta.subject == "Only Description"
+    assert t2.meta.author == ""
+}
+
+test "html5 adversarial ssrf and external resource tags remain inert dom" {
+    let html = """
+        <html>
+        <head>
+            <link rel="stylesheet" href="file:///etc/passwd">
+            <script src="http://169.254.169.254/latest/meta-data/"></script>
+        </head>
+        <body>
+            <img src="http://169.254.169.254/latest/user-data" alt="ssrf-img">
+            <iframe src="http://internal.service.local:8080/secret">fallback</iframe>
+            <object data="file:///etc/shadow"></object>
+            <p>Safe text</p>
+        </body>
+        </html>
+    """
+    let tree = parse_html(html)
+    // Pure parser must never fetch external stylesheets or perform network/file I/O
+    assert tree.styles.is_empty()
+
+    let link_opt = dom_find_first_tag(tree, "link")
+    let img_opt = dom_find_first_tag(tree, "img")
+    let iframe_opt = dom_find_first_tag(tree, "iframe")
+    assert link_opt is .Some(_) && img_opt is .Some(_) && iframe_opt is .Some(_)
+    if link_opt is .Some(id) {
+        assert tree.nodes[id.to_u64()].get_attr("href") == .Some("file:///etc/passwd")
+    }
+    if img_opt is .Some(id) {
+        assert tree.nodes[id.to_u64()].get_attr("src") == .Some("http://169.254.169.254/latest/user-data")
+    }
+    if iframe_opt is .Some(id) {
+        assert tree.nodes[id.to_u64()].get_attr("src") == .Some("http://internal.service.local:8080/secret")
+    }
+    let body_id = dom_find_body(tree)
+    assert dom_text_content(tree, body_id).contains("Safe text")
+}
+
+test "html5 empty whitespace and stray angle brackets" {
+    let empty_tree = parse_html("")
+    assert empty_tree.nodes.len() == 1
+    assert dom_find_body(empty_tree) == empty_tree.root
+
+    let stray = parse_html("<p>5 < 10 and 10 > 5 and end <</p>")
+    let p_opt = dom_find_first_tag(stray, "p")
+    assert p_opt is .Some(_)
+    if p_opt is .Some(pid) {
+        assert dom_text_content(stray, pid) == "5 < 10 and 10 > 5 and end <"
+    }
+}
+
+test "html5 implicit tbody insertion when tr directly inside table" {
+    let html = "<table><tr><td>A</td><td>B</td></tr><tr><td>C</td></tr></table>"
+    let tree = parse_html(html)
+    let tbl_id: u32 = match dom_find_first_tag(tree, "table") { .Some(id) => id, .None => 0 }
+    let tbody_id: u32 = match dom_find_first_tag(tree, "tbody") { .Some(id) => id, .None => 0 }
+    assert tbl_id > 0 && tbody_id > 0
+    assert tree.nodes[tbody_id.to_u64()].parent == .Some(tbl_id)
+    assert tree.nodes[tbody_id.to_u64()].children.len() == 2
+
+    let tr_count: u32 = 0
+    for n in tree.nodes {
+        if n.kind == NodeKind.Element && n.tag == "tr" {
+            assert n.parent == .Some(tbody_id)
+            tr_count += 1
+        }
+    }
+    assert tr_count == 2
+}
+
+test "html5 paragraph auto-closing with summary search and expanded stop scopes" {
+    let html = """
+        <section id="s1">
+            <p id="p1">Before summary
+            <summary>Summary</summary>
+            <p id="p2">Before search
+            <search>Search</search>
+        </section>
+        <blockquote><p id="p3">Inside quote</blockquote>
+    """
+    let tree = parse_html(html)
+    let sec_id: u32 = match dom_find_first_tag(tree, "section") { .Some(id) => id, .None => 0 }
+    let sum_id: u32 = match dom_find_first_tag(tree, "summary") { .Some(id) => id, .None => 0 }
+    let srch_id: u32 = match dom_find_first_tag(tree, "search") { .Some(id) => id, .None => 0 }
+    assert sec_id > 0 && sum_id > 0 && srch_id > 0
+    // <summary> and <search> must close open <p> and attach directly to <section>
+    assert tree.nodes[sum_id.to_u64()].parent == .Some(sec_id)
+    assert tree.nodes[srch_id.to_u64()].parent == .Some(sec_id)
+}
+
+test "html5 attribute value entity decoding protects query params without semicolon" {
+    let html = "<a href=\"https://example.com/?a=1&copy=2&reg1=3&amp;ok=1\">Link</a>"
+    let tree = parse_html(html)
+    let a_opt = dom_find_first_tag(tree, "a")
+    assert a_opt is .Some(_)
+    if a_opt is .Some(id) {
+        assert tree.nodes[id.to_u64()].get_attr("href") == .Some("https://example.com/?a=1&copy=2&reg1=3&ok=1")
+    }
+    assert decode_html_entities_attr("?a=1&copy=2&nbsp=3&lt;ok&gt;") == "?a=1&copy=2&nbsp=3<ok>"
+}
+
+test "html5 extended whatwg named entities european math and currency" {
+    let eu = decode_html_entities("&ETH;&eth;&THORN;&thorn;&fnof;&Ccaron;&ccaron;&Lstrok;&lstrok;")
+    assert eu == "ÐðÞþƒČčŁł"
+
+    let cur = decode_html_entities("&lira;&won;&rupee;&ruble;")
+    assert cur == "₤₩₹₽"
+
+    let misc = decode_html_entities("&ZeroWidthSpace;&hairsp;&NoBreak;&hyphen;&horbar;&alefsym;&lceil;&rceil;&lfloor;&rfloor;&blacktriangleright;&blacktriangledown;")
+    assert misc == "\u{200B}\u{200A}\u{2060}‐―ℵ⌈⌉⌊⌋▸▾"
+}
+
+test "html5 table caption closes open cells and rows cleanly" {
+    let html = "<table><tr><td>A<caption>Table Title</caption><tfoot><tr><td>F</table>"
+    let tree = parse_html(html)
+    let tbl_id: u32 = match dom_find_first_tag(tree, "table") { .Some(id) => id, .None => 0 }
+    let cap_id: u32 = match dom_find_first_tag(tree, "caption") { .Some(id) => id, .None => 0 }
+    let tfoot_id: u32 = match dom_find_first_tag(tree, "tfoot") { .Some(id) => id, .None => 0 }
+    assert tbl_id > 0 && cap_id > 0 && tfoot_id > 0
+    assert tree.nodes[cap_id.to_u64()].parent == .Some(tbl_id)
+    assert tree.nodes[tfoot_id.to_u64()].parent == .Some(tbl_id)
+}

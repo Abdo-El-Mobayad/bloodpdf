@@ -754,6 +754,9 @@ pub fn parse_truetype(bytes: Vec<u8>) -> ParsedTrueType fails { PdfError } {
         let checksum = font_u32_be(b, toff + 4)
         let offset = font_u32_be(b, toff + 8)
         let length = font_u32_be(b, toff + 12)
+        if offset.to_u64() + length.to_u64() > b.len() {
+            fail PdfError { message: "TTF table offset/length exceeds file size" }
+        }
         tables.push(TtfTableRecord { tag, checksum, offset, length })
     }
 
@@ -802,6 +805,9 @@ pub fn parse_truetype(bytes: Vec<u8>) -> ParsedTrueType fails { PdfError } {
     let bbox_max_y = font_i16_be(b, ho + 42)
     let mac_style = font_u16_be(b, ho + 44)
     let index_to_loc_format = font_i16_be(b, ho + 50)
+    if index_to_loc_format != 0 && index_to_loc_format != 1 {
+        fail PdfError { message: "invalid TTF indexToLocFormat" }
+    }
 
     // Parse hhea (36 bytes)
     let hho = hhea.offset.to_u64()
@@ -904,20 +910,32 @@ pub fn parse_truetype(bytes: Vec<u8>) -> ParsedTrueType fails { PdfError } {
 
     // Parse loca (short or long format)
     let lo = loca.offset.to_u64()
+    let loca_entry_size: u64 = if index_to_loc_format == 0 { 2 } else { 4 }
+    let loca_needed = (ng + 1) * loca_entry_size
+    if loca.length.to_u64() < loca_needed || lo + loca_needed > b.len() {
+        fail PdfError { message: "truncated TTF 'loca' table" }
+    }
     let glyph_offsets = Vec.filled<u32>(ng + 1, 0)
+    let prev_goff: u32 = 0
     if index_to_loc_format == 0 {
         for i in 0..(ng + 1) {
             let pos = lo + i * 2
-            if pos + 2 <= b.len() {
-                glyph_offsets[i] = font_u16_be(b, pos).to_u32() * 2
+            let goff = font_u16_be(b, pos).to_u32() * 2
+            if goff > glyf.length || (i > 0 && goff < prev_goff) {
+                fail PdfError { message: "out-of-bounds or non-monotonic TTF 'loca' offset" }
             }
+            glyph_offsets[i] = goff
+            prev_goff = goff
         }
     } else {
         for i in 0..(ng + 1) {
             let pos = lo + i * 4
-            if pos + 4 <= b.len() {
-                glyph_offsets[i] = font_u32_be(b, pos)
+            let goff = font_u32_be(b, pos)
+            if goff > glyf.length || (i > 0 && goff < prev_goff) {
+                fail PdfError { message: "out-of-bounds or non-monotonic TTF 'loca' offset" }
             }
+            glyph_offsets[i] = goff
+            prev_goff = goff
         }
     }
 
@@ -2085,6 +2103,103 @@ pub fn FontRegistry.resolve(reg: FontRegistry, families: Vec<str>, weight: u16, 
     font_resolve_std14(first_fam, weight, style)
 }
 
+pub fn FontRegistry.has_glyph(reg: FontRegistry, font_id: u32, cp: u32) -> bool {
+    if font_id >= 14 {
+        let idx = (font_id - 14).to_u64()
+        if idx < reg.ttfs.len() {
+            return ttf_cmap_lookup(reg.ttfs[idx].ttf, cp) != 0
+        }
+        return false
+    }
+    if cp < 32 {
+        return true
+    }
+    std14_unicode_to_winansi(cp).is_some()
+}
+
+priv fn font_find_best_ttf_for_cp(
+    ttfs: [RegisteredTtf],
+    target_family: str,
+    want_generic_mono: bool,
+    want_generic_serif: bool,
+    want_generic_sans: bool,
+    weight: u16,
+    style: FontStyle,
+    cp: u32,
+) -> Option<u32> {
+    let best_id: Option<u32> = .None
+    let best_score: u32 = 1_000_000
+    for i in 0..ttfs.len() {
+        let entry = ttfs[i]
+        let matched = if !target_family.is_empty() {
+            entry.family_lower == target_family
+        } else if want_generic_mono {
+            entry.is_mono
+        } else if want_generic_serif {
+            entry.is_serif
+        } else if want_generic_sans {
+            !entry.is_mono && !entry.is_serif
+        } else {
+            true
+        }
+        if matched && ttf_cmap_lookup(entry.ttf, cp) != 0 {
+            let score = font_style_score(style, entry.style) * 100 + font_weight_diff(weight, entry.weight)
+            if score < best_score {
+                best_score = score
+                best_id = .Some(entry.id)
+            }
+        }
+    }
+    best_id
+}
+
+pub fn FontRegistry.resolve_for_codepoint(
+    reg: FontRegistry,
+    families: Vec<str>,
+    weight: u16,
+    style: FontStyle,
+    cp: u32,
+) -> u32 {
+    let primary = reg.resolve(families, weight, style)
+    if cp <= 32 || reg.has_glyph(primary, cp) {
+        return primary
+    }
+
+    let tv = reg.ttfs.view_of()
+    // Walk font_family stack in priority order for a registered TTF containing `cp`
+    for i in 0..families.len() {
+        let fam = font_clean_family_name(families[i])
+        if fam.is_empty() {
+            continue
+        }
+        if fam == "monospace" || fam == "ui-monospace" {
+            if font_find_best_ttf_for_cp(tv, "", true, false, false, weight, style, cp) is .Some(id) {
+                return id
+            }
+        } else if fam == "serif" || fam == "ui-serif" {
+            if font_find_best_ttf_for_cp(tv, "", false, true, false, weight, style, cp) is .Some(id) {
+                return id
+            }
+        } else if fam == "sans-serif" || fam == "system-ui" || fam == "-apple-system"
+            || fam == "blinkmacsystemfont" || fam == "ui-sans-serif"
+        {
+            if font_find_best_ttf_for_cp(tv, "", false, false, true, weight, style, cp) is .Some(id) {
+                return id
+            }
+        } else {
+            if font_find_best_ttf_for_cp(tv, fam, false, false, false, weight, style, cp) is .Some(id) {
+                return id
+            }
+        }
+    }
+
+    // Last-resort fallback across any registered TTF that contains `cp`
+    if font_find_best_ttf_for_cp(tv, "", false, false, false, weight, style, cp) is .Some(id) {
+        return id
+    }
+    primary
+}
+
 pub fn FontRegistry.is_truetype(reg: FontRegistry, font_id: u32) -> bool {
     font_id >= 14 && (font_id - 14).to_u64() < reg.ttfs.len()
 }
@@ -2107,6 +2222,20 @@ pub fn FontRegistry.ascent_pt(reg: FontRegistry, font_id: u32, font_size: f64) -
 pub fn FontRegistry.descent_pt(reg: FontRegistry, font_id: u32, font_size: f64) -> f64 {
     let m = reg.metrics(font_id)
     (m.descent.to_f64() / 1000.0) * font_size
+}
+
+pub fn FontRegistry.ex_pt(reg: FontRegistry, font_id: u32, font_size: f64) -> f64 {
+    let m = reg.metrics(font_id)
+    if m.x_height > 0 {
+        (m.x_height.to_f64() / 1000.0) * font_size
+    } else {
+        font_size * 0.5
+    }
+}
+
+pub fn FontRegistry.ch_pt(reg: FontRegistry, font_id: u32, font_size: f64) -> f64 {
+    let w = reg.measure_codepoint(font_id, 48u32, font_size) // '0'
+    if w > 0.0 { w } else { font_size * 0.5 }
 }
 
 pub fn FontRegistry.measure_codepoint(reg: FontRegistry, font_id: u32, cp: u32, font_size: f64) -> f64 {
@@ -2213,6 +2342,8 @@ pub fn FontRegistry.shape_run(
     word_spacing: f64,
 ) -> TextRun {
     let gids: Vec<u16> = []
+    let raw_kerns: Vec<f64> = []
+    let has_any_kern = false
     let width: f64 = 0.0
     let prev_cp: u32 = 0
     let has_prev = false
@@ -2225,10 +2356,16 @@ pub fn FontRegistry.shape_run(
                 width += letter_spacing
                 let lg = ttf_cmap_lookup(reg.ttfs[idx].ttf, prev_cp)
                 let rg = ttf_cmap_lookup(reg.ttfs[idx].ttf, cp)
-                width += (ttf_kerning_1000(reg.ttfs[idx].ttf, lg, rg) / 1000.0) * font_size
+                let k1000 = ttf_kerning_1000(reg.ttfs[idx].ttf, lg, rg)
+                if k1000 != 0.0 {
+                    raw_kerns[raw_kerns.len() - 1] = k1000
+                    has_any_kern = true
+                    width += (k1000 / 1000.0) * font_size
+                }
             }
             let ng = font_assign_subset_gid(mut reg.ttfs[idx], cp)
             gids.push(ng)
+            raw_kerns.push(0.0)
             let orig_gid = reg.ttfs[idx].new_to_orig[ng.to_u64()]
             width += (ttf_glyph_advance_1000(reg.ttfs[idx].ttf, orig_gid).to_f64() / 1000.0) * font_size
             if cp == 32u32 {
@@ -2255,6 +2392,7 @@ pub fn FontRegistry.shape_run(
         }
     }
 
+    let kerns: Vec<f64> = if has_any_kern { raw_kerns } else { [] }
     TextRun {
         x
         y
@@ -2266,6 +2404,7 @@ pub fn FontRegistry.shape_run(
         letter_spacing
         word_spacing
         width
+        kerns
     }
 }
 

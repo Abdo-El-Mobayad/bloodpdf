@@ -28,6 +28,27 @@ priv fn font_test_checksum(data: [u8]) -> u32 {
     sum
 }
 
+priv fn font_test_simple_glyph() -> Vec<u8> {
+    let g = std.bytes.Bytes.new()
+    g.push_u16_be(1u16)    // numberOfContours = 1
+    g.push_u16_be(0u16)    // xMin
+    g.push_u16_be(0u16)    // yMin
+    g.push_u16_be(500u16)  // xMax
+    g.push_u16_be(700u16)  // yMax
+    g.push_u16_be(3u16)    // endPtsOfContours[0] = 3
+    g.push_u16_be(0u16)    // instructionLength = 0
+    g.push_byte(0x31u8)
+    g.push_byte(0x31u8)
+    g.push_byte(0x31u8)
+    g.push_byte(0x31u8)
+    g.push_byte(0u8); g.push_byte(200u8); g.push_byte(0u8); g.push_byte(0u8)
+    g.push_byte(0u8); g.push_byte(0u8); g.push_byte(200u8); g.push_byte(0u8)
+    while (g.len() & 3u64) != 0 {
+        g.push_byte(0u8)
+    }
+    g.into_vec()
+}
+
 // Build a synthetic valid TrueType font with:
 // - GID 0: .notdef (simple square contour)
 // - GID 1: 'A' (U+0041, adv 680)
@@ -44,28 +65,7 @@ priv fn font_test_checksum(data: [u8]) -> u32 {
 priv fn font_test_build_synthetic_ttf() -> Vec<u8> {
     let num_glyphs: u16 = 22
     let upem: u16 = 1000
-
-    // Simple 1-contour glyph helper (square)
-    let simple_glyph = std.bytes.Bytes.new()
-    simple_glyph.push_u16_be(1u16)    // numberOfContours = 1
-    simple_glyph.push_u16_be(0u16)    // xMin
-    simple_glyph.push_u16_be(0u16)    // yMin
-    simple_glyph.push_u16_be(500u16)  // xMax
-    simple_glyph.push_u16_be(700u16)  // yMax
-    simple_glyph.push_u16_be(3u16)    // endPtsOfContours[0] = 3
-    simple_glyph.push_u16_be(0u16)    // instructionLength = 0
-    // 4 on-curve flags with short positive deltas
-    simple_glyph.push_byte(0x31u8)
-    simple_glyph.push_byte(0x31u8)
-    simple_glyph.push_byte(0x31u8)
-    simple_glyph.push_byte(0x31u8)
-    // x coords, y coords
-    simple_glyph.push_byte(0u8); simple_glyph.push_byte(200u8); simple_glyph.push_byte(0u8); simple_glyph.push_byte(0u8)
-    simple_glyph.push_byte(0u8); simple_glyph.push_byte(0u8); simple_glyph.push_byte(200u8); simple_glyph.push_byte(0u8)
-    while (simple_glyph.len() & 3u64) != 0 {
-        simple_glyph.push_byte(0u8)
-    }
-    let sg_bytes = simple_glyph.into_vec()
+    let sg_bytes = font_test_simple_glyph()
 
     // Composite glyph (GID 4 'ğ' -> references GID 1 + GID 20)
     let comp_glyph = std.bytes.Bytes.new()
@@ -205,6 +205,192 @@ priv fn font_test_build_synthetic_ttf() -> Vec<u8> {
     font_assemble_sfnt(mut out_tables)
 }
 
+// Build a synthetic TTF with configurable upem, short/long loca, OS/2 v2, post, and custom hmtx
+@overflow(wrap)
+priv fn font_test_build_custom_ttf(
+    family: str,
+    ps_name: str,
+    upem: u16,
+    short_loca: bool,
+    weight_class: u16,
+    is_italic: bool,
+    is_fixed: bool,
+    num_hmetrics: u16,
+) -> Vec<u8> {
+    let num_glyphs: u16 = 8
+    let sg = font_test_simple_glyph()
+
+    // Recursive composite:
+    // GID 4 -> composite of GID 5 (with ARG_1_AND_2_ARE_WORDS | WE_HAVE_A_SCALE | MORE_COMPONENTS) + GID 1
+    // GID 5 -> composite of GID 6 (with WE_HAVE_AN_X_AND_Y_SCALE | MORE_COMPONENTS) + GID 7 (WE_HAVE_A_TWO_BY_TWO)
+    let c5 = std.bytes.Bytes.new()
+    c5.push_u16_be(0xFFFFu16)
+    c5.push_u16_be(0u16); c5.push_u16_be(0u16); c5.push_u16_be(600u16); c5.push_u16_be(700u16)
+    // Comp 1: MORE_COMPONENTS (0x20) | WE_HAVE_AN_X_AND_Y_SCALE (0x40) | ARGS_ARE_XY (0x02) = 0x0062
+    c5.push_u16_be(0x0062u16); c5.push_u16_be(6u16)
+    c5.push_byte(0u8); c5.push_byte(0u8) // 2 arg bytes
+    c5.push_u16_be(0x4000u16); c5.push_u16_be(0x4000u16) // 4 scale bytes
+    // Comp 2: WE_HAVE_A_TWO_BY_TWO (0x80) | ARGS_ARE_XY (0x02) = 0x0082
+    c5.push_u16_be(0x0082u16); c5.push_u16_be(7u16)
+    c5.push_byte(5u8); c5.push_byte(10u8) // 2 arg bytes
+    c5.push_u16_be(0x4000u16); c5.push_u16_be(0u16); c5.push_u16_be(0u16); c5.push_u16_be(0x4000u16) // 8 matrix bytes
+    while (c5.len() & 3u64) != 0 { c5.push_byte(0u8) }
+    let c5_bytes = c5.into_vec()
+
+    let c4 = std.bytes.Bytes.new()
+    c4.push_u16_be(0xFFFFu16)
+    c4.push_u16_be(0u16); c4.push_u16_be(0u16); c4.push_u16_be(650u16); c4.push_u16_be(800u16)
+    // Comp 1: MORE_COMPONENTS (0x20) | ARG_1_AND_2_ARE_WORDS (0x01) | WE_HAVE_A_SCALE (0x08) = 0x0029
+    c4.push_u16_be(0x0029u16); c4.push_u16_be(5u16)
+    c4.push_u16_be(10u16); c4.push_u16_be(20u16) // 4 arg bytes
+    c4.push_u16_be(0x4000u16) // 2 scale bytes
+    // Comp 2: ARGS_ARE_XY (0x02)
+    c4.push_u16_be(0x0002u16); c4.push_u16_be(1u16)
+    c4.push_byte(0u8); c4.push_byte(0u8)
+    while (c4.len() & 3u64) != 0 { c4.push_byte(0u8) }
+    let c4_bytes = c4.into_vec()
+
+    let glyf = std.bytes.Bytes.new()
+    let loca = std.bytes.Bytes.new()
+    for gid in 0u16..num_glyphs {
+        if short_loca {
+            loca.push_u16_be((glyf.len() / 2).to_u16())
+        } else {
+            loca.push_u32_be(glyf.len().to_u32())
+        }
+        if gid == 3 {
+            // empty space
+        } else if gid == 4 {
+            glyf.push_bytes(c4_bytes.view_of())
+        } else if gid == 5 {
+            glyf.push_bytes(c5_bytes.view_of())
+        } else {
+            glyf.push_bytes(sg.view_of())
+        }
+    }
+    if short_loca {
+        loca.push_u16_be((glyf.len() / 2).to_u16())
+    } else {
+        loca.push_u32_be(glyf.len().to_u32())
+    }
+
+    // hmtx with num_hmetrics <= num_glyphs
+    let hmtx = std.bytes.Bytes.new()
+    for gid in 0u16..num_hmetrics {
+        let adv: u16 = if gid == 0 { upem / 2 } else if gid == 1 { (upem.to_u32() * 600 / 1000).to_u16() } else { (upem.to_u32() * 500 / 1000).to_u16() }
+        hmtx.push_u16_be(adv)
+        hmtx.push_u16_be(gid * 10)
+    }
+    for gid in num_hmetrics..num_glyphs {
+        hmtx.push_u16_be(gid * 5) // trailing lsb only
+    }
+
+    // head
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(0x0001_0000u32)
+    head.push_u32_be(0x0001_0000u32)
+    head.push_u32_be(0u32)
+    head.push_u32_be(0x5F0F_3CF5u32)
+    head.push_u16_be(0x000Bu16)
+    head.push_u16_be(upem)
+    head.push_u64_be(0u64); head.push_u64_be(0u64)
+    head.push_u16_be(0u16); head.push_u16_be(0xFE70u16) // yMin = -400
+    head.push_u16_be(1800u16); head.push_u16_be(1600u16)
+    let mac_style: u16 = (if weight_class >= 700 { 1u16 } else { 0u16 }) | (if is_italic { 2u16 } else { 0u16 })
+    head.push_u16_be(mac_style)
+    head.push_u16_be(8u16)
+    head.push_u16_be(2u16)
+    head.push_u16_be(if short_loca { 0u16 } else { 1u16 })
+    head.push_u16_be(0u16)
+
+    // hhea
+    let hhea = std.bytes.Bytes.new()
+    hhea.push_u32_be(0x0001_0000u32)
+    hhea.push_u16_be((upem.to_u32() * 800 / 1000).to_u16())
+    let desc_i32 = -(upem.to_i32() * 200 / 1000)
+    hhea.push_u16_be((desc_i32 + 65536).to_u16())
+    hhea.push_u16_be((upem.to_u32() * 100 / 1000).to_u16()) // lineGap
+    hhea.push_u16_be(upem)
+    for _ in 0..11 { hhea.push_u16_be(0u16) }
+    hhea.push_u16_be(num_hmetrics)
+
+    // maxp
+    let maxp = std.bytes.Bytes.new()
+    maxp.push_u32_be(0x0001_0000u32)
+    maxp.push_u16_be(num_glyphs)
+    for _ in 0..13 { maxp.push_u16_be(8u16) }
+
+    // OS/2 v2 (96 bytes)
+    let os2 = std.bytes.Bytes.new()
+    os2.push_u16_be(2u16)         // version 2
+    os2.push_u16_be(500u16)       // xAvgCharWidth
+    os2.push_u16_be(weight_class) // usWeightClass (offset 4)
+    for _ in 0..28 { os2.push_u16_be(0u16) } // bytes 6..62
+    let fs_sel: u16 = (if is_italic { 1u16 } else { 0u16 }) | (if weight_class >= 700 { 32u16 } else { 0u16 })
+    os2.push_u16_be(fs_sel)       // fsSelection (offset 62)
+    for _ in 0..11 { os2.push_u16_be(0u16) } // bytes 64..86
+    os2.push_u16_be((upem.to_u32() * 520 / 1000).to_u16()) // sxHeight (offset 86)
+    os2.push_u16_be((upem.to_u32() * 720 / 1000).to_u16()) // sCapHeight (offset 88)
+    os2.push_u16_be(0u16); os2.push_u16_be(0u16); os2.push_u16_be(0u16) // 90..96
+
+    // post v3 (32 bytes)
+    let post = std.bytes.Bytes.new()
+    post.push_u32_be(0x0003_0000u32)
+    let angle_fixed: u32 = if is_italic { (4294967296i64 - 12i64 * 65536i64).to_u32() } else { 0u32 }
+    post.push_u32_be(angle_fixed) // italicAngle (offset 4)
+    post.push_u16_be(0u16); post.push_u16_be(0u16) // underline pos/thick
+    post.push_u32_be(if is_fixed { 1u32 } else { 0u32 }) // isFixedPitch (offset 12)
+    for _ in 0..16 { post.push_byte(0u8) }
+
+    // cmap: BMP only (Format 4)
+    let entries: Vec<GlyphUnicodeEntry> = [
+        GlyphUnicodeEntry { gid: 3, codepoint: 0x0020 },
+        GlyphUnicodeEntry { gid: 1, codepoint: 0x0041 }, // 'A'
+        GlyphUnicodeEntry { gid: 2, codepoint: 0x0056 }, // 'V'
+        GlyphUnicodeEntry { gid: 4, codepoint: 0x011F }, // 'ğ' (nested composite!)
+    ]
+    let cmap_bytes = font_build_subset_cmap(entries.view_of())
+    let name_bytes = font_build_minimal_name(family, ps_name)
+
+    // kern: pair (1, 2) = -100 font units, pair (2, 1) = +40 font units
+    let kern = std.bytes.Bytes.new()
+    kern.push_u16_be(0u16)
+    kern.push_u16_be(1u16)
+    kern.push_u16_be(0u16)
+    kern.push_u16_be(26u16) // 14 + 2*6
+    kern.push_u16_be(1u16)
+    kern.push_u16_be(2u16)  // nPairs = 2
+    kern.push_u16_be(12u16)
+    kern.push_u16_be(1u16)
+    kern.push_u16_be(0u16)
+    kern.push_u16_be(1u16); kern.push_u16_be(2u16); kern.push_u16_be(0xFF9Cu16) // -100
+    kern.push_u16_be(2u16); kern.push_u16_be(1u16); kern.push_u16_be(40u16)     // +40
+
+    let out_tables: Vec<FontOutTable> = [
+        FontOutTable { tag: font_tag(79, 83, 47, 50), data: os2.into_vec() },
+        FontOutTable { tag: font_tag(99, 109, 97, 112), data: cmap_bytes },
+        FontOutTable { tag: font_tag(103, 108, 121, 102), data: glyf.into_vec() },
+        FontOutTable { tag: font_tag(104, 101, 97, 100), data: head.into_vec() },
+        FontOutTable { tag: font_tag(104, 104, 101, 97), data: hhea.into_vec() },
+        FontOutTable { tag: font_tag(104, 109, 116, 120), data: hmtx.into_vec() },
+        FontOutTable { tag: font_tag(107, 101, 114, 110), data: kern.into_vec() },
+        FontOutTable { tag: font_tag(108, 111, 99, 97), data: loca.into_vec() },
+        FontOutTable { tag: font_tag(109, 97, 120, 112), data: maxp.into_vec() },
+        FontOutTable { tag: font_tag(110, 97, 109, 101), data: name_bytes },
+        FontOutTable { tag: font_tag(112, 111, 115, 116), data: post.into_vec() },
+    ]
+    font_assemble_sfnt(mut out_tables)
+}
+
+priv fn font_test_parse_fails(raw: Vec<u8>) -> bool {
+    try {
+        let _ = parse_truetype(raw)?
+        false
+    } catch {
+        PdfError { .. } => true
+    }
+}
+
 test "standard 14 afm widths and winansi mapping" {
     assert std14_name(Standard14Font.Helvetica) == "Helvetica"
     assert std14_name(Standard14Font.TimesBoldItalic) == "Times-BoldItalic"
@@ -225,6 +411,115 @@ test "standard 14 afm widths and winansi mapping" {
     assert std14_unicode_to_winansi(0x2022) == .Some(0x95u8) // •
     assert std14_unicode_to_winansi(0x00E9) == .Some(0xE9u8) // é
     assert std14_unicode_to_winansi(0x011F) == .None         // ğ needs TrueType!
+}
+
+test "standard 14 all families metrics widths and by_id" {
+    let expected_names: [str; 14] = [
+        "Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique",
+        "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic",
+        "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique",
+        "Symbol", "ZapfDingbats"
+    ]
+    for i in 0u64..14u64 {
+        let f = std14_by_id(i.to_u32())
+        assert std14_name(f) == expected_names[i]
+        let m = std14_metrics(f)
+        assert m.units_per_em == 1000
+        assert m.ascent > 0
+        assert m.descent < 0
+    }
+    // Out-of-range ID falls back to Helvetica
+    assert std14_by_id(99) == Standard14Font.Helvetica
+
+    // Italic/Oblique metrics carry negative italic_angle and italic flag bit (64)
+    assert std14_metrics(Standard14Font.HelveticaOblique).italic_angle == -12.0
+    assert (std14_metrics(Standard14Font.HelveticaBoldOblique).flags & 64u32) != 0
+    assert std14_metrics(Standard14Font.TimesItalic).italic_angle == -15.5
+    assert std14_metrics(Standard14Font.TimesBoldItalic).italic_angle == -15.0
+    assert (std14_metrics(Standard14Font.Courier).flags & 1u32) != 0
+    assert std14_metrics(Standard14Font.CourierOblique).italic_angle == -12.0
+
+    // Helvetica Regular/Oblique share AFM widths; Bold/BoldOblique share AFM widths
+    assert std14_glyph_width(Standard14Font.HelveticaOblique, 65) == 667
+    assert std14_glyph_width(Standard14Font.HelveticaBoldOblique, 65) == 722
+    assert std14_glyph_width(Standard14Font.HelveticaBold, 109) == 889 // 'm'
+
+    // Times Regular, Bold, Italic, BoldItalic have distinct AFM widths
+    assert std14_glyph_width(Standard14Font.TimesRoman, 65) == 722
+    assert std14_glyph_width(Standard14Font.TimesBold, 77) == 944      // 'M'
+    assert std14_glyph_width(Standard14Font.TimesItalic, 65) == 611    // 'A'
+    assert std14_glyph_width(Standard14Font.TimesBoldItalic, 65) == 667 // 'A'
+    assert std14_glyph_width(Standard14Font.TimesBoldItalic, 87) == 889 // 'W'
+
+    // All 4 Courier variants are strictly 600-unit monospace across printable chars
+    assert std14_glyph_width(Standard14Font.Courier, 32) == 600
+    assert std14_glyph_width(Standard14Font.CourierBold, 87) == 600
+    assert std14_glyph_width(Standard14Font.CourierOblique, 105) == 600
+    assert std14_glyph_width(Standard14Font.CourierBoldOblique, 0x20AC) == 600
+
+    // Tab == 4 * space, control chars < 32 == 0, Symbol & ZapfDingbats
+    assert std14_glyph_width(Standard14Font.Helvetica, 9) == 278 * 4
+    assert std14_glyph_width(Standard14Font.Courier, 9) == 2400
+    assert std14_glyph_width(Standard14Font.Helvetica, 10) == 0
+    assert std14_glyph_width(Standard14Font.Symbol, 32) == 250
+    assert std14_glyph_width(Standard14Font.Symbol, 65) == 556
+    assert std14_glyph_width(Standard14Font.ZapfDingbats, 32) == 278
+    assert std14_glyph_width(Standard14Font.ZapfDingbats, 65) == 788
+}
+
+test "standard 14 winansi full edge cases and unmapped fallbacks" {
+    // ASCII boundaries
+    assert std14_unicode_to_winansi(0x20) == .Some(0x20u8)
+    assert std14_unicode_to_winansi(0x7E) == .Some(0x7Eu8)
+    assert std14_unicode_to_winansi(0x1F) == .None
+    assert std14_unicode_to_winansi(0x7F) == .None
+
+    // Accented Latin-1 (0xA0..0xFF)
+    assert std14_unicode_to_winansi(0x00A0) == .Some(0xA0u8) // NBSP
+    assert std14_unicode_to_winansi(0x00C7) == .Some(0xC7u8) // Ç
+    assert std14_unicode_to_winansi(0x00D6) == .Some(0xD6u8) // Ö
+    assert std14_unicode_to_winansi(0x00DC) == .Some(0xDCu8) // Ü
+    assert std14_unicode_to_winansi(0x00DF) == .Some(0xDFu8) // ß
+    assert std14_unicode_to_winansi(0x00E7) == .Some(0xE7u8) // ç
+    assert std14_unicode_to_winansi(0x00F6) == .Some(0xF6u8) // ö
+    assert std14_unicode_to_winansi(0x00FC) == .Some(0xFCu8) // ü
+    assert std14_unicode_to_winansi(0x00FF) == .Some(0xFFu8) // ÿ
+
+    // Windows-1252 specials (0x80..0x9F)
+    assert std14_unicode_to_winansi(0x20AC) == .Some(0x80u8) // €
+    assert std14_unicode_to_winansi(0x2026) == .Some(0x85u8) // …
+    assert std14_unicode_to_winansi(0x0160) == .Some(0x8Au8) // Š
+    assert std14_unicode_to_winansi(0x0152) == .Some(0x8Cu8) // Œ
+    assert std14_unicode_to_winansi(0x017D) == .Some(0x8Eu8) // Ž
+    assert std14_unicode_to_winansi(0x2018) == .Some(0x91u8) // ‘
+    assert std14_unicode_to_winansi(0x2019) == .Some(0x92u8) // ’
+    assert std14_unicode_to_winansi(0x201C) == .Some(0x93u8) // “
+    assert std14_unicode_to_winansi(0x201D) == .Some(0x94u8) // ”
+    assert std14_unicode_to_winansi(0x2013) == .Some(0x96u8) // –
+    assert std14_unicode_to_winansi(0x2122) == .Some(0x99u8) // ™
+    assert std14_unicode_to_winansi(0x0161) == .Some(0x9Au8) // š
+    assert std14_unicode_to_winansi(0x0153) == .Some(0x9Cu8) // œ
+    assert std14_unicode_to_winansi(0x017E) == .Some(0x9Eu8) // ž
+    assert std14_unicode_to_winansi(0x0178) == .Some(0x9Fu8) // Ÿ
+
+    // Unmapped codepoints return .None and fallback gracefully in std14_glyph_width
+    assert std14_unicode_to_winansi(0x011E) == .None // Ğ
+    assert std14_unicode_to_winansi(0x0130) == .None // İ
+    assert std14_unicode_to_winansi(0x0131) == .None // ı
+    assert std14_unicode_to_winansi(0x015E) == .None // Ş
+    assert std14_unicode_to_winansi(0x015F) == .None // ş
+    assert std14_unicode_to_winansi(0x20BA) == .None // ₺
+    assert std14_unicode_to_winansi(0x2713) == .None // ✓
+    assert std14_unicode_to_winansi(0x1F600) == .None
+
+    // Turkish width approximations match base Latin letters; unknown falls back to '?'
+    assert std14_glyph_width(Standard14Font.Helvetica, 0x011E) == std14_glyph_width(Standard14Font.Helvetica, 71)  // Ğ ~ G
+    assert std14_glyph_width(Standard14Font.Helvetica, 0x011F) == std14_glyph_width(Standard14Font.Helvetica, 103) // ğ ~ g
+    assert std14_glyph_width(Standard14Font.Helvetica, 0x0130) == std14_glyph_width(Standard14Font.Helvetica, 73)  // İ ~ I
+    assert std14_glyph_width(Standard14Font.Helvetica, 0x0131) == std14_glyph_width(Standard14Font.Helvetica, 105) // ı ~ i
+    assert std14_glyph_width(Standard14Font.Helvetica, 0x015E) == std14_glyph_width(Standard14Font.Helvetica, 83)  // Ş ~ S
+    assert std14_glyph_width(Standard14Font.Helvetica, 0x015F) == std14_glyph_width(Standard14Font.Helvetica, 115) // ş ~ s
+    assert std14_glyph_width(Standard14Font.Helvetica, 0x2713) == std14_glyph_width(Standard14Font.Helvetica, 63)  // '?' fallback
 }
 
 test "truetype parse cmap format 4 and 12 kern and composite subsetting" {
@@ -289,6 +584,284 @@ test "truetype parse cmap format 4 and 12 kern and composite subsetting" {
     assert sub.to_unicode_cmap.contains("<D83DDE00>")
 }
 
+test "truetype short loca 2048 upem os2 post and truncated hmtx" {
+    // short loca (indexToLocFormat=0), upem=2048, weight=600, italic, fixed-pitch, num_hmetrics=3 < num_glyphs=8
+    let raw = font_test_build_custom_ttf("IBM Plex Mono", "IBMPlexMono-SemiBoldItalic", 2048, true, 600, true, true, 3)
+    assert font_test_checksum(raw.view_of()) == 0xB1B0_AFBAu32
+
+    let parsed = try { parse_truetype(raw)? } catch { PdfError { .. } => { assert false; return } }
+    assert parsed.family_name == "IBM Plex Mono"
+    assert parsed.ps_name == "IBMPlexMono-SemiBoldItalic"
+    assert parsed.units_per_em == 2048
+    assert parsed.index_to_loc_format == 0
+    assert parsed.num_glyphs == 8
+    assert parsed.number_of_hmetrics == 3
+    assert parsed.weight_class == 600
+    assert parsed.is_italic
+    assert std.f64.abs(parsed.metrics.italic_angle - (-12.0)) < 0.01
+    assert (parsed.metrics.flags & 1u32) != 0  // fixed pitch
+    assert (parsed.metrics.flags & 64u32) != 0 // italic
+    assert parsed.metrics.ascent == 800
+    assert parsed.metrics.descent == -200
+    assert parsed.metrics.x_height == 520
+    assert parsed.metrics.cap_height == 720
+    assert parsed.metrics.stem_v == 135
+
+    // Trailing glyphs (gid >= 3) inherit last advance width (gid 2) while having individual LSBs
+    assert parsed.advance_widths[3] == parsed.advance_widths[2]
+    assert parsed.advance_widths[7] == parsed.advance_widths[2]
+    assert parsed.lsbs[5] == 25
+    assert parsed.lsbs[7] == 35
+
+    // Advance & kerning scaled from 2048 upem to 1000-unit space
+    assert ttf_glyph_advance_1000(parsed, 1) == 600
+    let k_neg = ttf_kerning_1000(parsed, 1, 2)
+    let k_pos = ttf_kerning_1000(parsed, 2, 1)
+    assert std.f64.abs(k_neg - (-100.0 * 1000.0 / 2048.0)) < 0.01
+    assert std.f64.abs(k_pos - (40.0 * 1000.0 / 2048.0)) < 0.01
+    assert ttf_kerning_1000(parsed, 1, 3) == 0.0
+
+    // Subsetting a short-loca font yields valid long-loca subset font
+    let sub = try { subset_truetype(parsed, [0x0041, 0x0056])? } catch { PdfError { .. } => { assert false; return } }
+    assert font_test_checksum(sub.ttf_bytes.view_of()) == 0xB1B0_AFBAu32
+    let reparsed = try { parse_truetype(sub.ttf_bytes)? } catch { PdfError { .. } => { assert false; return } }
+    assert reparsed.index_to_loc_format == 1
+    assert reparsed.num_glyphs == 3
+    assert ttf_cmap_lookup(reparsed, 0x0041) != 0
+    assert ttf_cmap_lookup(reparsed, 0x0056) != 0
+    assert ttf_cmap_lookup(reparsed, 0x011F) == 0
+}
+
+test "truetype cmap format 4 with idRangeOffset glyphIdArray lookup" {
+    // Hand-craft a Format 4 cmap with 2 segments + terminator:
+    // Seg 0: 0x0041..0x0042 ('A'..'B') via idRangeOffset = 0, delta = -64 -> GID 1, 2
+    // Seg 1: 0x0061..0x0063 ('a'..'c') via idRangeOffset != 0 into glyphIdArray = [5, 0, 7]
+    // Seg 2: 0xFFFF..0xFFFF terminator
+    let f4 = std.bytes.Bytes.new()
+    let seg_count: u16 = 3
+    let seg_count_x2: u16 = 6
+    let glyph_ids_len: u16 = 6 // 3 entries * 2 bytes
+    let f4_len: u16 = 16 + seg_count * 8 + glyph_ids_len
+    f4.push_u16_be(4u16)
+    f4.push_u16_be(f4_len)
+    f4.push_u16_be(0u16)
+    f4.push_u16_be(seg_count_x2)
+    f4.push_u16_be(4u16) // searchRange
+    f4.push_u16_be(1u16) // entrySelector
+    f4.push_u16_be(2u16) // rangeShift
+    // endCodes
+    f4.push_u16_be(0x0042u16); f4.push_u16_be(0x0063u16); f4.push_u16_be(0xFFFFu16)
+    f4.push_u16_be(0u16) // reservedPad
+    // startCodes
+    f4.push_u16_be(0x0041u16); f4.push_u16_be(0x0061u16); f4.push_u16_be(0xFFFFu16)
+    // idDeltas: -64 = 0xFFC0, 0, 1
+    f4.push_u16_be(0xFFC0u16); f4.push_u16_be(0u16); f4.push_u16_be(1u16)
+    // idRangeOffsets:
+    // seg 0 -> 0
+    // seg 1 (at slot 1 of 3): distance from slot 1 to glyphIdArray start = (3 - 1) * 2 = 4 bytes!
+    // seg 2 -> 0
+    f4.push_u16_be(0u16); f4.push_u16_be(4u16); f4.push_u16_be(0u16)
+    // glyphIdArray for 'a','b','c' -> GID 5, 0 (unmapped), 7
+    f4.push_u16_be(5u16); f4.push_u16_be(0u16); f4.push_u16_be(7u16)
+    let f4_bytes = f4.into_vec()
+
+    let cmap = std.bytes.Bytes.new()
+    cmap.push_u16_be(0u16); cmap.push_u16_be(1u16)
+    cmap.push_u16_be(3u16); cmap.push_u16_be(1u16); cmap.push_u32_be(12u32)
+    cmap.push_bytes(f4_bytes.view_of())
+
+    // Assemble minimal TTF using this Format 4 cmap
+    let num_glyphs: u16 = 8
+    let sg = font_test_simple_glyph()
+    let glyf = std.bytes.Bytes.new()
+    let loca = std.bytes.Bytes.new()
+    let hmtx = std.bytes.Bytes.new()
+    for _ in 0u16..num_glyphs {
+        loca.push_u32_be(glyf.len().to_u32())
+        glyf.push_bytes(sg.view_of())
+        hmtx.push_u16_be(500u16); hmtx.push_u16_be(0u16)
+    }
+    loca.push_u32_be(glyf.len().to_u32())
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(0x0001_0000u32); head.push_u32_be(0x0001_0000u32)
+    head.push_u32_be(0u32); head.push_u32_be(0x5F0F_3CF5u32)
+    head.push_u16_be(0u16); head.push_u16_be(1000u16)
+    head.push_u64_be(0u64); head.push_u64_be(0u64)
+    head.push_u16_be(0u16); head.push_u16_be(0u16); head.push_u16_be(500u16); head.push_u16_be(700u16)
+    head.push_u16_be(0u16); head.push_u16_be(8u16); head.push_u16_be(2u16)
+    head.push_u16_be(1u16); head.push_u16_be(0u16)
+    let hhea = std.bytes.Bytes.new()
+    hhea.push_u32_be(0x0001_0000u32); hhea.push_u16_be(800u16); hhea.push_u16_be(0xFF38u16)
+    hhea.push_u16_be(0u16); hhea.push_u16_be(500u16)
+    for _ in 0..11 { hhea.push_u16_be(0u16) }
+    hhea.push_u16_be(num_glyphs)
+    let maxp = std.bytes.Bytes.new()
+    maxp.push_u32_be(0x0001_0000u32); maxp.push_u16_be(num_glyphs)
+    for _ in 0..13 { maxp.push_u16_be(4u16) }
+
+    let out_tables: Vec<FontOutTable> = [
+        FontOutTable { tag: font_tag(99, 109, 97, 112), data: cmap.into_vec() },
+        FontOutTable { tag: font_tag(103, 108, 121, 102), data: glyf.into_vec() },
+        FontOutTable { tag: font_tag(104, 101, 97, 100), data: head.into_vec() },
+        FontOutTable { tag: font_tag(104, 104, 101, 97), data: hhea.into_vec() },
+        FontOutTable { tag: font_tag(104, 109, 116, 120), data: hmtx.into_vec() },
+        FontOutTable { tag: font_tag(108, 111, 99, 97), data: loca.into_vec() },
+        FontOutTable { tag: font_tag(109, 97, 120, 112), data: maxp.into_vec() },
+    ]
+    let raw = font_assemble_sfnt(mut out_tables)
+    let parsed = try { parse_truetype(raw)? } catch { PdfError { .. } => { assert false; return } }
+
+    assert parsed.cmap_fmt12.is_empty()
+    assert parsed.cmap_fmt4.len() == 3
+    assert ttf_cmap_lookup(parsed, 0x0041) == 1 // 'A' via delta
+    assert ttf_cmap_lookup(parsed, 0x0042) == 2 // 'B' via delta
+    assert ttf_cmap_lookup(parsed, 0x0061) == 5 // 'a' via glyphIdArray
+    assert ttf_cmap_lookup(parsed, 0x0062) == 0 // 'b' explicitly 0 in glyphIdArray
+    assert ttf_cmap_lookup(parsed, 0x0063) == 7 // 'c' via glyphIdArray
+    assert ttf_cmap_lookup(parsed, 0x0064) == 0 // unmapped BMP
+    assert ttf_cmap_lookup(parsed, 0x1F600) == 0 // non-BMP with Format 4 only
+}
+
+test "truetype cmap format 0 fallback and macroman name table" {
+    // Build minimal TTF with Format 0 cmap (256-byte glyphIdArray) & MacRoman name table (pid=1, eid=0)
+    let f0 = std.bytes.Bytes.new()
+    f0.push_u16_be(0u16); f0.push_u16_be(262u16); f0.push_u16_be(0u16)
+    for c in 0u16..256u16 {
+        let g: u8 = if c == 65 { 1u8 } else if c == 66 { 2u8 } else { 0u8 }
+        f0.push_byte(g)
+    }
+    let cmap = std.bytes.Bytes.new()
+    cmap.push_u16_be(0u16); cmap.push_u16_be(1u16)
+    cmap.push_u16_be(1u16); cmap.push_u16_be(0u16); cmap.push_u32_be(12u32)
+    cmap.push_bytes(f0.view_of())
+
+    // MacRoman name table: name_id 1 = "MacSans", name_id 6 = "MacSans-Reg"
+    let name = std.bytes.Bytes.new()
+    name.push_u16_be(0u16); name.push_u16_be(2u16); name.push_u16_be(30u16)
+    name.push_u16_be(1u16); name.push_u16_be(0u16); name.push_u16_be(0u16); name.push_u16_be(1u16); name.push_u16_be(7u16); name.push_u16_be(0u16)
+    name.push_u16_be(1u16); name.push_u16_be(0u16); name.push_u16_be(0u16); name.push_u16_be(6u16); name.push_u16_be(11u16); name.push_u16_be(7u16)
+    name.push_str("MacSansMacSans-Reg")
+
+    let num_glyphs: u16 = 4
+    let sg = font_test_simple_glyph()
+    let glyf = std.bytes.Bytes.new()
+    let loca = std.bytes.Bytes.new()
+    let hmtx = std.bytes.Bytes.new()
+    for _ in 0u16..num_glyphs {
+        loca.push_u32_be(glyf.len().to_u32())
+        glyf.push_bytes(sg.view_of())
+        hmtx.push_u16_be(500u16); hmtx.push_u16_be(0u16)
+    }
+    loca.push_u32_be(glyf.len().to_u32())
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(0x0001_0000u32); head.push_u32_be(0x0001_0000u32)
+    head.push_u32_be(0u32); head.push_u32_be(0x5F0F_3CF5u32)
+    head.push_u16_be(0u16); head.push_u16_be(1000u16)
+    head.push_u64_be(0u64); head.push_u64_be(0u64)
+    head.push_u16_be(0u16); head.push_u16_be(0u16); head.push_u16_be(500u16); head.push_u16_be(700u16)
+    head.push_u16_be(0u16); head.push_u16_be(8u16); head.push_u16_be(2u16)
+    head.push_u16_be(1u16); head.push_u16_be(0u16)
+    let hhea = std.bytes.Bytes.new()
+    hhea.push_u32_be(0x0001_0000u32); hhea.push_u16_be(800u16); hhea.push_u16_be(0xFF38u16)
+    hhea.push_u16_be(0u16); hhea.push_u16_be(500u16)
+    for _ in 0..11 { hhea.push_u16_be(0u16) }
+    hhea.push_u16_be(num_glyphs)
+    let maxp = std.bytes.Bytes.new()
+    maxp.push_u32_be(0x0001_0000u32); maxp.push_u16_be(num_glyphs)
+    for _ in 0..13 { maxp.push_u16_be(4u16) }
+
+    let out_tables: Vec<FontOutTable> = [
+        FontOutTable { tag: font_tag(99, 109, 97, 112), data: cmap.into_vec() },
+        FontOutTable { tag: font_tag(103, 108, 121, 102), data: glyf.into_vec() },
+        FontOutTable { tag: font_tag(104, 101, 97, 100), data: head.into_vec() },
+        FontOutTable { tag: font_tag(104, 104, 101, 97), data: hhea.into_vec() },
+        FontOutTable { tag: font_tag(104, 109, 116, 120), data: hmtx.into_vec() },
+        FontOutTable { tag: font_tag(108, 111, 99, 97), data: loca.into_vec() },
+        FontOutTable { tag: font_tag(109, 97, 120, 112), data: maxp.into_vec() },
+        FontOutTable { tag: font_tag(110, 97, 109, 101), data: name.into_vec() },
+    ]
+    let raw = font_assemble_sfnt(mut out_tables)
+    let parsed = try { parse_truetype(raw)? } catch { PdfError { .. } => { assert false; return } }
+    assert parsed.family_name == "MacSans"
+    assert parsed.ps_name == "MacSans-Reg"
+    assert parsed.cmap_fmt0.len() == 256
+    assert ttf_cmap_lookup(parsed, 65) == 1
+    assert ttf_cmap_lookup(parsed, 66) == 2
+    assert ttf_cmap_lookup(parsed, 67) == 0
+    assert ttf_cmap_lookup(parsed, 0x20AC) == 0
+}
+
+test "truetype recursive multi-level composite glyph subsetting" {
+    // In font_test_build_custom_ttf:
+    // GID 4 ('ğ') -> composite of GID 5 + GID 1
+    // GID 5 -> composite of GID 6 + GID 7
+    let raw = font_test_build_custom_ttf("CompSans", "CompSans-Regular", 1000, false, 400, false, false, 8)
+    let parsed = try { parse_truetype(raw)? } catch { PdfError { .. } => { assert false; return } }
+
+    // Request ONLY 'ğ' (U+011F -> GID 4)
+    let sub = try { subset_truetype(parsed, [0x011F])? } catch { PdfError { .. } => { assert false; return } }
+    assert font_test_checksum(sub.ttf_bytes.view_of()) == 0xB1B0_AFBAu32
+
+    // Must recursively include: 0 (.notdef), 4 ('ğ'), 5 (nested comp), 1, 6, 7 = 6 glyphs!
+    let reparsed = try { parse_truetype(sub.ttf_bytes)? } catch { PdfError { .. } => { assert false; return } }
+    assert reparsed.num_glyphs == 6
+    let new_g = ttf_cmap_lookup(reparsed, 0x011F)
+    assert new_g == 1
+
+    // Inspect rewritten composite components inside reparsed subset glyf
+    let comps_l1 = font_composite_components(reparsed, new_g)
+    assert comps_l1.len() == 2
+    assert comps_l1[0] > 0 && comps_l1[0] < 6
+    assert comps_l1[1] > 0 && comps_l1[1] < 6
+    let comps_l2 = font_composite_components(reparsed, comps_l1[0])
+    assert comps_l2.len() == 2
+    assert comps_l2[0] > 0 && comps_l2[0] < 6
+    assert comps_l2[1] > 0 && comps_l2[1] < 6
+}
+
+test "truetype subsetting preserves notdef table checksums and drops unused" {
+    let raw = font_test_build_synthetic_ttf()
+    let parsed = try { parse_truetype(raw)? } catch { PdfError { .. } => { assert false; return } }
+
+    // 1. Empty used_codepoints still keeps .notdef GID 0 and produces valid SFNT
+    let empty_sub = try { subset_truetype(parsed, [])? } catch { PdfError { .. } => { assert false; return } }
+    assert font_test_checksum(empty_sub.ttf_bytes.view_of()) == 0xB1B0_AFBAu32
+    let empty_re = try { parse_truetype(empty_sub.ttf_bytes)? } catch { PdfError { .. } => { assert false; return } }
+    assert empty_re.num_glyphs == 1
+    assert empty_sub.widths.len() == 1
+
+    // 2. Subset to {'A', '€'} -> verify sorted tags, every individual table checksum, & dropped unused
+    let sub = try { subset_truetype(parsed, [0x0041, 0x20AC])? } catch { PdfError { .. } => { assert false; return } }
+    assert font_test_checksum(sub.ttf_bytes.view_of()) == 0xB1B0_AFBAu32
+    let reparsed = try { parse_truetype(sub.ttf_bytes)? } catch { PdfError { .. } => { assert false; return } }
+    assert reparsed.num_glyphs == 3 // .notdef + 'A' + '€'
+
+    // Verify SFNT directory tags are strictly ascending and non-head table checksums match
+    let head_tag = font_tag(104, 101, 97, 100)
+    let sb = reparsed.raw_bytes.view_of()
+    for i in 0..reparsed.tables.len() {
+        let t = reparsed.tables[i]
+        if i > 0 {
+            assert reparsed.tables[i - 1].tag < t.tag
+        }
+        if t.tag != head_tag {
+            let calc = font_test_checksum(sb[t.offset.to_u64()..t.offset.to_u64() + t.length.to_u64()])
+            assert calc == t.checksum
+        }
+    }
+
+    // Used codepoints map identically with preserved advance widths; unused return 0
+    let gid_a = ttf_cmap_lookup(reparsed, 0x0041)
+    let gid_eur = ttf_cmap_lookup(reparsed, 0x20AC)
+    assert gid_a != 0
+    assert gid_eur != 0
+    assert ttf_glyph_advance_1000(reparsed, gid_a) == 680
+    assert ttf_glyph_advance_1000(reparsed, gid_eur) == 600
+    assert ttf_cmap_lookup(reparsed, 0x0056) == 0   // 'V' dropped
+    assert ttf_cmap_lookup(reparsed, 0x20BA) == 0   // '₺' dropped
+    assert ttf_cmap_lookup(reparsed, 0x1F600) == 0  // emoji dropped
+}
+
 test "tounicode cmap chunks over 100 entries cleanly" {
     let entries: Vec<GlyphUnicodeEntry> = []
     for i in 1u16..135u16 {
@@ -298,6 +871,73 @@ test "tounicode cmap chunks over 100 entries cleanly" {
     assert cmap.contains("100 beginbfchar")
     assert cmap.contains("34 beginbfchar")
     assert std.text.count(cmap, "endbfchar") == 2
+}
+
+test "tounicode cmap turkish symbols multi-range surrogates and boundaries" {
+    // Unsorted GIDs spanning Turkish, EUR, TRY, em-dash, bullet, checkmark, supplementary
+    let entries: Vec<GlyphUnicodeEntry> = [
+        GlyphUnicodeEntry { gid: 20, codepoint: 0x1D11E }, // 𝄞 -> D834 DD1E
+        GlyphUnicodeEntry { gid: 19, codepoint: 0x1F600 }, // 😀 -> D83D DE00
+        GlyphUnicodeEntry { gid: 18, codepoint: 0x2713 },  // ✓
+        GlyphUnicodeEntry { gid: 17, codepoint: 0x2022 },  // •
+        GlyphUnicodeEntry { gid: 16, codepoint: 0x2014 },  // —
+        GlyphUnicodeEntry { gid: 15, codepoint: 0x20BA },  // ₺
+        GlyphUnicodeEntry { gid: 14, codepoint: 0x20AC },  // €
+        GlyphUnicodeEntry { gid: 12, codepoint: 0x00C7 },  // Ç
+        GlyphUnicodeEntry { gid: 11, codepoint: 0x00D6 },  // Ö
+        GlyphUnicodeEntry { gid: 10, codepoint: 0x0130 },  // İ
+        GlyphUnicodeEntry { gid: 9,  codepoint: 0x015E },  // Ş
+        GlyphUnicodeEntry { gid: 8,  codepoint: 0x00DC },  // Ü
+        GlyphUnicodeEntry { gid: 7,  codepoint: 0x011E },  // Ğ
+        GlyphUnicodeEntry { gid: 6,  codepoint: 0x00E7 },  // ç
+        GlyphUnicodeEntry { gid: 5,  codepoint: 0x00F6 },  // ö
+        GlyphUnicodeEntry { gid: 4,  codepoint: 0x0131 },  // ı
+        GlyphUnicodeEntry { gid: 3,  codepoint: 0x015F },  // ş
+        GlyphUnicodeEntry { gid: 2,  codepoint: 0x00FC },  // ü
+        GlyphUnicodeEntry { gid: 1,  codepoint: 0x011F },  // ğ
+    ]
+    let cmap = build_to_unicode_cmap(entries.view_of())
+    assert cmap.contains("19 beginbfchar")
+    assert cmap.contains("<0001> <011F>")
+    assert cmap.contains("<0002> <00FC>")
+    assert cmap.contains("<0003> <015F>")
+    assert cmap.contains("<0004> <0131>")
+    assert cmap.contains("<0005> <00F6>")
+    assert cmap.contains("<0006> <00E7>")
+    assert cmap.contains("<0007> <011E>")
+    assert cmap.contains("<0008> <00DC>")
+    assert cmap.contains("<0009> <015E>")
+    assert cmap.contains("<000A> <0130>")
+    assert cmap.contains("<000B> <00D6>")
+    assert cmap.contains("<000C> <00C7>")
+    assert cmap.contains("<000E> <20AC>")
+    assert cmap.contains("<000F> <20BA>")
+    assert cmap.contains("<0010> <2014>")
+    assert cmap.contains("<0011> <2022>")
+    assert cmap.contains("<0012> <2713>")
+    assert cmap.contains("<0013> <D83DDE00>")
+    assert cmap.contains("<0014> <D834DD1E>")
+
+    // Empty CMap has no beginbfchar blocks
+    let empty_entries: Vec<GlyphUnicodeEntry> = []
+    let empty_cmap = build_to_unicode_cmap(empty_entries.view_of())
+    assert empty_cmap.contains("begincmap")
+    assert empty_cmap.contains("endcmap")
+    assert std.text.count(empty_cmap, "beginbfchar") == 0
+
+    // Exact 100 entries -> 1 block; 101 entries -> 2 blocks (100 + 1)
+    let e100: Vec<GlyphUnicodeEntry> = []
+    for i in 1u16..101u16 {
+        e100.push(GlyphUnicodeEntry { gid: i, codepoint: 0x0040u32 + i.to_u32() })
+    }
+    let c100 = build_to_unicode_cmap(e100.view_of())
+    assert std.text.count(c100, "beginbfchar") == 1
+    assert c100.contains("100 beginbfchar")
+
+    e100.push(GlyphUnicodeEntry { gid: 101u16, codepoint: 0x20BA })
+    let c101 = build_to_unicode_cmap(e100.view_of())
+    assert std.text.count(c101, "beginbfchar") == 2
+    assert c101.contains("1 beginbfchar")
 }
 
 test "font registry resolve measure kerning shape_run and finalize_resources" {
@@ -340,4 +980,311 @@ test "font registry resolve measure kerning shape_run and finalize_resources" {
     assert resources[0].to_unicode_cmap.contains("<015F>")
     assert resources[0].to_unicode_cmap.contains("<0130>")
     assert resources[0].to_unicode_cmap.contains("<20BA>")
+}
+
+test "font registry family fallback lists weights italic oblique and std14" {
+    // 1. Empty registry resolves directly to Standard 14 variants
+    let std_reg = FontRegistry.new()
+    assert std_reg.resolve(["sans-serif"], 400, FontStyle.Normal) == 0        // Helvetica
+    assert std_reg.resolve(["sans-serif"], 700, FontStyle.Normal) == 1        // Helvetica-Bold
+    assert std_reg.resolve(["sans-serif"], 600, FontStyle.Normal) == 1        // Bold threshold >= 600
+    assert std_reg.resolve(["sans-serif"], 400, FontStyle.Italic) == 2        // Helvetica-Oblique
+    assert std_reg.resolve(["sans-serif"], 700, FontStyle.Oblique) == 3       // Helvetica-BoldOblique
+    assert std_reg.resolve(["serif"], 400, FontStyle.Normal) == 4             // Times-Roman
+    assert std_reg.resolve(["Times New Roman", "serif"], 700, FontStyle.Normal) == 5
+    assert std_reg.resolve(["Georgia", "serif"], 400, FontStyle.Italic) == 6
+    assert std_reg.resolve(["serif"], 700, FontStyle.Italic) == 7
+    assert std_reg.resolve(["monospace"], 400, FontStyle.Normal) == 8         // Courier
+    assert std_reg.resolve(["Courier New", "monospace"], 700, FontStyle.Normal) == 9
+    assert std_reg.resolve(["monospace"], 400, FontStyle.Oblique) == 10
+    assert std_reg.resolve(["monospace"], 700, FontStyle.Italic) == 11
+    assert std_reg.resolve(["Symbol"], 400, FontStyle.Normal) == 12
+    assert std_reg.resolve(["ZapfDingbats"], 400, FontStyle.Normal) == 13
+
+    // 2. Multi-weight / multi-style / multi-family registered TTF resolution
+    let reg = FontRegistry.new()
+    let f400 = try {
+        reg.register_ttf(FontInput {
+            family: "IBM Plex Sans", weight: 400, style: FontStyle.Normal,
+            data: font_test_build_custom_ttf("IBM Plex Sans", "IBMPlexSans-Regular", 1000, false, 400, false, false, 8)
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let f600 = try {
+        reg.register_ttf(FontInput {
+            family: "IBM Plex Sans", weight: 600, style: FontStyle.Normal,
+            data: font_test_build_custom_ttf("IBM Plex Sans", "IBMPlexSans-SemiBold", 1000, false, 600, false, false, 8)
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let f700 = try {
+        reg.register_ttf(FontInput {
+            family: "IBM Plex Sans", weight: 700, style: FontStyle.Normal,
+            data: font_test_build_custom_ttf("IBM Plex Sans", "IBMPlexSans-Bold", 1000, false, 700, false, false, 8)
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let f400i = try {
+        reg.register_ttf(FontInput {
+            family: "IBM Plex Sans", weight: 400, style: FontStyle.Italic,
+            data: font_test_build_custom_ttf("IBM Plex Sans", "IBMPlexSans-Italic", 1000, false, 400, true, false, 8)
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let fmono = try {
+        reg.register_ttf(FontInput {
+            family: "IBM Plex Mono", weight: 400, style: FontStyle.Normal,
+            data: font_test_build_custom_ttf("IBM Plex Mono", "IBMPlexMono-Regular", 1000, false, 400, false, true, 8)
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+
+    // Quoted & case-insensitive fallback list resolution
+    assert reg.resolve(["\"IBM Plex Sans\"", "sans-serif"], 400, FontStyle.Normal) == f400
+    assert reg.resolve(["'ibm plex sans'", "sans-serif"], 600, FontStyle.Normal) == f600
+    assert reg.resolve(["UnknownFont", "IBM Plex Sans", "sans-serif"], 700, FontStyle.Normal) == f700
+    assert reg.resolve(["IBM Plex Sans"], 800, FontStyle.Normal) == f700 // closest weight 700 vs 600
+    assert reg.resolve(["IBM Plex Sans"], 400, FontStyle.Italic) == f400i
+    assert reg.resolve(["IBM Plex Sans"], 400, FontStyle.Oblique) == f400i // oblique prefers italic over normal
+    assert reg.resolve(["ui-monospace", "monospace"], 400, FontStyle.Normal) == fmono
+    assert reg.is_truetype(f400)
+    assert !reg.is_truetype(0)
+}
+
+test "font registry register_font_faces data uri and error warnings" {
+    let raw = font_test_build_synthetic_ttf()
+    let reg = FontRegistry.new()
+    let faces: Vec<FontFaceRule> = [
+        FontFaceRule { family: "FaceBytes", weight: 400, style: FontStyle.Normal, src_data_uri: "", src_bytes: raw },
+        FontFaceRule { family: "BadUri", weight: 400, style: FontStyle.Normal, src_data_uri: "not-a-data-uri", src_bytes: [] },
+        FontFaceRule { family: "BadTtf", weight: 400, style: FontStyle.Normal, src_data_uri: "", src_bytes: [1, 2, 3, 4] },
+    ]
+    let warnings = reg.register_font_faces(faces)
+    assert warnings.len() == 2
+    let resolved = reg.resolve(["FaceBytes"], 400, FontStyle.Normal)
+    assert resolved == 14
+}
+
+test "font registry finalize_resources fallback and subset naming" {
+    // Unused registry emits default Helvetica fallback
+    let empty_reg = FontRegistry.new()
+    let fallback_res = empty_reg.finalize_resources()
+    assert fallback_res.len() == 1
+    assert fallback_res[0].id == 0
+    assert !fallback_res[0].is_truetype
+    assert fallback_res[0].std14_name == "Helvetica"
+
+    // Registry with 1 used Std14 + 1 used TTF + 1 unused TTF emits only the 2 used fonts
+    let reg = FontRegistry.new()
+    let ttf1 = try {
+        reg.register_ttf(FontInput { family: "UsedSans", weight: 400, style: FontStyle.Normal, data: font_test_build_synthetic_ttf() })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let _ttf2 = try {
+        reg.register_ttf(FontInput { family: "UnusedSans", weight: 400, style: FontStyle.Normal, data: font_test_build_synthetic_ttf() })?
+    } catch { PdfError { .. } => { assert false; return } }
+
+    let _ = reg.shape_run(8, "code", 10.0, Color.black(), 0.0, 0.0, 0.0, 0.0) // Courier
+    let _ = reg.shape_run(ttf1, "AV", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+
+    let res = reg.finalize_resources()
+    assert res.len() == 2
+    assert res[0].id == 8 && !res[0].is_truetype && res[0].std14_name == "Courier"
+    assert res[1].id == ttf1 && res[1].is_truetype
+    assert res[1].name.contains("+BloodTestSans-Regular")
+    assert font_test_checksum(res[1].ttf_bytes.view_of()) == 0xB1B0_AFBAu32
+}
+
+test "truetype malformed empty truncated header and bad signatures" {
+    // Empty
+    assert font_test_parse_fails([])
+    // Truncated < 12 bytes
+    assert font_test_parse_fails([0x00, 0x01, 0x00, 0x00, 0x00])
+    // OpenType CFF ('OTTO') rejected
+    assert font_test_parse_fails([0x4F, 0x54, 0x54, 0x4F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+    // Garbage signature
+    assert font_test_parse_fails([0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+    // Valid signature but numTables = 20 exceeds file length
+    assert font_test_parse_fails([0x00, 0x01, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+}
+
+test "truetype malformed missing required tables" {
+    // Build a valid TTF, then verify dropping each required table tag fails cleanly
+    let valid = font_test_build_synthetic_ttf()
+    let parsed = try { parse_truetype(valid)? } catch { PdfError { .. } => { assert false; return } }
+    let required_tags: [u32; 7] = [
+        font_tag(104, 101, 97, 100), // head
+        font_tag(104, 104, 101, 97), // hhea
+        font_tag(109, 97, 120, 112), // maxp
+        font_tag(104, 109, 116, 120), // hmtx
+        font_tag(99, 109, 97, 112),  // cmap
+        font_tag(108, 111, 99, 97),  // loca
+        font_tag(103, 108, 121, 102), // glyf
+    ]
+    let vb = parsed.raw_bytes.view_of()
+    for r in 0u64..7u64 {
+        let drop_tag = required_tags[r]
+        let tables: Vec<FontOutTable> = []
+        for i in 0..parsed.tables.len() {
+            let t = parsed.tables[i]
+            if t.tag != drop_tag {
+                let d = std.bytes.Bytes.new()
+                d.push_bytes(vb[t.offset.to_u64()..t.offset.to_u64() + t.length.to_u64()])
+                tables.push(FontOutTable { tag: t.tag, data: d.into_vec() })
+            }
+        }
+        let broken = font_assemble_sfnt(mut tables)
+        assert font_test_parse_fails(broken)
+    }
+}
+
+test "truetype malformed bad table offsets zero upem and invalid loca format" {
+    let valid = font_test_build_synthetic_ttf()
+    let parsed = try { parse_truetype(valid)? } catch { PdfError { .. } => { assert false; return } }
+
+    // 1. Corrupt first table's offset in directory to 0x00FF0000 (way past EOF)
+    let bad_off = valid.clone()
+    bad_off[12 + 8] = 0x00u8
+    bad_off[12 + 9] = 0xFFu8
+    bad_off[12 + 10] = 0x00u8
+    bad_off[12 + 11] = 0x00u8
+    assert font_test_parse_fails(bad_off)
+
+    // 2. Corrupt maxp table length past EOF (would have panicked subsetter without bounds check)
+    let maxp_tag = font_tag(109, 97, 120, 112)
+    let bad_len = valid.clone()
+    for i in 0..parsed.tables.len() {
+        if parsed.tables[i].tag == maxp_tag {
+            let dir_off = 12 + i * 16 + 12
+            bad_len[dir_off] = 0x00u8
+            bad_len[dir_off + 1] = 0xFFu8
+        }
+    }
+    assert font_test_parse_fails(bad_len)
+
+    // 3. Zero unitsPerEm in head table
+    let head_rec = font_find_table(parsed.tables.view_of(), font_tag(104, 101, 97, 100))
+    let .Some(h) = head_rec else { assert false; return }
+    let zero_upem = valid.clone()
+    zero_upem[h.offset.to_u64() + 18] = 0u8
+    zero_upem[h.offset.to_u64() + 19] = 0u8
+    assert font_test_parse_fails(zero_upem)
+
+    // 4. Invalid indexToLocFormat = 2
+    let bad_loca_fmt = valid.clone()
+    bad_loca_fmt[h.offset.to_u64() + 50] = 0u8
+    bad_loca_fmt[h.offset.to_u64() + 51] = 2u8
+    assert font_test_parse_fails(bad_loca_fmt)
+
+    // 5. Zero numGlyphs in maxp
+    let maxp_rec = font_find_table(parsed.tables.view_of(), maxp_tag)
+    let .Some(m) = maxp_rec else { assert false; return }
+    let zero_ng = valid.clone()
+    zero_ng[m.offset.to_u64() + 4] = 0u8
+    zero_ng[m.offset.to_u64() + 5] = 0u8
+    assert font_test_parse_fails(zero_ng)
+}
+
+test "truetype malformed out-of-bounds and non-monotonic loca glyf" {
+    let valid = font_test_build_synthetic_ttf()
+    let parsed = try { parse_truetype(valid)? } catch { PdfError { .. } => { assert false; return } }
+    let loca_tag = font_tag(108, 111, 99, 97)
+    let .Some(loca_rec) = font_find_table(parsed.tables.view_of(), loca_tag) else {
+        assert false
+        return
+    }
+    let lo = loca_rec.offset.to_u64()
+
+    // 1. Out-of-bounds loca offset (entry 1 > glyf.length)
+    let oob_loca = valid.clone()
+    oob_loca[lo + 4] = 0x00u8
+    oob_loca[lo + 5] = 0x10u8
+    oob_loca[lo + 6] = 0x00u8
+    oob_loca[lo + 7] = 0x00u8
+    assert font_test_parse_fails(oob_loca)
+
+    // 2. Non-monotonic loca (entry 2 < entry 1)
+    let nonmono = valid.clone()
+    nonmono[lo + 8] = 0u8
+    nonmono[lo + 9] = 0u8
+    nonmono[lo + 10] = 0u8
+    nonmono[lo + 11] = 0u8
+    assert font_test_parse_fails(nonmono)
+
+    // 3. Truncated loca length in directory
+    let trunc_loca = valid.clone()
+    for i in 0..parsed.tables.len() {
+        if parsed.tables[i].tag == loca_tag {
+            let dir_len = 12 + i * 16 + 12
+            trunc_loca[dir_len] = 0u8
+            trunc_loca[dir_len + 1] = 0u8
+            trunc_loca[dir_len + 2] = 0u8
+            trunc_loca[dir_len + 3] = 8u8 // far shorter than (22+1)*4
+        }
+    }
+    assert font_test_parse_fails(trunc_loca)
+}
+
+test "font registry resolve_for_codepoint per-codepoint fallback across stack" {
+    let reg = FontRegistry.new()
+    // Primary TTF has BMP only ('A', 'V', 'ğ', ' ') — missing '₺' (U+20BA) and emoji (U+1F600)
+    let primary = try {
+        reg.register_ttf(FontInput {
+            family: "PrimarySans", weight: 400, style: FontStyle.Normal,
+            data: font_test_build_custom_ttf("PrimarySans", "PrimarySans-Regular", 1000, false, 400, false, false, 8)
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+    // Fallback TTF has Turkish + EUR + TRY ('₺') + emoji (U+1F600)
+    let fallback = try {
+        reg.register_ttf(FontInput {
+            family: "FallbackSymbols", weight: 400, style: FontStyle.Normal,
+            data: font_test_build_synthetic_ttf()
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+
+    assert reg.has_glyph(primary, 0x0041)  // 'A'
+    assert !reg.has_glyph(primary, 0x20BA) // '₺' missing in PrimarySans
+    assert reg.has_glyph(fallback, 0x20BA) // '₺' present in FallbackSymbols
+    assert reg.has_glyph(fallback, 0x1F600)
+    assert reg.has_glyph(0, 0x20AC)        // '€' in WinAnsi Std14
+    assert !reg.has_glyph(0, 0x20BA)       // '₺' not in WinAnsi Std14
+
+    let stack: Vec<str> = ["PrimarySans", "FallbackSymbols", "sans-serif"]
+    assert reg.resolve_for_codepoint(stack, 400, FontStyle.Normal, 0x0041) == primary
+    assert reg.resolve_for_codepoint(stack, 400, FontStyle.Normal, 0x20BA) == fallback
+    assert reg.resolve_for_codepoint(stack, 400, FontStyle.Normal, 0x1F600) == fallback
+    // Codepoint missing in ALL fonts returns primary cleanly
+    assert reg.resolve_for_codepoint(stack, 400, FontStyle.Normal, 0x9999) == primary
+}
+
+test "font registry ex_pt ch_pt metrics and shape_run kerns" {
+    let reg = FontRegistry.new()
+    // Standard 14 Helvetica (x_height=523, '0'=556) & Courier (x_height=426, '0'=600) at 10pt
+    assert std.f64.abs(reg.ex_pt(0, 10.0) - 5.23) < 0.01
+    assert std.f64.abs(reg.ch_pt(0, 10.0) - 5.56) < 0.01
+    assert std.f64.abs(reg.ex_pt(8, 10.0) - 4.26) < 0.01
+    assert std.f64.abs(reg.ch_pt(8, 10.0) - 6.00) < 0.01
+
+    // Custom 2048-upem TTF (x_height scaled to 520)
+    let custom_id = try {
+        reg.register_ttf(FontInput {
+            family: "ExTest", weight: 400, style: FontStyle.Normal,
+            data: font_test_build_custom_ttf("ExTest", "ExTest-Reg", 2048, false, 400, false, false, 8)
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+    assert std.f64.abs(reg.ex_pt(custom_id, 20.0) - 10.4) < 0.05
+
+    // Synthetic TTF with kern('A', 'V') = -80 in 1000-unit space
+    let kern_id = try {
+        reg.register_ttf(FontInput {
+            family: "KernRun", weight: 400, style: FontStyle.Normal,
+            data: font_test_build_synthetic_ttf()
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+
+    let run_av = reg.shape_run(kern_id, "AVA", 10.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert run_av.gids.len() == 3
+    assert run_av.kerns.len() == 3
+    assert std.f64.abs(run_av.kerns[0] - (-80.0)) < 0.01
+    assert run_av.kerns[1] == 0.0
+    assert run_av.kerns[2] == 0.0
+    assert std.f64.abs(run_av.width - reg.measure_text(kern_id, "AVA", 10.0, 0.0)) < 0.001
+
+    // Unkerned run keeps kerns empty so PDF emitter avoids unnecessary TJ overhead
+    let run_aa = reg.shape_run(kern_id, "AA", 10.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert run_aa.kerns.is_empty()
 }

@@ -32,7 +32,7 @@ jobs:
       - name: Install native & Wasm linker toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang gcc curl ca-certificates gnupg lsb-release
+          sudo apt-get install -y --no-install-recommends clang gcc curl ca-certificates gnupg lsb-release poppler-utils
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
           CODENAME="$(lsb_release -cs)"
           echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
@@ -142,3 +142,7 @@ jobs:
       - name: Run JS/TS SDK tests
         run: |
           node sdk/js/test.mjs
+
+      - name: Run E2E CLI, Wasm, Preset & Security tests
+        run: |
+          node scripts/test-e2e.mjs

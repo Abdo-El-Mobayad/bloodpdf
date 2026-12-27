@@ -154,35 +154,70 @@ priv fn text_is_word_sep(cp: u32) -> bool {
         || cp == 45 || cp == 47 || cp == 40 || cp == 91 || cp == 123
 }
 
-pub fn transform_text(text: str, transform: TextTransform) -> str {
+priv fn text_is_turkic_lang(lang: str) -> bool {
+    let t = std.text.ascii_lower_str(lang.trim())
+    if t.len() < 2 {
+        return false
+    }
+    let is_tr = t.starts_with("tr")
+    let is_az = t.starts_with("az")
+    if !is_tr && !is_az {
+        return false
+    }
+    t.len() == 2 || t.byte(2) == 45 || t.byte(2) == 95 // '-' or '_'
+}
+
+priv fn text_push_upper_char(mut out: std.bytes.Bytes, ch: std.text.Char, turkic: bool) {
+    let cp: u32 = ch
+    if cp == 0x00DF { // German ß -> SS
+        out.push_byte(83u8)
+        out.push_byte(83u8)
+        return
+    }
+    if turkic && cp == 0x0069 { // Turkish/Azeri i -> İ
+        let _ = out.push_scalar(0x0130u32)
+        return
+    }
+    let up = text_to_upper_cp(cp)
+    if up == cp && cp > 127 {
+        let std_up: u32 = std.text.upper_char(ch)
+        let _ = out.push_scalar(std_up)
+    } else {
+        let _ = out.push_scalar(up)
+    }
+}
+
+priv fn text_push_lower_char(mut out: std.bytes.Bytes, ch: std.text.Char, turkic: bool) {
+    let cp: u32 = ch
+    if turkic && cp == 0x0049 { // Turkish/Azeri I -> ı
+        let _ = out.push_scalar(0x0131u32)
+        return
+    }
+    let lo = text_to_lower_cp(cp)
+    if lo == cp && cp > 127 {
+        let std_lo: u32 = std.text.lower_char(ch)
+        let _ = out.push_scalar(std_lo)
+    } else {
+        let _ = out.push_scalar(lo)
+    }
+}
+
+pub fn transform_text_lang(text: str, transform: TextTransform, lang: str) -> str {
     if transform == TextTransform.None || text.is_empty() {
         return text.clone()
     }
+    let turkic = text_is_turkic_lang(lang)
     let out = std.bytes.Bytes.with_capacity(text.len())
     match transform {
         TextTransform.None => return text.clone()
         TextTransform.Uppercase => {
             for ch in text.chars() {
-                let cp: u32 = ch
-                let up = text_to_upper_cp(cp)
-                if up == cp && cp > 127 {
-                    let std_up: u32 = std.text.upper_char(ch)
-                    let _ = out.push_scalar(std_up)
-                } else {
-                    let _ = out.push_scalar(up)
-                }
+                text_push_upper_char(mut out, ch, turkic)
             }
         }
         TextTransform.Lowercase => {
             for ch in text.chars() {
-                let cp: u32 = ch
-                let lo = text_to_lower_cp(cp)
-                if lo == cp && cp > 127 {
-                    let std_lo: u32 = std.text.lower_char(ch)
-                    let _ = out.push_scalar(std_lo)
-                } else {
-                    let _ = out.push_scalar(lo)
-                }
+                text_push_lower_char(mut out, ch, turkic)
             }
         }
         TextTransform.Capitalize => {
@@ -193,17 +228,224 @@ pub fn transform_text(text: str, transform: TextTransform) -> str {
                     let _ = out.push_scalar(cp)
                     at_word_start = true
                 } else if at_word_start {
-                    let up = text_to_upper_cp(cp)
-                    if up == cp && cp > 127 {
-                        let std_up: u32 = std.text.upper_char(ch)
-                        let _ = out.push_scalar(std_up)
+                    if cp == 0x00DF { // Titlecase ß -> Ss
+                        out.push_byte(83u8)
+                        out.push_byte(115u8)
                     } else {
-                        let _ = out.push_scalar(up)
+                        text_push_upper_char(mut out, ch, turkic)
                     }
                     at_word_start = false
                 } else {
                     let _ = out.push_scalar(cp)
                 }
+            }
+        }
+    }
+    out.into_str_lossy()
+}
+
+pub fn transform_text(text: str, transform: TextTransform) -> str {
+    transform_text_lang(text, transform, "")
+}
+
+// ============================================================================
+// Small-Caps Segmentation & Shaping (font-variant: small-caps)
+// ============================================================================
+
+pub struct SmallCapsSegment {
+    pub text: str
+    pub is_small_cap: bool
+    pub font_size: f64
+}
+
+priv fn text_is_lowercase_cp(cp: u32) -> bool {
+    if cp >= 97 && cp <= 122 {
+        return true
+    }
+    if cp == 0x00DF {
+        return true
+    }
+    text_to_upper_cp(cp) != cp
+}
+
+pub fn split_small_caps_segments(text: str, font_size: f64, lang: str) -> Vec<SmallCapsSegment> {
+    let segs: Vec<SmallCapsSegment> = []
+    if text.is_empty() {
+        return segs
+    }
+    let turkic = text_is_turkic_lang(lang)
+    let small_size = font_size * 0.78
+    let cur = std.bytes.Bytes.new()
+    let cur_small = false
+    let has_cur = false
+
+    for ch in text.chars() {
+        let cp: u32 = ch
+        let is_low = text_is_lowercase_cp(cp)
+        if has_cur && is_low != cur_small {
+            segs.push(SmallCapsSegment {
+                text: cur.into_str_lossy()
+                is_small_cap: cur_small
+                font_size: if cur_small { small_size } else { font_size }
+            })
+            cur = std.bytes.Bytes.new()
+        }
+        cur_small = is_low
+        has_cur = true
+        if is_low {
+            text_push_upper_char(mut cur, ch, turkic)
+        } else {
+            let _ = cur.push_scalar(cp)
+        }
+    }
+    if has_cur {
+        segs.push(SmallCapsSegment {
+            text: cur.into_str_lossy()
+            is_small_cap: cur_small
+            font_size: if cur_small { small_size } else { font_size }
+        })
+    }
+    segs
+}
+
+pub fn shape_small_caps_runs(
+    mut reg: FontRegistry,
+    font_id: u32,
+    text: str,
+    font_size: f64,
+    color: Color,
+    x: f64,
+    y: f64,
+    letter_spacing: f64,
+    word_spacing: f64,
+    lang: str,
+) -> Vec<TextRun> {
+    let segs = split_small_caps_segments(text, font_size, lang)
+    let runs: Vec<TextRun> = []
+    let cur_x = x
+    for i in 0..segs.len() {
+        let seg = segs[i]
+        let run = reg.shape_run(
+            font_id, seg.text, seg.font_size, color, cur_x, y, letter_spacing, word_spacing
+        )
+        cur_x += run.width + letter_spacing
+        runs.push(run)
+    }
+    runs
+}
+
+// ============================================================================
+// Basic RTL / BiDi Visual Run Reordering (direction: rtl)
+// ============================================================================
+
+priv fn text_is_rtl_cp(cp: u32) -> bool {
+    (cp >= 0x0590 && cp <= 0x05FF)       // Hebrew
+        || (cp >= 0x0600 && cp <= 0x06FF) // Arabic
+        || (cp >= 0x0700 && cp <= 0x08FF) // Syriac / Thaana / NKo / Arabic Extended
+        || (cp >= 0xFB50 && cp <= 0xFDFF) // Arabic Presentation Forms-A
+        || (cp >= 0xFE70 && cp <= 0xFEFF) // Arabic Presentation Forms-B
+}
+
+priv fn text_is_ltr_cp(cp: u32) -> bool {
+    (cp >= 48 && cp <= 57)                // 0..9
+        || (cp >= 65 && cp <= 90)         // A..Z
+        || (cp >= 97 && cp <= 122)        // a..z
+        || (cp >= 0x00C0 && cp <= 0x024F) // Latin Extended
+        || (cp >= 0x0370 && cp <= 0x052F) // Greek / Cyrillic
+}
+
+priv fn text_mirror_rtl_cp(cp: u32) -> u32 {
+    if cp == 40 { 41 } else if cp == 41 { 40 }      // ( <-> )
+    else if cp == 91 { 93 } else if cp == 93 { 91 } // [ <-> ]
+    else if cp == 123 { 125 } else if cp == 125 { 123 } // { <-> }
+    else if cp == 60 { 62 } else if cp == 62 { 60 } // < <-> >
+    else { cp }
+}
+
+pub fn text_has_rtl_chars(text: str) -> bool {
+    for ch in text.chars() {
+        let cp: u32 = ch
+        if text_is_rtl_cp(cp) {
+            return true
+        }
+    }
+    false
+}
+
+// Reorder logical Unicode text into left-to-right visual order for an RTL paragraph:
+// - Strong RTL runs reverse character order (with bracket mirroring)
+// - Embedded LTR / digit runs keep left-to-right character order (including spaces between LTR words)
+// - Top-level runs reverse so RTL flow progresses right-to-left
+pub fn reorder_rtl_visual(text: str) -> str {
+    let cps = decode_utf8_codepoints(text)
+    let n = cps.len()
+    if n == 0 {
+        return ""
+    }
+
+    // 0 = neutral, 1 = LTR, 2 = RTL
+    let dir = Vec.filled<u8>(n, 0u8)
+    for i in 0..n {
+        if text_is_rtl_cp(cps[i]) {
+            dir[i] = 2u8
+        } else if text_is_ltr_cp(cps[i]) {
+            dir[i] = 1u8
+        }
+    }
+
+    // Resolve neutrals: neutrals strictly between two LTR chars become LTR; all others become RTL (paragraph base)
+    let i: u64 = 0
+    while i < n {
+        if dir[i] != 0u8 {
+            i += 1
+            continue
+        }
+        let j = i
+        while j < n && dir[j] == 0u8 {
+            j += 1
+        }
+        let prev_is_ltr = i > 0 && dir[i - 1] == 1u8
+        let next_is_ltr = j < n && dir[j] == 1u8
+        let resolved: u8 = if prev_is_ltr && next_is_ltr { 1u8 } else { 2u8 }
+        for k in i..j {
+            dir[k] = resolved
+        }
+        i = j
+    }
+
+    // Group into contiguous same-direction runs
+    let run_starts: Vec<u64> = []
+    let run_ends: Vec<u64> = []
+    let run_dirs: Vec<u8> = []
+    let pos: u64 = 0
+    while pos < n {
+        let d = dir[pos]
+        let end = pos + 1
+        while end < n && dir[end] == d {
+            end += 1
+        }
+        run_starts.push(pos)
+        run_ends.push(end)
+        run_dirs.push(d)
+        pos = end
+    }
+
+    // Emit runs in reverse order (RTL base direction); within each RTL run reverse chars & mirror brackets
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let r = run_starts.len()
+    while r > 0 {
+        r -= 1
+        let rs = run_starts[r]
+        let re = run_ends[r]
+        if run_dirs[r] == 1u8 {
+            for k in rs..re {
+                let _ = out.push_scalar(cps[k])
+            }
+        } else {
+            let k = re
+            while k > rs {
+                k -= 1
+                let _ = out.push_scalar(text_mirror_rtl_cp(cps[k]))
             }
         }
     }
@@ -533,7 +775,7 @@ pub fn wrap_text(
     max_width: f64,
     style: ComputedStyle,
 ) -> Vec<WrappedLine> {
-    let transformed = transform_text(text, style.text_transform)
+    let transformed = transform_text_lang(text, style.text_transform, style.lang)
     let normalized = collapse_whitespace(transformed, style.white_space)
     let cps = decode_utf8_codepoints(normalized)
     let lines: Vec<WrappedLine> = []
@@ -593,7 +835,7 @@ pub fn align_line_x(container_x: f64, max_width: f64, line_width: f64, align: Te
 // List Marker Formatting (disc, circle, square, decimal, alpha, roman)
 // ============================================================================
 
-priv fn text_format_alpha(index: u32, upper: bool) -> str {
+priv fn text_format_alpha_bare(index: u32, upper: bool) -> str {
     let n = if index == 0 { 1u32 } else { index }
     let rev: Vec<u8> = []
     let base: u8 = if upper { 65 } else { 97 }
@@ -602,19 +844,18 @@ priv fn text_format_alpha(index: u32, upper: bool) -> str {
         rev.push(base + (n % 26).to_u8())
         n = n / 26
     }
-    let out = std.bytes.Bytes.with_capacity(rev.len() + 2)
+    let out = std.bytes.Bytes.with_capacity(rev.len())
     let k = rev.len()
     while k > 0 {
         k -= 1
         out.push_byte(rev[k])
     }
-    out.push_str(". ")
     out.into_str_lossy()
 }
 
-priv fn text_format_roman(index: u32, upper: bool) -> str {
+priv fn text_format_roman_bare(index: u32, upper: bool) -> str {
     if index == 0 || index >= 4000 {
-        return "${std.text.show(index)}. "
+        return std.text.show(index)
     }
     let vals: [u32; 13] = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
     let syms_u: [str; 13] = ["M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"]
@@ -628,28 +869,71 @@ priv fn text_format_roman(index: u32, upper: bool) -> str {
             n -= v
         }
     }
-    out.push_str(". ")
     out.into_str_lossy()
 }
 
-pub fn format_list_marker(style_type: ListStyleType, index: u32) -> str {
-    let idx = if index == 0 { 1u32 } else { index }
+// Format a signed counter value (for CSS counter()/counters() without trailing ". ")
+pub fn format_counter_value(style_type: ListStyleType, index: i32) -> str {
+    match style_type {
+        ListStyleType.None => ""
+        ListStyleType.Disc => "•"
+        ListStyleType.Circle => "◦"
+        ListStyleType.Square => "▪"
+        ListStyleType.Decimal => std.text.show(index)
+        ListStyleType.LowerAlpha => {
+            if index <= 0 { std.text.show(index) } else { text_format_alpha_bare(index.to_u32(), false) }
+        }
+        ListStyleType.UpperAlpha => {
+            if index <= 0 { std.text.show(index) } else { text_format_alpha_bare(index.to_u32(), true) }
+        }
+        ListStyleType.LowerRoman => {
+            if index <= 0 { std.text.show(index) } else { text_format_roman_bare(index.to_u32(), false) }
+        }
+        ListStyleType.UpperRoman => {
+            if index <= 0 { std.text.show(index) } else { text_format_roman_bare(index.to_u32(), true) }
+        }
+    }
+}
+
+// Signed list marker formatter supporting ol[reversed], 0, and negative values (CSS Counter Styles L3)
+pub fn format_list_marker_signed(style_type: ListStyleType, index: i32) -> str {
     match style_type {
         ListStyleType.None => ""
         ListStyleType.Disc => "• "
         ListStyleType.Circle => "◦ "
         ListStyleType.Square => "▪ "
-        ListStyleType.Decimal => "${std.text.show(idx)}. "
-        ListStyleType.LowerAlpha => text_format_alpha(idx, false)
-        ListStyleType.UpperAlpha => text_format_alpha(idx, true)
-        ListStyleType.LowerRoman => text_format_roman(idx, false)
-        ListStyleType.UpperRoman => text_format_roman(idx, true)
+        _ => "${format_counter_value(style_type, index)}. "
     }
 }
 
+pub fn format_list_marker(style_type: ListStyleType, index: u32) -> str {
+    let idx = if index == 0 { 1u32 } else { index }
+    format_list_marker_signed(style_type, idx.to_i32())
+}
+
 // ============================================================================
-// Text Decoration Lines (underline, line-through, overline)
+// Text Decoration Lines (underline, line-through, overline, color/style/thickness)
 // ============================================================================
+
+priv fn text_push_decoration_cmd(
+    mut cmds: Vec<DrawCommand>,
+    x1: f64,
+    y: f64,
+    x2: f64,
+    color: Color,
+    thickness: f64,
+    dec_style: TextDecorationStyle,
+) {
+    if dec_style == TextDecorationStyle.Solid {
+        cmds.push(DrawCommand.DrawLine {
+            x1, y1: y, x2, y2: y, color, width: thickness, style: BorderStyle.Solid
+        })
+    } else {
+        cmds.push(DrawCommand.DrawTextDecoration {
+            x1, y1: y, x2, y2: y, color, width: thickness, style: dec_style
+        })
+    }
+}
 
 pub fn build_text_decoration_commands(
     run: TextRun,
@@ -657,7 +941,8 @@ pub fn build_text_decoration_commands(
     metrics: FontMetrics,
 ) -> Vec<DrawCommand> {
     let cmds: Vec<DrawCommand> = []
-    if run.width <= 0.0 || run.color.is_transparent() {
+    let dec_color = style.text_decoration_color ?? run.color
+    if run.width <= 0.0 || dec_color.is_transparent() {
         return cmds
     }
     let upem = if metrics.units_per_em > 0 { metrics.units_per_em.to_f64() } else { 1000.0 }
@@ -667,27 +952,26 @@ pub fn build_text_decoration_commands(
     } else {
         asc_pt * 0.55
     }
-    let thickness = std.f64.max(0.5, run.font_size * 0.065)
+    let thickness = if style.text_decoration_thickness > 0.0 {
+        style.text_decoration_thickness
+    } else {
+        std.f64.max(0.5, run.font_size * 0.065)
+    }
+    let dec_style = style.text_decoration_style
     let x1 = run.x
     let x2 = run.x + run.width
 
     if style.text_underline {
         let uy = run.y + run.font_size * 0.14
-        cmds.push(DrawCommand.DrawLine {
-            x1, y1: uy, x2, y2: uy, color: run.color, width: thickness, style: BorderStyle.Solid
-        })
+        text_push_decoration_cmd(mut cmds, x1, uy, x2, dec_color, thickness, dec_style)
     }
     if style.text_line_through {
         let ly = run.y - xh_pt * 0.55
-        cmds.push(DrawCommand.DrawLine {
-            x1, y1: ly, x2, y2: ly, color: run.color, width: thickness, style: BorderStyle.Solid
-        })
+        text_push_decoration_cmd(mut cmds, x1, ly, x2, dec_color, thickness, dec_style)
     }
     if style.text_overline {
         let oy = run.y - asc_pt * 0.96
-        cmds.push(DrawCommand.DrawLine {
-            x1, y1: oy, x2, y2: oy, color: run.color, width: thickness, style: BorderStyle.Solid
-        })
+        text_push_decoration_cmd(mut cmds, x1, oy, x2, dec_color, thickness, dec_style)
     }
     cmds
 }

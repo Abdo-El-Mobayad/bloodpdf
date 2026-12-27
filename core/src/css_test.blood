@@ -415,3 +415,1171 @@ test "html and css performance on 500-row table" {
     assert tr_seen == 501
     assert checked_even
 }
+
+priv fn css_find_id(tree: DomTree, id_val: str) -> u32 {
+    for n in tree.nodes {
+        if n.kind == NodeKind.Element && n.get_attr("id") == .Some(id_val.clone()) {
+            return n.id
+        }
+    }
+    0
+}
+
+test "css3 all combinators descendant child adjacent and general sibling" {
+    let html = """
+        <section id="sec">
+            <div id="wrap">
+                <h3 id="h">Header</h3>
+                <!-- comment between siblings -->
+                <p id="p1">First</p>
+                <span id="sp">Mid</span>
+                <p id="p2">Second</p>
+                <div id="inner"><p id="deep">Deep</p></div>
+            </div>
+        </section>
+    """
+    let tree = parse_html(html)
+    let h_id = css_find_id(tree, "h")
+    let p1_id = css_find_id(tree, "p1")
+    let p2_id = css_find_id(tree, "p2")
+    let deep_id = css_find_id(tree, "deep")
+
+    // Descendant combinator matches both direct child and deep grandchild
+    assert matches_selector(tree, p1_id, "section p")
+    assert matches_selector(tree, deep_id, "section p")
+    // Child combinator matches direct child only
+    assert matches_selector(tree, p1_id, "div#wrap > p")
+    assert !matches_selector(tree, deep_id, "div#wrap > p")
+    assert matches_selector(tree, deep_id, "section > div > div > p")
+    // Adjacent sibling skips comment/text nodes, rejects non-adjacent
+    assert matches_selector(tree, p1_id, "h3 + p")
+    assert !matches_selector(tree, p2_id, "h3 + p")
+    assert matches_selector(tree, p2_id, "span + p")
+    // General sibling matches any following sibling, never preceding
+    assert matches_selector(tree, p1_id, "h3 ~ p")
+    assert matches_selector(tree, p2_id, "h3 ~ p")
+    assert !matches_selector(tree, h_id, "p ~ h3")
+    assert matches_selector(tree, p2_id, "section > div h3 + p ~ p")
+}
+
+test "css3 all seven attribute selector operators and case insensitive flag" {
+    let html = """
+        <div>
+            <a id="a1" lang="en-US" data-tags="alpha beta gamma" data-path="/docs/report.pdf" data-code="INV-2026">A1</a>
+            <a id="a2" lang="en" data-tags="alphabet" data-path="/img/logo.png">A2</a>
+            <a id="a3" lang="english">A3</a>
+        </div>
+    """
+    let tree = parse_html(html)
+    let a1 = css_find_id(tree, "a1")
+    let a2 = css_find_id(tree, "a2")
+    let a3 = css_find_id(tree, "a3")
+
+    // 1. [a] existence
+    assert matches_selector(tree, a1, "[data-code]")
+    assert !matches_selector(tree, a2, "[data-code]")
+    // 2. [a=v] exact match + case-insensitive flag
+    assert matches_selector(tree, a1, "[data-code='INV-2026']")
+    assert !matches_selector(tree, a1, "[data-code='inv-2026']")
+    assert matches_selector(tree, a1, "[data-code='inv-2026' i]")
+    // 3. [a~=v] whitespace-separated word
+    assert matches_selector(tree, a1, "[data-tags~='alpha']")
+    assert matches_selector(tree, a1, "[data-tags~='beta']")
+    assert !matches_selector(tree, a2, "[data-tags~='alpha']")
+    // 4. [a|=v] exact or dash-prefixed
+    assert matches_selector(tree, a1, "[lang|='en']")
+    assert matches_selector(tree, a2, "[lang|='en']")
+    assert !matches_selector(tree, a3, "[lang|='en']")
+    // 5. [a^=v] prefix
+    assert matches_selector(tree, a1, "[data-path^='/docs/']")
+    assert !matches_selector(tree, a2, "[data-path^='/docs/']")
+    // 6. [a$=v] suffix
+    assert matches_selector(tree, a1, "[data-path$='.pdf']")
+    assert !matches_selector(tree, a2, "[data-path$='.pdf']")
+    // 7. [a*=v] substring
+    assert matches_selector(tree, a1, "[data-path*='report']")
+    assert !matches_selector(tree, a2, "[data-path*='report']")
+}
+
+test "css3 pseudo classes nth-child formulas not is where root empty and type pseudos" {
+    let html = """
+        <html id="root">
+        <body>
+            <ul id="list">
+                <li id="i1" class="a">1</li>
+                <li id="i2">2</li>
+                <li id="i3" class="b">3</li>
+                <li id="i4">4</li>
+                <li id="i5">5</li>
+                <li id="i6">6</li>
+            </ul>
+            <div id="box">
+                <span id="only-span">S</span>
+                <p id="p-empty"></p>
+                <p id="p-comment"><!-- only comment --></p>
+                <a id="lnk" href="https://example.com">link</a>
+            </div>
+            <div id="solo-wrap"><em id="solo">Only</em></div>
+        </body>
+        </html>
+    """
+    let tree = parse_html(html)
+    let i1 = css_find_id(tree, "i1")
+    let i2 = css_find_id(tree, "i2")
+    let i3 = css_find_id(tree, "i3")
+    let i4 = css_find_id(tree, "i4")
+    let i5 = css_find_id(tree, "i5")
+    let i6 = css_find_id(tree, "i6")
+
+    assert matches_selector(tree, css_find_id(tree, "root"), ":root")
+    assert !matches_selector(tree, i1, ":root")
+
+    // :first-child, :last-child, :only-child
+    assert matches_selector(tree, i1, "li:first-child")
+    assert !matches_selector(tree, i2, "li:first-child")
+    assert matches_selector(tree, i6, "li:last-child")
+    assert matches_selector(tree, css_find_id(tree, "solo"), "em:only-child")
+    assert !matches_selector(tree, i1, "li:only-child")
+
+    // :nth-child(odd | even | 2n+1 | 3n | -n+2 | 4)
+    assert matches_selector(tree, i1, "li:nth-child(odd)")
+    assert !matches_selector(tree, i2, "li:nth-child(odd)")
+    assert matches_selector(tree, i2, "li:nth-child(even)")
+    assert matches_selector(tree, i5, "li:nth-child(2n+1)")
+    assert matches_selector(tree, i3, "li:nth-child(3n)")
+    assert matches_selector(tree, i6, "li:nth-child(3n)")
+    assert !matches_selector(tree, i4, "li:nth-child(3n)")
+    assert matches_selector(tree, i1, "li:nth-child(-n+2)")
+    assert matches_selector(tree, i2, "li:nth-child(-n+2)")
+    assert !matches_selector(tree, i3, "li:nth-child(-n+2)")
+    assert matches_selector(tree, i4, "li:nth-child(4)")
+    assert !matches_selector(tree, i3, "li:nth-child(4)")
+    assert matches_selector(tree, i5, "li:nth-last-child(2)")
+
+    // :not, :is, :where, :empty, :link, :first-of-type, :last-of-type
+    assert matches_selector(tree, i2, "li:not(.a):not(.b)")
+    assert !matches_selector(tree, i1, "li:not(.a)")
+    assert matches_selector(tree, i1, ":is(.a, .b)")
+    assert matches_selector(tree, i3, ":where(.a, .b)")
+    assert matches_selector(tree, css_find_id(tree, "p-empty"), ":empty")
+    assert matches_selector(tree, css_find_id(tree, "p-comment"), ":empty")
+    assert !matches_selector(tree, css_find_id(tree, "only-span"), ":empty")
+    assert matches_selector(tree, css_find_id(tree, "lnk"), ":link")
+    assert matches_selector(tree, css_find_id(tree, "p-empty"), "p:first-of-type")
+    assert matches_selector(tree, css_find_id(tree, "p-comment"), "p:last-of-type")
+}
+
+test "css3 pseudo elements before and after content strings attr hex escapes and none" {
+    let html = """
+        <div id="badge" data-code="VIP">Member</div>
+        <div id="suppressed">Plain</div>
+    """
+    let css = """
+        #badge { color: #e11d48; }
+        #badge::before { content: "\\2022  [" attr(data-code) "] "; font-weight: bold; }
+        #badge::after { content: " !"; font-style: italic; }
+        #suppressed::before { content: none; }
+        #suppressed::after { content: normal; }
+    """
+    let tree = parse_html(html)
+    let sheet = parse_stylesheet(css)
+    let st = compute_styles(tree, sheet, PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let badge_id = css_find_id(tree, "badge")
+    let sup_id = css_find_id(tree, "suppressed")
+
+    assert st.before_styles[badge_id.to_u64()] is .Some(_)
+    if st.before_styles[badge_id.to_u64()] is .Some(bs) {
+        assert bs.has_content
+        assert bs.content.len() == 3
+        assert bs.color == Color.rgb(225, 29, 72)
+        assert bs.font_weight == 700
+        if bs.content[0] is ContentToken.Text { value } {
+            assert value.contains("•")
+        } else {
+            assert false
+        }
+    }
+    assert st.after_styles[badge_id.to_u64()] is .Some(_)
+    if st.after_styles[badge_id.to_u64()] is .Some(af) {
+        assert af.has_content && af.font_style == FontStyle.Italic
+    }
+    // content: none / normal must not generate pseudo-element styles
+    assert st.before_styles[sup_id.to_u64()] is .None
+    assert st.after_styles[sup_id.to_u64()] is .None
+}
+
+test "css3 specificity calculation source order important and inline precedence" {
+    assert selector_specificity("*") == Specificity { a: 0, b: 0, c: 0 }
+    assert selector_specificity("div p") == Specificity { a: 0, b: 0, c: 2 }
+    assert selector_specificity(".a.b[data-x]:first-child") == Specificity { a: 0, b: 4, c: 0 }
+    assert selector_specificity("#nav > ul li.active::after") == Specificity { a: 1, b: 1, c: 3 }
+    assert selector_specificity(":where(#nav, .big)") == Specificity { a: 0, b: 0, c: 0 }
+    assert selector_specificity(":is(#nav, .big)") == Specificity { a: 1, b: 0, c: 0 }
+    assert selector_specificity("p:not(.lead)") == Specificity { a: 0, b: 1, c: 1 }
+
+    let html = """
+        <p id="t1" class="c1 c2">Source order</p>
+        <p id="t2" class="imp" style="color: #0000ff;">Author important beats inline</p>
+        <p id="t3" class="imp" style="color: #00ff00 !important;">Inline important beats author important</p>
+    """
+    let css = """
+        p.c1 { color: #111111; }
+        p.c2 { color: #222222; }
+        .imp { color: #ff0000 !important; }
+    """
+    let tree = parse_html(html)
+    let st = compute_styles(tree, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    assert st.styles[css_find_id(tree, "t1").to_u64()].color == Color.rgb(34, 34, 34)
+    assert st.styles[css_find_id(tree, "t2").to_u64()].color == Color.rgb(255, 0, 0)
+    assert st.styles[css_find_id(tree, "t3").to_u64()].color == Color.rgb(0, 255, 0)
+}
+
+test "css3 inheritance vs non inherited properties and explicit inherit" {
+    let html = """
+        <div id="parent">
+            <span id="child">Text</span>
+            <span id="reset" class="override">Override then inherit</span>
+        </div>
+    """
+    let css = """
+        #parent {
+            color: #0ea5e9;
+            font-size: 16pt;
+            font-weight: 700;
+            font-style: italic;
+            text-align: right;
+            letter-spacing: 1.5pt;
+            background-color: #fef08a;
+            padding: 12pt;
+            border: 2pt solid #000000;
+            opacity: 0.5;
+        }
+        .override { color: #ff0000; }
+        #reset { color: inherit; }
+    """
+    let tree = parse_html(html)
+    let st = compute_styles(tree, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let child = st.styles[css_find_id(tree, "child").to_u64()].clone()
+    let reset = st.styles[css_find_id(tree, "reset").to_u64()].clone()
+
+    // Inherited properties flow down
+    assert child.color == Color.rgb(14, 165, 233)
+    assert css_test_approx(child.font_size, 16.0)
+    assert child.font_weight == 700
+    assert child.font_style == FontStyle.Italic
+    assert child.text_align == TextAlign.Right
+    assert css_test_approx(child.letter_spacing, 1.5)
+    // Non-inherited properties remain at initial values
+    assert child.background_color == Color.transparent()
+    assert css_test_approx(child.padding_top.resolve(0.0), 0.0)
+    assert child.border_top.style == BorderStyle.None
+    assert css_test_approx(child.opacity, 1.0)
+    // Explicit inherit overrides lower-specificity color
+    assert reset.color == Color.rgb(14, 165, 233)
+}
+
+test "css3 custom properties inheritance nested fallbacks and cyclic termination" {
+    let props: Map<str, str> = Map.new()
+    props.insert("--x", "var(--y)")
+    props.insert("--y", "var(--z)")
+    props.insert("--z", "var(--x)")
+    props.insert("--self", "var(--self)")
+    props.insert("--chain", "var(--leaf)")
+    props.insert("--leaf", "#10b981")
+
+    assert resolve_var_refs("var(--chain)", props) == "#10b981"
+    assert resolve_var_refs("var(--nope, var(--still-nope, #dc2626))", props) == "#dc2626"
+    // Cyclic variables terminate safely without infinite recursion
+    let cyc3 = resolve_var_refs("var(--x)", props)
+    let cyc1 = resolve_var_refs("var(--self)", props)
+    assert cyc3.len() < 64 && cyc1.len() < 64
+
+    // Full DOM inheritance + override + cyclic declarations inside compute_styles
+    let html = """
+        <html id="r">
+        <body>
+            <div id="outer">
+                <div id="mid">
+                    <span id="leaf">ok</span>
+                </div>
+            </div>
+        </body>
+        </html>
+    """
+    let css = """
+        :root {
+            --fg: #1e293b;
+            --a: var(--b);
+            --b: var(--a);
+        }
+        #mid { --fg: #7c3aed; }
+        #outer { color: var(--fg); }
+        #leaf {
+            color: var(--fg);
+            background-color: var(--undef, var(--also-undef, #f1f5f9));
+            border-color: var(--a);
+        }
+    """
+    let tree = parse_html(html)
+    let st = compute_styles(tree, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    assert st.styles[css_find_id(tree, "outer").to_u64()].color == Color.rgb(30, 41, 59)
+    assert st.styles[css_find_id(tree, "leaf").to_u64()].color == Color.rgb(124, 58, 237)
+    assert st.styles[css_find_id(tree, "leaf").to_u64()].background_color == Color.rgb(241, 245, 249)
+}
+
+test "css3 calc arithmetic mixed units parentheses and division by zero safety" {
+    // Mixed units: 1in (72pt) + 25.4mm (72pt) - 2.54cm (72pt) + 16px (12pt) + 1em (10pt) + 1rem (12pt) + 10vw (50pt) + 10vh (80pt)
+    let expr = "calc(1in + 25.4mm - 2.54cm + 16px + 1em + 1rem + 10vw + 10vh)"
+    let r1 = parse_calc_expr(expr, 10.0, 12.0, 500.0, 800.0)
+    assert r1 is .Some(_)
+    if r1 is .Some(l) {
+        // 72 + 72 - 72 + 12 + 10 + 12 + 50 + 80 = 236pt
+        assert css_test_approx(l.resolve(0.0), 236.0)
+    }
+
+    // Precedence, unary minus, nested calc, and % combination
+    let r2 = parse_calc_expr("calc(2 * (50% - calc(10pt + 2pt)) + 4pt)", 12.0, 12.0, 500.0, 800.0)
+    assert r2 is .Some(_)
+    if r2 is .Some(l) {
+        // 100% - 20pt on base 200 -> 180pt
+        assert css_test_approx(l.resolve(200.0), 180.0)
+    }
+
+    // Division by zero and invalid unit algebra return .None cleanly (no trap/NaN)
+    assert parse_calc_expr("calc(100px / 0)", 12.0, 12.0, 600.0, 800.0) is .None
+    assert parse_calc_expr("calc(100px / (4 - 4))", 12.0, 12.0, 600.0, 800.0) is .None
+    assert parse_calc_expr("calc(10px * 10px)", 12.0, 12.0, 600.0, 800.0) is .None
+    assert parse_calc_expr("calc(100% / 2px)", 12.0, 12.0, 600.0, 800.0) is .None
+    assert parse_calc_expr("calc()", 12.0, 12.0, 600.0, 800.0) is .None
+}
+
+test "css3 media print vs screen all not screen and bare media features" {
+    let html = "<div id=\"a\"></div><div id=\"b\"></div><div id=\"c\"></div><div id=\"d\"></div><div id=\"e\"></div>"
+    let css = """
+        @media screen { #a { color: #ff0000; } }
+        @media print { #b { color: #00ff00; } }
+        @media all { #c { color: #0000ff; } }
+        @media not screen { #d { color: #ff00ff; } }
+        @media screen, print { #e { color: #00ffff; } }
+    """
+    let tree = parse_html(html)
+    let st = compute_styles(tree, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    assert st.styles[css_find_id(tree, "a").to_u64()].color == Color.black()
+    assert st.styles[css_find_id(tree, "b").to_u64()].color == Color.rgb(0, 255, 0)
+    assert st.styles[css_find_id(tree, "c").to_u64()].color == Color.rgb(0, 0, 255)
+    assert st.styles[css_find_id(tree, "d").to_u64()].color == Color.rgb(255, 0, 255)
+    assert st.styles[css_find_id(tree, "e").to_u64()].color == Color.rgb(0, 255, 255)
+}
+
+test "css3 at-page first left right and all six margin boxes with counters" {
+    let css = """
+        @page {
+            size: letter;
+            margin: 20mm 15mm 25mm 10mm;
+            background: #ffffff;
+            @top-left { content: "TL"; }
+            @top-center { content: "TC"; }
+            @top-right { content: "TR"; }
+            @bottom-left { content: "BL"; }
+            @bottom-center { content: counter(page) "/" counter(pages); }
+            @bottom-right { content: "BR"; }
+        }
+        @page :first { margin-top: 5mm; }
+        @page :right { margin-left: 30mm; }
+        @page :left { margin-right: 30mm; }
+    """
+    let sheet = parse_stylesheet(css)
+    // Page 0: right + first
+    let p0 = resolve_page_style(sheet, 0, PAGE_A4_WIDTH, PAGE_A4_HEIGHT, 36.0, 36.0, 36.0, 36.0, false)
+    assert css_test_approx(p0.width, PAGE_LETTER_WIDTH)
+    assert css_test_approx(p0.height, PAGE_LETTER_HEIGHT)
+    assert css_test_approx(p0.margin_top, 14.17)   // 5mm from :first
+    assert css_test_approx(p0.margin_left, 85.04)  // 30mm from :right
+    assert p0.background == .Some(Color.white())
+    assert p0.margin_boxes.len() == 6
+
+    // Verify all 6 margin boxes present and bottom-center has counter(page) + "/" + counter(pages)
+    let saw_bc = false
+    for mb in p0.margin_boxes {
+        if mb.kind == MarginBoxKind.BottomCenter {
+            saw_bc = mb.content.len() == 3
+                && (mb.content[0] is ContentToken.CounterPage)
+                && (mb.content[2] is ContentToken.CounterPages)
+        }
+    }
+    assert saw_bc
+
+    // Page 1: left (even 1-based page)
+    let p1 = resolve_page_style(sheet, 1, PAGE_A4_WIDTH, PAGE_A4_HEIGHT, 36.0, 36.0, 36.0, 36.0, false)
+    assert css_test_approx(p1.margin_top, 56.69)   // 20mm from @page
+    assert css_test_approx(p1.margin_right, 85.04) // 30mm from :left
+
+    // Page 2: right (not :first)
+    let p2 = resolve_page_style(sheet, 2, PAGE_A4_WIDTH, PAGE_A4_HEIGHT, 36.0, 36.0, 36.0, 36.0, false)
+    assert css_test_approx(p2.margin_top, 56.69)
+    assert css_test_approx(p2.margin_left, 85.04)
+}
+
+test "css3 font-face data uri parsing and ignoring remote urls" {
+    let css = """
+        @font-face {
+            font-family: 'CustomSans';
+            font-weight: 400;
+            font-style: normal;
+            src: url('data:font/ttf;base64,AAAA') format('truetype');
+        }
+        @font-face {
+            font-family: "CustomSans";
+            font-weight: bold;
+            font-style: italic;
+            src: url(https://cdn.example.com/blocked.woff2), url("data:font/otf;base64,BBBB");
+        }
+        @font-face {
+            font-family: RemoteOnly;
+            src: url("https://cdn.example.com/never-fetched.ttf");
+        }
+    """
+    let sheet = parse_stylesheet(css)
+    assert sheet.font_faces.len() == 3
+    assert sheet.font_faces[0].family == "CustomSans"
+    assert sheet.font_faces[0].weight == 400
+    assert sheet.font_faces[0].src_data_uri == "data:font/ttf;base64,AAAA"
+    assert sheet.font_faces[1].weight == 700
+    assert sheet.font_faces[1].style == FontStyle.Italic
+    assert sheet.font_faces[1].src_data_uri == "data:font/otf;base64,BBBB"
+    assert sheet.font_faces[2].src_data_uri == ""
+}
+
+test "css3 colors all formats invalid inputs currentColor and gradient directions" {
+    assert parse_color("#abc") == .Some(Color.rgb(170, 187, 204))
+    assert parse_color("#abcd") == .Some(Color.rgba(170, 187, 204, 221))
+    assert parse_color("#00ff88") == .Some(Color.rgb(0, 255, 136))
+    assert parse_color("#00ff8840") == .Some(Color.rgba(0, 255, 136, 64))
+    assert parse_color("#12") is .None
+    assert parse_color("#zzzzzz") is .None
+    assert parse_color("rgb(100%, 50%, 0%)") == .Some(Color.rgb(255, 128, 0))
+    assert parse_color("hsl(0, 0%, 50%)") == .Some(Color.rgb(128, 128, 128))
+    assert parse_color("hsl(-120deg, 100%, 50%)") == .Some(Color.rgb(0, 0, 255))
+    assert parse_color("hsl(0.5turn, 100%, 50%)") == .Some(Color.rgb(0, 255, 255))
+    assert parse_color("darkslategray") == .Some(Color.rgb(47, 79, 79))
+    assert parse_color("notacolor") is .None
+
+    // Gradient directions & auto-interpolated middle stop
+    let g_top = parse_linear_gradient("linear-gradient(to top, #000, #888, #fff)")
+    assert g_top is .Some(_)
+    if g_top is .Some(g) {
+        assert css_test_approx(g.angle_deg, 0.0)
+        assert g.stops.len() == 3
+        assert css_test_approx(g.stops[1].offset, 0.5)
+    }
+    let g_bl = parse_linear_gradient("linear-gradient(to bottom left, red, blue)")
+    assert g_bl is .Some(_)
+    if g_bl is .Some(g) {
+        assert css_test_approx(g.angle_deg, 225.0)
+    }
+    let g_turn = parse_linear_gradient("linear-gradient(0.25turn, red, blue)")
+    assert g_turn is .Some(_)
+    if g_turn is .Some(g) {
+        assert css_test_approx(g.angle_deg, 90.0)
+    }
+}
+
+test "css3 shorthands margin padding border radius flex gap font and background" {
+    let html = """
+        <div id="s1"></div>
+        <div id="s2"></div>
+        <div id="s3"></div>
+    """
+    let css = """
+        #s1 {
+            margin: 10pt 20pt 30pt;
+            padding: 4pt 8pt 12pt 16pt;
+            border: 2pt dashed #dc2626;
+            border-radius: 50%;
+            flex: 2 0 100pt;
+            gap: 10pt;
+            background: linear-gradient(90deg, #000, #fff) #112233;
+        }
+        #s2 {
+            font: italic 700 14pt/1.5 "Inter", sans-serif;
+            font-size: 20pt;
+            flex: none;
+        }
+        #s3 {
+            border-radius: 2pt 4pt 6pt 8pt / 10pt;
+            flex: auto;
+            background: none;
+        }
+    """
+    let tree = parse_html(html)
+    let st = compute_styles(tree, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let s1 = st.styles[css_find_id(tree, "s1").to_u64()].clone()
+    let s2 = st.styles[css_find_id(tree, "s2").to_u64()].clone()
+    let s3 = st.styles[css_find_id(tree, "s3").to_u64()].clone()
+
+    assert css_test_approx(s1.margin_top.resolve(0.0), 10.0)
+    assert css_test_approx(s1.margin_right.resolve(0.0), 20.0)
+    assert css_test_approx(s1.margin_bottom.resolve(0.0), 30.0)
+    assert css_test_approx(s1.margin_left.resolve(0.0), 20.0)
+    assert css_test_approx(s1.padding_top.resolve(0.0), 4.0)
+    assert css_test_approx(s1.padding_left.resolve(0.0), 16.0)
+    assert s1.border_top.style == BorderStyle.Dashed && css_test_approx(s1.border_top.width, 2.0)
+    assert s1.border_radius.has_pct() && css_test_approx(s1.border_radius.tl, 50.0)
+    assert css_test_approx(s1.flex_grow, 2.0) && css_test_approx(s1.flex_shrink, 0.0)
+    assert css_test_approx(s1.flex_basis.resolve(0.0), 100.0)
+    assert css_test_approx(s1.row_gap, 10.0) && css_test_approx(s1.column_gap, 10.0)
+    assert s1.background_gradient is .Some(_)
+    assert s1.background_color == Color.rgb(17, 34, 51)
+
+    // font-size after font shorthand must win in cascade!
+    assert s2.font_style == FontStyle.Italic && s2.font_weight == 700
+    assert css_test_approx(s2.font_size, 20.0)
+    assert css_test_approx(s2.flex_grow, 0.0) && css_test_approx(s2.flex_shrink, 0.0)
+
+    assert css_test_approx(s3.border_radius.tl, 2.0) && css_test_approx(s3.border_radius.bl, 8.0)
+    assert css_test_approx(s3.flex_grow, 1.0) && css_test_approx(s3.flex_shrink, 1.0)
+    assert s3.background_color == Color.transparent() && s3.background_gradient is .None
+}
+
+test "css3 malformed css resilience comments inside strings and unclosed blocks" {
+    let css = """
+        /* leading comment */
+        div {}
+        .bad { color: ; width: boguspx; unknown-prop: 123; }
+        #ok::before { content: "/* not a comment } */"; }
+        #ok { /* inline comment */ color: #059669; }
+        .unclosed { color: #ff0000; /* unclosed comment at eof
+    """
+    let html = "<div id=\"ok\">Good</div>"
+    let tree = parse_html(html)
+    let st = compute_styles(tree, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let ok_id = css_find_id(tree, "ok")
+    assert st.styles[ok_id.to_u64()].color == Color.rgb(5, 150, 105)
+    assert st.before_styles[ok_id.to_u64()] is .Some(_)
+    if st.before_styles[ok_id.to_u64()] is .Some(bs) {
+        if bs.content[0] is ContentToken.Text { value } {
+            assert value == "/* not a comment } */"
+        } else {
+            assert false
+        }
+    }
+}
+
+test "css3 merge stylesheets preserves cascade order page rules and font faces" {
+    let s1 = parse_stylesheet("""
+        @page { margin: 10mm; }
+        @font-face { font-family: "F1"; src: url("data:font/ttf;base64,AA=="); }
+        .x { color: #111111; font-weight: 700; }
+    """)
+    let s2 = parse_stylesheet("""
+        @page :first { margin-top: 5mm; }
+        @font-face { font-family: "F2"; src: url("data:font/ttf;base64,BB=="); }
+        .x { color: #222222; }
+    """)
+    let merged = merge_stylesheets([s1, s2])
+    assert merged.page_rules.len() == 2
+    assert merged.font_faces.len() == 2
+
+    let dom = parse_html("<div id=\"x\" class=\"x\">Hi</div>")
+    let st = compute_styles(dom, merged, PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let cs = st.styles[css_find_id(dom, "x").to_u64()].clone()
+    assert cs.color == Color.rgb(34, 34, 34)
+    assert cs.font_weight == 700
+}
+
+test "css3 rem root font size scaling and html presentational attributes" {
+    let html = """
+        <html>
+        <body>
+            <table id="t" width="400" bgcolor="#eeeeee" align="center">
+                <tr><td id="cell" width="50%">Data</td></tr>
+            </table>
+            <p id="rem-p">Scaled</p>
+        </body>
+        </html>
+    """
+    let css = """
+        html { font-size: 10pt; }
+        #rem-p { padding-left: 2.5rem; font-size: 1.5rem; }
+    """
+    let tree = parse_html(html)
+    let st = compute_styles(tree, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let tbl = st.styles[css_find_id(tree, "t").to_u64()].clone()
+    let cell = st.styles[css_find_id(tree, "cell").to_u64()].clone()
+    let remp = st.styles[css_find_id(tree, "rem-p").to_u64()].clone()
+
+    assert css_test_approx(tbl.width.resolve(0.0), 300.0) // 400px = 300pt
+    assert tbl.background_color == Color.rgb(238, 238, 238)
+    assert tbl.text_align == TextAlign.Center
+    assert cell.width.kind == LengthKind.Percent && css_test_approx(cell.width.pct, 50.0)
+    assert css_test_approx(remp.font_size, 15.0)
+    assert css_test_approx(remp.padding_left.resolve(0.0), 25.0)
+}
+
+test "css3 ua stylesheet semantic elements hidden details form controls and headings" {
+    let html = """
+        <html lang="tr">
+        <body>
+            <h1 id="h1">Title</h1>
+            <div id="hid" hidden>Hidden</div>
+            <input id="inhid" type="hidden" value="secret">
+            <input id="intxt" type="text" value="abc">
+            <details id="dclosed"><summary id="s1">More</summary><p id="dbody">Body</p></details>
+            <details id="dopen" open><summary>Open</summary><p id="dobody">Shown</p></details>
+            <mark id="mk">Hi</mark>
+            <abbr id="ab" title="HyperText">HTML</abbr>
+            <q id="qt">Quote</q>
+            <fieldset id="fs"><legend id="lg">Group</legend></fieldset>
+            <ol id="ol1" type="i" dir="rtl"><li>One</li></ol>
+        </body>
+        </html>
+    """
+    let tree = parse_html(html)
+    let st = compute_styles(tree, parse_stylesheet(""), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+
+    assert st.styles[css_find_id(tree, "h1").to_u64()].break_after == BreakValue.Avoid
+    assert st.styles[css_find_id(tree, "hid").to_u64()].display == Display.None
+    assert st.styles[css_find_id(tree, "inhid").to_u64()].display == Display.None
+    assert st.styles[css_find_id(tree, "intxt").to_u64()].display == Display.InlineBlock
+    assert st.styles[css_find_id(tree, "s1").to_u64()].display == Display.Block
+    assert st.styles[css_find_id(tree, "dbody").to_u64()].display == Display.None
+    assert st.styles[css_find_id(tree, "dobody").to_u64()].display == Display.Block
+    assert st.styles[css_find_id(tree, "mk").to_u64()].background_color == Color.rgb(254, 240, 138)
+    assert st.styles[css_find_id(tree, "ab").to_u64()].text_underline
+    assert st.styles[css_find_id(tree, "ab").to_u64()].text_decoration_style == TextDecorationStyle.Dotted
+    assert st.before_styles[css_find_id(tree, "qt").to_u64()] is .Some(_)
+    assert st.after_styles[css_find_id(tree, "qt").to_u64()] is .Some(_)
+    assert st.styles[css_find_id(tree, "fs").to_u64()].border_top.style == BorderStyle.Solid
+    assert st.styles[css_find_id(tree, "lg").to_u64()].display == Display.Block
+    assert st.styles[css_find_id(tree, "ol1").to_u64()].list_style_type == ListStyleType.LowerRoman
+    assert st.styles[css_find_id(tree, "ol1").to_u64()].direction == Direction.Rtl
+    assert st.styles[css_find_id(tree, "ol1").to_u64()].lang == "tr"
+}
+
+test "css3 selectors nth-last-of-type checked disabled enabled lang and escaped attrs" {
+    let html = """
+        <html lang="tr-TR">
+        <body>
+            <div id="d1"><p id="p1">1</p><span>s</span><p id="p2">2</p><p id="p3">3</p></div>
+            <input id="cb1" type="checkbox" checked>
+            <input id="cb2" type="checkbox" disabled>
+            <select><option id="op1" selected>A</option></select>
+            <div id="eq" data-q='say "hi"'>Q</div>
+            <div id="fr" lang="fr"><span id="frchild">Bonjour</span></div>
+        </body>
+        </html>
+    """
+    let tree = parse_html(html)
+    assert matches_selector(tree, css_find_id(tree, "p2"), "p:nth-last-of-type(2)")
+    assert !matches_selector(tree, css_find_id(tree, "p3"), "p:nth-last-of-type(2)")
+    assert matches_selector(tree, css_find_id(tree, "cb1"), "input:checked:enabled")
+    assert matches_selector(tree, css_find_id(tree, "cb2"), "input:disabled")
+    assert !matches_selector(tree, css_find_id(tree, "cb2"), "input:enabled")
+    assert matches_selector(tree, css_find_id(tree, "op1"), "option:checked")
+    assert matches_selector(tree, css_find_id(tree, "p1"), ":lang(tr)")
+    assert matches_selector(tree, css_find_id(tree, "frchild"), ":lang(fr)")
+    assert !matches_selector(tree, css_find_id(tree, "frchild"), ":lang(tr)")
+    assert matches_selector(tree, css_find_id(tree, "eq"), "[data-q=\"say \\\"hi\\\"\" s]")
+}
+
+test "css3 units ex ch lh rlh and math functions min max clamp" {
+    let ex = parse_length_value("2ex", 12.0, 12.0, 600.0, 800.0)
+    let ch = parse_length_value("4ch", 12.0, 12.0, 600.0, 800.0)
+    assert ex is .Some(_) && ch is .Some(_)
+    if ex is .Some(l) { assert css_test_approx(l.value, 12.0) }
+    if ch is .Some(l) { assert css_test_approx(l.value, 24.0) }
+
+    let mn = parse_length_value("min(100pt, 40px, 2in)", 12.0, 12.0, 600.0, 800.0)
+    assert mn is .Some(_)
+    if mn is .Some(l) { assert css_test_approx(l.value, 30.0) } // 40px = 30pt
+
+    let mx = parse_length_value("max(10pt, 32px, 5mm)", 12.0, 12.0, 600.0, 800.0)
+    assert mx is .Some(_)
+    if mx is .Some(l) { assert css_test_approx(l.value, 24.0) } // 32px = 24pt
+
+    let cl_lo = parse_length_value("clamp(10pt, 4pt, 30pt)", 12.0, 12.0, 600.0, 800.0)
+    let cl_mid = parse_length_value("clamp(10pt, 20pt, 30pt)", 12.0, 12.0, 600.0, 800.0)
+    let cl_hi = parse_length_value("clamp(10pt, 50pt, 30pt)", 12.0, 12.0, 600.0, 800.0)
+    if cl_lo is .Some(l) { assert css_test_approx(l.value, 10.0) } else { assert false }
+    if cl_mid is .Some(l) { assert css_test_approx(l.value, 20.0) } else { assert false }
+    if cl_hi is .Some(l) { assert css_test_approx(l.value, 30.0) } else { assert false }
+
+    // Nested inside calc()
+    let nested = parse_calc_expr("calc(10pt + clamp(4pt, 20px, 12pt))", 12.0, 12.0, 600.0, 800.0)
+    if nested is .Some(l) { assert css_test_approx(l.value, 22.0) } else { assert false }
+}
+
+test "css3 var forward references uppercase VAR and visited-set cycle fallback" {
+    let props: Map<str, str> = Map.new()
+    props.insert("--a", "var(--b)")
+    props.insert("--b", "var(--a)")
+    assert resolve_var_refs("var(--a, #2563eb)", props) == "#2563eb"
+    assert resolve_var_refs("var(--a)", props) == ""
+
+    let html = "<html><body><div id=\"box\">Test</div></body></html>"
+    let css = """
+        :root {
+            --primary: var(--brand);
+            --brand: #10b981;
+            --cyc1: var(--cyc2);
+            --cyc2: var(--cyc1);
+        }
+        #box {
+            color: VAR(--primary);
+            background-color: var(--cyc1, #f1f5f9);
+        }
+    """
+    let tree = parse_html(html)
+    let st = compute_styles(tree, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let box = st.styles[css_find_id(tree, "box").to_u64()].clone()
+    assert box.color == Color.rgb(16, 185, 129)
+    assert box.background_color == Color.rgb(241, 245, 249)
+}
+
+test "css3 repeating linear gradient radial gradient double stops and currentColor" {
+    let rlg = parse_linear_gradient("repeating-linear-gradient(45deg, #ff0000 0% 10%, #0000ff 10% 20%)")
+    assert rlg is .Some(_)
+    if rlg is .Some(g) {
+        assert g.repeating
+        assert css_test_approx(g.angle_deg, 45.0)
+        assert g.stops.len() == 4
+        assert css_test_approx(g.stops[1].offset, 0.1)
+        assert css_test_approx(g.stops[3].offset, 0.2)
+    }
+
+    let rg = parse_radial_gradient("radial-gradient(circle at 25% 75%, #ffffff, #000000)")
+    assert rg is .Some(_)
+    if rg is .Some(g) {
+        assert !g.repeating
+        assert css_test_approx(g.cx, 0.25) && css_test_approx(g.cy, 0.75)
+        assert g.stops.len() == 2
+    }
+
+    let rrg = parse_radial_gradient("repeating-radial-gradient(ellipse at top left, #ff0000 0%, #0000ff 25%)")
+    assert rrg is .Some(_)
+    if rrg is .Some(g) {
+        assert g.repeating
+        assert css_test_approx(g.cx, 0.0) && css_test_approx(g.cy, 0.0)
+    }
+
+    // color: currentColor inherits parent color, and gradient stop uses currentColor
+    let html = "<div id=\"p\"><div id=\"c\">X</div></div>"
+    let css = """
+        #p { color: #e11d48; }
+        #c { color: currentColor; background-image: radial-gradient(circle, #ffffff, currentColor); }
+    """
+    let tree = parse_html(html)
+    let st = compute_styles(tree, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let c = st.styles[css_find_id(tree, "c").to_u64()].clone()
+    assert c.color == Color.rgb(225, 29, 72)
+    assert c.background_radial_gradient is .Some(_)
+    if c.background_radial_gradient is .Some(g) {
+        assert g.stops[1].color == Color.rgb(225, 29, 72)
+    }
+}
+
+test "css3 background-image data-uri size position and repeat" {
+    let html = "<div id=\"b1\"></div><div id=\"b2\"></div>"
+    let css = """
+        #b1 {
+            background-image: url("data:image/png;base64,iVBORw0KGgo=");
+            background-size: cover;
+            background-position: right bottom;
+            background-repeat: no-repeat;
+        }
+        #b2 {
+            background: #f8fafc url('data:image/jpeg;base64,/9j/4AAQ') repeat-x;
+            background-size: 100pt 50%;
+        }
+    """
+    let tree = parse_html(html)
+    let st = compute_styles(tree, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let b1 = st.styles[css_find_id(tree, "b1").to_u64()].clone()
+    let b2 = st.styles[css_find_id(tree, "b2").to_u64()].clone()
+
+    assert b1.background_image_url == "data:image/png;base64,iVBORw0KGgo="
+    assert b1.background_size.kind == BackgroundSizeKind.Cover
+    assert css_test_approx(b1.background_position.x.pct, 100.0)
+    assert css_test_approx(b1.background_position.y.pct, 100.0)
+    assert b1.background_repeat == BackgroundRepeat.NoRepeat
+
+    assert b2.background_color == Color.rgb(248, 250, 252)
+    assert b2.background_image_url == "data:image/jpeg;base64,/9j/4AAQ"
+    assert b2.background_repeat == BackgroundRepeat.RepeatX
+    assert b2.background_size.kind == BackgroundSizeKind.Explicit
+    assert css_test_approx(b2.background_size.width.value, 100.0)
+    assert css_test_approx(b2.background_size.height.pct, 50.0)
+}
+
+test "css3 cascade wide keywords inherit initial unset and spaced important" {
+    let html = """
+        <div id="par">
+            <div id="c1" class="styled">A</div>
+            <div id="c2" class="styled">B</div>
+            <div id="c3" class="styled" style="color: #0000ff;">C</div>
+        </div>
+    """
+    let css = """
+        #par { color: #059669; padding-top: 12pt; }
+        .styled { color: #e11d48; padding-top: 6pt; }
+        #c1 { color: initial; padding-top: inherit; }
+        #c2 { color: unset; padding-top: unset; }
+        #c3 { color: #dc2626 ! important; }
+    """
+    let tree = parse_html(html)
+    let st = compute_styles(tree, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let c1 = st.styles[css_find_id(tree, "c1").to_u64()].clone()
+    let c2 = st.styles[css_find_id(tree, "c2").to_u64()].clone()
+    let c3 = st.styles[css_find_id(tree, "c3").to_u64()].clone()
+
+    assert c1.color == Color.black()
+    assert css_test_approx(c1.padding_top.resolve(0.0), 12.0)
+    assert c2.color == Color.rgb(5, 150, 105) // unset inherits color
+    assert css_test_approx(c2.padding_top.resolve(0.0), 0.0) // unset resets non-inherited padding
+    assert c3.color == Color.rgb(220, 38, 38) // `! important` with space beats inline
+}
+
+test "css3 media query evaluator width height orientation and range syntax" {
+    let css = """
+        @media (orientation: landscape) { #o { color: #10b981; } }
+        @media (orientation: portrait) { #p { color: #2563eb; } }
+        @media print and (min-width: 700pt) { #wide { color: #e11d48; } }
+        @media print and (max-width: 650pt) { #narrow { color: #f59e0b; } }
+        @media (width >= 700pt) { #rng { color: #7c3aed; } }
+    """
+    let dom = parse_html("<div id=\"o\"></div><div id=\"p\"></div><div id=\"wide\"></div><div id=\"narrow\"></div><div id=\"rng\"></div>")
+
+    // Portrait A4 (595.28 x 841.89)
+    let st_port = compute_styles(dom, parse_stylesheet_for_viewport(css, PAGE_A4_WIDTH, PAGE_A4_HEIGHT), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    assert st_port.styles[css_find_id(dom, "o").to_u64()].color == Color.black()
+    assert st_port.styles[css_find_id(dom, "p").to_u64()].color == Color.rgb(37, 99, 235)
+    assert st_port.styles[css_find_id(dom, "wide").to_u64()].color == Color.black()
+    assert st_port.styles[css_find_id(dom, "narrow").to_u64()].color == Color.rgb(245, 158, 11)
+    assert st_port.styles[css_find_id(dom, "rng").to_u64()].color == Color.black()
+
+    // Landscape A4 (841.89 x 595.28)
+    let st_land = compute_styles(dom, parse_stylesheet_for_viewport(css, PAGE_A4_HEIGHT, PAGE_A4_WIDTH), PAGE_A4_HEIGHT, PAGE_A4_WIDTH)
+    assert st_land.styles[css_find_id(dom, "o").to_u64()].color == Color.rgb(16, 185, 129)
+    assert st_land.styles[css_find_id(dom, "p").to_u64()].color == Color.black()
+    assert st_land.styles[css_find_id(dom, "wide").to_u64()].color == Color.rgb(225, 29, 72)
+    assert st_land.styles[css_find_id(dom, "narrow").to_u64()].color == Color.black()
+    assert st_land.styles[css_find_id(dom, "rng").to_u64()].color == Color.rgb(124, 58, 237)
+}
+
+test "css3 supports rule evaluation with and or not" {
+    let css = """
+        @supports (display: grid) { #a { color: #10b981; } }
+        @supports (position: sticky) { #b { color: #ff0000; } }
+        @supports not (position: sticky) { #c { color: #2563eb; } }
+        @supports (display: flex) and (gap: 10px) { #d { color: #7c3aed; } }
+        @supports (fake-prop: 1) or (display: block) { #e { color: #e11d48; } }
+    """
+    let dom = parse_html("<div id=\"a\"></div><div id=\"b\"></div><div id=\"c\"></div><div id=\"d\"></div><div id=\"e\"></div>")
+    let st = compute_styles(dom, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    assert st.styles[css_find_id(dom, "a").to_u64()].color == Color.rgb(16, 185, 129)
+    assert st.styles[css_find_id(dom, "b").to_u64()].color == Color.black()
+    assert st.styles[css_find_id(dom, "c").to_u64()].color == Color.rgb(37, 99, 235)
+    assert st.styles[css_find_id(dom, "d").to_u64()].color == Color.rgb(124, 58, 237)
+    assert st.styles[css_find_id(dom, "e").to_u64()].color == Color.rgb(225, 29, 72)
+}
+
+test "css3 at-layer cascade ordering normal vs important" {
+    let css = """
+        @layer reset, base, theme;
+        @layer theme {
+            #t1 { color: #10b981; }
+            #t2 { color: #10b981 !important; }
+        }
+        @layer base {
+            #t1 { color: #ff0000; }
+            #t2 { color: #2563eb !important; }
+        }
+        #t3 { color: #7c3aed; }
+        @layer theme {
+            #t3 { color: #ff0000; }
+        }
+    """
+    let dom = parse_html("<div id=\"t1\"></div><div id=\"t2\"></div><div id=\"t3\"></div>")
+    let st = compute_styles(dom, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    // theme (layer 3) beats base (layer 2) even though base appears later in source!
+    assert st.styles[css_find_id(dom, "t1").to_u64()].color == Color.rgb(16, 185, 129)
+    // For !important, earlier layer (base) beats later layer (theme)!
+    assert st.styles[css_find_id(dom, "t2").to_u64()].color == Color.rgb(37, 99, 235)
+    // Unlayered normal author rule beats layered normal rule!
+    assert st.styles[css_find_id(dom, "t3").to_u64()].color == Color.rgb(124, 58, 237)
+}
+
+test "css3 nesting with ampersand compound combinator and nested media" {
+    let css = """
+        .card {
+            color: #1e293b;
+            &.featured { border: 2pt solid #e11d48; }
+            & .title { font-weight: 700; color: #2563eb; }
+            > p { margin-top: 8pt; }
+            @media print { padding-left: 12pt; }
+        }
+    """
+    let html = "<div id=\"c\" class=\"card featured\"><span id=\"t\" class=\"title\">T</span><p id=\"p\">P</p></div>"
+    let dom = parse_html(html)
+    let st = compute_styles(dom, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let card = st.styles[css_find_id(dom, "c").to_u64()].clone()
+    let title = st.styles[css_find_id(dom, "t").to_u64()].clone()
+    let p = st.styles[css_find_id(dom, "p").to_u64()].clone()
+
+    assert card.color == Color.rgb(30, 41, 59)
+    assert card.border_top.color == Color.rgb(225, 29, 72)
+    assert css_test_approx(card.padding_left.resolve(0.0), 12.0)
+    assert title.font_weight == 700 && title.color == Color.rgb(37, 99, 235)
+    assert css_test_approx(p.margin_top.resolve(0.0), 8.0)
+}
+
+test "css3 counters counter-reset counter-increment counter and counters" {
+    let css = """
+        body { counter-reset: chapter 0 section 1; }
+        h2 { counter-increment: chapter 1 section 2; }
+        h2::before { content: "Ch " counter(chapter, upper-roman) "." counters(section, ".", lower-alpha) " "; }
+    """
+    let dom = parse_html("<html><body><h2 id=\"h\">Heading</h2></body></html>")
+    let st = compute_styles(dom, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let body_id = dom_find_body(dom)
+    let h_id = css_find_id(dom, "h")
+
+    assert st.styles[body_id.to_u64()].counter_reset.len() == 2
+    assert st.styles[body_id.to_u64()].counter_reset[0].name == "chapter"
+    assert st.styles[body_id.to_u64()].counter_reset[1].value == 1
+    assert st.styles[h_id.to_u64()].counter_increment.len() == 2
+    assert st.styles[h_id.to_u64()].counter_increment[1].value == 2
+
+    assert st.before_styles[h_id.to_u64()] is .Some(_)
+    if st.before_styles[h_id.to_u64()] is .Some(bs) {
+        assert bs.content.len() == 5
+        if bs.content[1] is ContentToken.Counter { name, style } {
+            assert name == "chapter" && style == ListStyleType.UpperRoman
+        } else {
+            assert false
+        }
+        if bs.content[3] is ContentToken.Counters { name, separator, style } {
+            assert name == "section" && separator == "." && style == ListStyleType.LowerAlpha
+        } else {
+            assert false
+        }
+    }
+}
+
+test "css3 named page blank selector all 16 margin boxes string-set and page vars" {
+    let css = """
+        :root {
+            --page-m: 15mm;
+            --hdr-col: #e11d48;
+        }
+        @page {
+            margin: var(--page-m);
+            @top-left-corner { content: "TLC"; color: var(--hdr-col); }
+            @left-middle { content: string(chapter, last); }
+            @right-bottom { content: "RB"; background-color: #f8fafc; border-left: 1pt solid #000; }
+        }
+        @page wide {
+            size: A4 landscape;
+            margin: 10mm;
+        }
+        @page :blank {
+            margin: 0;
+        }
+        section { page: wide; string-set: chapter content(text); }
+    """
+    let sheet = parse_stylesheet(css)
+    // Unnamed normal page resolves var(--page-m) and var(--hdr-col) in margin boxes
+    let p_norm = resolve_named_page_style(sheet, "", 0, PageKind.Normal, PAGE_A4_WIDTH, PAGE_A4_HEIGHT, 36.0, 36.0, 36.0, 36.0, false)
+    assert css_test_approx(p_norm.margin_top, 42.52)
+    assert p_norm.margin_boxes.len() == 3
+    let saw_tlc = false
+    let saw_lm = false
+    let saw_rb = false
+    for mb in p_norm.margin_boxes {
+        if mb.kind == MarginBoxKind.TopLeftCorner {
+            saw_tlc = mb.color == Color.rgb(225, 29, 72)
+        }
+        if mb.kind == MarginBoxKind.LeftMiddle && !mb.content.is_empty() {
+            if mb.content[0] is ContentToken.StringRef { name, policy } {
+                saw_lm = name == "chapter" && policy == StringPolicy.Last
+            }
+        }
+        if mb.kind == MarginBoxKind.RightBottom {
+            saw_rb = mb.background_color == Color.rgb(248, 250, 252) && mb.border_left.style == BorderStyle.Solid
+        }
+    }
+    assert saw_tlc && saw_lm && saw_rb
+
+    // Named page `wide` switches to landscape + 10mm margin
+    let p_wide = resolve_named_page_style(sheet, "wide", 1, PageKind.Normal, PAGE_A4_WIDTH, PAGE_A4_HEIGHT, 36.0, 36.0, 36.0, 36.0, false)
+    assert css_test_approx(p_wide.width, PAGE_A4_HEIGHT)
+    assert css_test_approx(p_wide.margin_top, 28.35)
+
+    // :blank page overrides margins to 0
+    let p_blank = resolve_named_page_style(sheet, "", 1, PageKind.Blank, PAGE_A4_WIDTH, PAGE_A4_HEIGHT, 36.0, 36.0, 36.0, 36.0, false)
+    assert css_test_approx(p_blank.margin_top, 0.0)
+
+    // `page` and `string-set` parsed on elements (and `page` inherited to children)
+    let dom = parse_html("<section id=\"sec\"><p id=\"ch\">Ch 1</p></section>")
+    let st = compute_styles(dom, sheet, PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    assert st.styles[css_find_id(dom, "sec").to_u64()].page_name == "wide"
+    assert st.styles[css_find_id(dom, "ch").to_u64()].page_name == "wide"
+    assert st.styles[css_find_id(dom, "sec").to_u64()].string_set.len() == 1
+    assert st.styles[css_find_id(dom, "sec").to_u64()].string_set[0].name == "chapter"
+}
+
+test "css3 elliptical and percent border-radius" {
+    let css = """
+        #e1 { border-radius: 10pt 20pt / 5pt 15pt; }
+        #e2 { border-radius: 50% / 25%; }
+        #e3 { border-top-left-radius: 12pt 6pt; }
+    """
+    let dom = parse_html("<div id=\"e1\"></div><div id=\"e2\"></div><div id=\"e3\"></div>")
+    let st = compute_styles(dom, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let r1 = st.styles[css_find_id(dom, "e1").to_u64()].border_radius
+    let r2 = st.styles[css_find_id(dom, "e2").to_u64()].border_radius
+    let r3 = st.styles[css_find_id(dom, "e3").to_u64()].border_radius
+
+    assert css_test_approx(r1.tl, 10.0) && css_test_approx(r1.tr, 20.0)
+    assert css_test_approx(r1.tl_y.to_f64(), 5.0) && css_test_approx(r1.tr_y.to_f64(), 15.0)
+    assert r2.has_pct()
+    let r2_res = r2.resolve(200.0, 100.0)
+    assert css_test_approx(r2_res.tl, 100.0) && css_test_approx(r2_res.tl_y.to_f64(), 25.0)
+    assert css_test_approx(r3.tl, 12.0) && css_test_approx(r3.tl_y.to_f64(), 6.0)
+}
+
+test "css3 float clear outline aspect-ratio object-fit clip-path and flow-root" {
+    let css = """
+        #f1 {
+            display: flow-root;
+            float: left;
+            clear: both;
+            outline: 2pt groove #2563eb;
+            outline-offset: 3pt;
+            aspect-ratio: 16 / 9;
+            object-fit: cover;
+            object-position: left top;
+            clip-path: inset(4pt 8pt round 6pt);
+        }
+        #f2 { clip-path: circle(40% at 30% 60%); }
+        #f3 { clip-path: ellipse(20pt 10pt at center); }
+        #f4 { clip-path: polygon(evenodd, 0% 0%, 100% 0%, 50% 100%); }
+    """
+    let dom = parse_html("<div id=\"f1\"></div><div id=\"f2\"></div><div id=\"f3\"></div><div id=\"f4\"></div>")
+    let st = compute_styles(dom, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let s1 = st.styles[css_find_id(dom, "f1").to_u64()].clone()
+    let s2 = st.styles[css_find_id(dom, "f2").to_u64()].clone()
+    let s3 = st.styles[css_find_id(dom, "f3").to_u64()].clone()
+    let s4 = st.styles[css_find_id(dom, "f4").to_u64()].clone()
+
+    assert s1.display == Display.FlowRoot
+    assert s1.float == FloatKind.Left && s1.clear == ClearKind.Both
+    assert s1.outline.style == BorderStyle.Groove && css_test_approx(s1.outline.width, 2.0)
+    assert css_test_approx(s1.outline_offset, 3.0)
+    assert css_test_approx(s1.aspect_ratio, 16.0 / 9.0)
+    assert s1.object_fit == ObjectFit.Cover
+    assert css_test_approx(s1.object_position.x.pct, 0.0) && css_test_approx(s1.object_position.y.pct, 0.0)
+    assert s1.clip_path is ClipPathSpec.Inset { .. }
+    assert s2.clip_path is ClipPathSpec.Circle { .. }
+    assert s3.clip_path is ClipPathSpec.Ellipse { .. }
+    if s4.clip_path is ClipPathSpec.Polygon { points, fill_rule } {
+        assert points.len() == 3 && fill_rule == FillRule.EvenOdd
+    } else {
+        assert false
+    }
+}
+
+test "css3 grid areas auto-fit negative lines auto-flow align-content and place-items" {
+    let css = """
+        #g1 {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(120pt, 1fr));
+            grid-template-areas: "hdr hdr" "nav main";
+            grid-auto-flow: column dense;
+            grid-auto-rows: 40pt;
+            align-content: space-between;
+            place-items: center end;
+        }
+        #i1 {
+            grid-area: hdr;
+            place-self: start center;
+        }
+        #i2 {
+            grid-column: 1 / -1;
+            grid-row: -3 / -1;
+        }
+    """
+    let dom = parse_html("<div id=\"g1\"><div id=\"i1\"></div><div id=\"i2\"></div></div>")
+    let st = compute_styles(dom, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let g1 = st.styles[css_find_id(dom, "g1").to_u64()].clone()
+    let i1 = st.styles[css_find_id(dom, "i1").to_u64()].clone()
+    let i2 = st.styles[css_find_id(dom, "i2").to_u64()].clone()
+
+    assert g1.grid_template_columns.len() == 1 && g1.grid_template_columns[0].repeat_auto_fit
+    assert g1.grid_template_areas.len() == 2 && g1.grid_template_areas[0].len() == 2
+    assert g1.grid_template_areas[1][1] == "main"
+    assert g1.grid_auto_flow == GridAutoFlow.ColumnDense
+    assert g1.grid_auto_rows.len() == 1 && css_test_approx(g1.grid_auto_rows[0].value, 40.0)
+    assert g1.align_content == AlignContent.SpaceBetween
+    assert g1.align_items == AlignItems.Center && g1.justify_items == JustifyItems.End
+    assert i1.grid_area == "hdr" && i1.align_self == AlignSelf.FlexStart && i1.justify_self == JustifyItems.Center
+    assert i2.grid_column.start == 1 && i2.grid_column.end == -1
+    assert i2.grid_row.start == -3 && i2.grid_row.end == -1
+}
+
+test "css3 multi-column caption-side text-decoration-style-color text-overflow small-caps rtl" {
+    let css = """
+        #mc {
+            columns: 3 150pt;
+            column-rule: 1pt ridge #cbd5e1;
+            caption-side: bottom;
+            text-decoration: underline wavy #e11d48 1.5pt;
+            text-overflow: ellipsis;
+            text-align-last: justify;
+            font-variant: small-caps;
+            direction: rtl;
+            text-indent: 10%;
+            vertical-align: 4pt;
+        }
+    """
+    let dom = parse_html("<div id=\"mc\">Text</div>")
+    let st = compute_styles(dom, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let mc = st.styles[css_find_id(dom, "mc").to_u64()].clone()
+
+    assert mc.column_count == 3 && css_test_approx(mc.column_width.resolve(0.0), 150.0)
+    assert mc.column_rule.style == BorderStyle.Ridge && css_test_approx(mc.column_rule.width, 1.0)
+    assert mc.caption_side == CaptionSide.Bottom
+    assert mc.text_underline && mc.text_decoration_style == TextDecorationStyle.Wavy
+    assert mc.text_decoration_color == .Some(Color.rgb(225, 29, 72))
+    assert css_test_approx(mc.text_decoration_thickness, 1.5)
+    assert mc.text_overflow == TextOverflow.Ellipsis
+    assert mc.text_align_last == TextAlignLast.Justify
+    assert mc.font_variant == FontVariant.SmallCaps
+    assert mc.direction == Direction.Rtl
+    assert css_test_approx(mc.text_indent_pct, 10.0)
+    assert mc.vertical_align_offset.kind == LengthKind.Pt && css_test_approx(mc.vertical_align_offset.value, 4.0)
+}
+
+test "css3 transforms percent translate skew 2-arg and transform-origin" {
+    let css = """
+        #tr {
+            transform: translate(50%, -25%) translateX(10%) skew(15deg, 10deg);
+            transform-origin: left bottom;
+        }
+    """
+    let dom = parse_html("<div id=\"tr\">X</div>")
+    let st = compute_styles(dom, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let tr = st.styles[css_find_id(dom, "tr").to_u64()].clone()
+
+    assert tr.transforms.len() == 4
+    if tr.transforms[0] is TransformOp.Translate { x, y, x_pct, y_pct } {
+        assert css_test_approx(x, 0.0) && css_test_approx(y, 0.0)
+        assert css_test_approx(x_pct, 50.0) && css_test_approx(y_pct, -25.0)
+    } else {
+        assert false
+    }
+    assert tr.transforms[2] is TransformOp.SkewX { .. }
+    assert tr.transforms[3] is TransformOp.SkewY { .. }
+    assert css_test_approx(tr.transform_origin.x.pct, 0.0)
+    assert css_test_approx(tr.transform_origin.y.pct, 100.0)
+}

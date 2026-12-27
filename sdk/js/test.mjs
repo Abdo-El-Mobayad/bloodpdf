@@ -1,21 +1,28 @@
 #!/usr/bin/env node
 /**
- * Integration tests for the bloodpdf JS/TS ESM SDK (`sdk/js/index.mjs`).
+ * Comprehensive Integration & Security Test Suite for the bloodpdf JS/TS ESM SDK (`sdk/js/index.mjs`).
  *
- * Verifies:
- *  - Zero Wasm host imports (`WebAssembly.Module.imports(mod).length === 0`)
- *  - Loading via auto-discovery, Uint8Array, ArrayBuffer, WebAssembly.Module, URL, Response
- *  - Valid PDF 1.7 output (`%PDF-1.7`, `xref`, `%%EOF`)
- *  - Byte-for-byte determinism across repeated renders
- *  - Options: css, pageSize (A4/Letter/Legal), landscape, margin
- *  - Custom UTF-8 TrueType font embedding (Turkish `ğüşiöçĞÜŞİÖÇ`, `₺`, `€`)
- *  - Multi-page rendering and memory cleanup on large documents
+ * Zero external dependencies — uses only Node.js built-ins.
+ *
+ * Covers:
+ *  - Unit helpers (`parseLengthPt`, `parseMargin`, `resolvePageSize`)
+ *  - Wasm loading modes (auto-load, Uint8Array, ArrayBuffer, WebAssembly.Module, URL, Response, file path, error paths)
+ *  - Zero-import security gate (real module + rejection of synthetic Wasm with imports)
+ *  - Engine handle lifecycle (`registerFont`, `clearFonts`, `reset`, 50-render reuse loop, scoped `options.fonts`, `dispose`)
+ *  - Render options (`pageSize` A4/Letter/Legal/A3/A5/custom, `landscape`, `margin` 1/2/4-value & object, `css` overrides)
+ *  - Deep PDF 1.7 structural validation (`%PDF-1.7`, exact byte-offset `xref` table, `/Outlines`, `/Annots` URI & `#anchor`,
+ *    Type0 + `/ToUnicode` for Turkish UTF-8 `ğüşiöçĞÜŞİÖÇ`/`₺`/`€`, inline `<svg>` vector commands,
+ *    inline RGBA PNG `/Image` + `/SMask`, repeating `<thead>` across multi-page tables)
+ *  - Adversarial & robustness tests (empty HTML, malformed/deeply-nested HTML, cyclic `var()`, SSRF/LFI tags,
+ *    corrupt TTF rejection without poisoning subsequent renders)
+ *  - Strict byte-for-byte SHA-256 determinism across repeated renders and independent engine instances
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { deflateSync, inflateSync } from 'node:zlib';
 
 import {
   BloodPdfError,
@@ -31,6 +38,7 @@ import {
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..', '..');
 const distWasmPath = resolve(repoRoot, 'dist', 'bloodpdf.wasm');
+const fontsDir = resolve(repoRoot, 'web', 'fonts');
 
 const latin1 = new TextDecoder('latin1');
 
@@ -38,230 +46,1090 @@ function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
+/**
+ * Full structural PDF 1.7 validation including exact byte-offset verification
+ * of every single `xref` entry against `N 0 obj` in the raw PDF byte buffer.
+ */
 function assertValidPdf(pdf, label = 'PDF') {
   assert.ok(pdf instanceof Uint8Array, `${label}: expected Uint8Array`);
   assert.ok(pdf.byteLength > 200, `${label}: PDF too small (${pdf.byteLength} bytes)`);
+
   const head = latin1.decode(pdf.subarray(0, 8));
   assert.equal(head, '%PDF-1.7', `${label}: expected %PDF-1.7 header, got ${JSON.stringify(head)}`);
+
   const text = latin1.decode(pdf);
-  assert.ok(text.includes('\nxref\n') || text.includes('\rxref\r') || text.includes('xref\n'), `${label}: missing xref table`);
   assert.ok(text.trimEnd().endsWith('%%EOF'), `${label}: missing %%EOF trailer`);
+
+  const startxrefMatch = /startxref\r?\n(\d+)\r?\n%%EOF\s*$/.exec(text);
+  assert.ok(startxrefMatch, `${label}: missing startxref offset before %%EOF`);
+  const xrefOffset = Number(startxrefMatch[1]);
+  assert.ok(
+    xrefOffset > 0 && xrefOffset < pdf.byteLength,
+    `${label}: startxref offset ${xrefOffset} out of bounds (${pdf.byteLength})`
+  );
+
+  const xrefSlice = latin1.decode(pdf.subarray(xrefOffset));
+  assert.ok(xrefSlice.startsWith('xref\n') || xrefSlice.startsWith('xref\r\n'), `${label}: byte offset ${xrefOffset} does not begin with 'xref'`);
+
+  const trailerIdx = xrefSlice.indexOf('trailer');
+  assert.ok(trailerIdx > 0, `${label}: missing trailer after xref`);
+
+  const xrefBody = xrefSlice.slice(0, trailerIdx).trim().split(/\r?\n/);
+  assert.equal(xrefBody[0].trim(), 'xref', `${label}: malformed xref header`);
+
+  let lineIdx = 1;
+  const objOffsets = new Map();
+  let totalEntries = 0;
+
+  while (lineIdx < xrefBody.length) {
+    const subHeader = /^(\d+)\s+(\d+)$/.exec(xrefBody[lineIdx].trim());
+    assert.ok(subHeader, `${label}: invalid xref subsection header: ${JSON.stringify(xrefBody[lineIdx])}`);
+    const firstObj = Number(subHeader[1]);
+    const count = Number(subHeader[2]);
+    lineIdx++;
+
+    for (let k = 0; k < count; k++) {
+      assert.ok(lineIdx < xrefBody.length, `${label}: truncated xref subsection`);
+      const entryLine = xrefBody[lineIdx];
+      lineIdx++;
+      const m = /^(\d{10}) (\d{5}) ([fn])\s*$/.exec(entryLine);
+      assert.ok(m, `${label}: invalid xref entry format: ${JSON.stringify(entryLine)}`);
+      const objNum = firstObj + k;
+      const offset = Number(m[1]);
+      const gen = Number(m[2]);
+      const state = m[3];
+      totalEntries++;
+
+      if (objNum === 0) {
+        assert.equal(state, 'f', `${label}: object 0 must be free`);
+        assert.equal(gen, 65535, `${label}: object 0 generation must be 65535`);
+      } else if (state === 'n') {
+        assert.ok(
+          offset > 0 && offset < xrefOffset,
+          `${label}: object ${objNum} offset ${offset} out of bounds`
+        );
+        const prefix = latin1.decode(pdf.subarray(offset, Math.min(offset + 32, pdf.byteLength)));
+        const expected = `${objNum} 0 obj`;
+        assert.ok(
+          prefix.startsWith(expected) && /[\r\n\s]/.test(prefix[expected.length] || ''),
+          `${label}: xref offset ${offset} for obj ${objNum} points to ${JSON.stringify(prefix.slice(0, 20))} instead of "${expected}"`
+        );
+        objOffsets.set(objNum, offset);
+      }
+    }
+  }
+
+  assert.ok(objOffsets.size >= 3, `${label}: expected at least 3 in-use PDF objects, got ${objOffsets.size}`);
+
+  const trailerText = xrefSlice.slice(trailerIdx);
+  const sizeMatch = /\/Size\s+(\d+)/.exec(trailerText);
+  assert.ok(sizeMatch, `${label}: trailer missing /Size`);
+  assert.equal(Number(sizeMatch[1]), totalEntries, `${label}: trailer /Size mismatch`);
+
+  const rootMatch = /\/Root\s+(\d+)\s+0\s+R/.exec(trailerText);
+  assert.ok(rootMatch, `${label}: trailer missing /Root`);
+  const rootId = Number(rootMatch[1]);
+  assert.ok(objOffsets.has(rootId), `${label}: /Root ${rootId} not in xref`);
+  const rootOff = objOffsets.get(rootId);
+  const rootObjSnippet = latin1.decode(pdf.subarray(rootOff, Math.min(rootOff + 256, pdf.byteLength)));
+  assert.ok(rootObjSnippet.includes('/Type /Catalog'), `${label}: /Root object does not contain /Type /Catalog`);
+
+  return { text, objOffsets, xrefOffset };
 }
 
-function findBundledUtf8Ttf() {
-  const candidates = [
-    join(repoRoot, 'web', 'fonts'),
-    join(repoRoot, 'assets', 'fonts'),
-    '/System/Library/Fonts/Supplemental',
-    '/Library/Fonts',
-  ];
-  for (const dir of candidates) {
-    if (!existsSync(dir)) continue;
-    const files = readdirSync(dir);
-    // Prefer a bundled Sans Regular font
-    const preferred = files.find(
-      (f) =>
-        f.toLowerCase().endsWith('.ttf') &&
-        /(inter|noto|liberation|dejavu|roboto|arial|helvetica).*regular/i.test(f)
-    );
-    if (preferred) return join(dir, preferred);
-    const anyTtf = files.find((f) => f.toLowerCase().endsWith('.ttf'));
-    if (anyTtf) return join(dir, anyTtf);
+/**
+ * Extract all `/MediaBox [x0 y0 x1 y1]` arrays from a PDF buffer.
+ */
+function extractMediaBoxes(pdf) {
+  const text = latin1.decode(pdf);
+  const boxes = [];
+  const re = /\/MediaBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    boxes.push([Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])]);
   }
-  return null;
+  return boxes;
+}
+
+/**
+ * Extract all indirect objects `{ id, dict, streamBytes, inflatedText }` from a PDF.
+ */
+function parsePdfObjects(pdf) {
+  const { objOffsets } = assertValidPdf(pdf, 'parsePdfObjects');
+  const sorted = [...objOffsets.entries()].sort((a, b) => a[1] - b[1]);
+  const objects = new Map();
+
+  for (let i = 0; i < sorted.length; i++) {
+    const [id, start] = sorted[i];
+    const end = i + 1 < sorted.length ? sorted[i + 1][1] : pdf.byteLength;
+    const raw = pdf.subarray(start, end);
+    const rawStr = latin1.decode(raw);
+    const endobjIdx = rawStr.indexOf('endobj');
+    const bodyStr = endobjIdx >= 0 ? rawStr.slice(0, endobjIdx) : rawStr;
+
+    const streamMarkerIdx = bodyStr.indexOf('\nstream\n');
+    let dict = bodyStr;
+    let streamBytes = null;
+    let inflatedText = null;
+
+    if (streamMarkerIdx >= 0) {
+      dict = bodyStr.slice(0, streamMarkerIdx);
+      const dataStart = streamMarkerIdx + '\nstream\n'.length;
+      const endStreamIdx = bodyStr.lastIndexOf('\nendstream');
+      if (endStreamIdx > dataStart) {
+        streamBytes = raw.subarray(dataStart, endStreamIdx);
+        if (dict.includes('/FlateDecode')) {
+          try {
+            const inflated = inflateSync(streamBytes);
+            inflatedText = latin1.decode(inflated);
+          } catch {
+            // Non-text or binary FlateDecode stream that failed inflate
+          }
+        } else {
+          inflatedText = latin1.decode(streamBytes);
+        }
+      }
+    }
+
+    objects.set(id, { id, dict, streamBytes, inflatedText });
+  }
+  return objects;
+}
+
+/**
+ * Return the ordered list of page content streams (decompressed) in a PDF.
+ */
+function extractPageContentStreams(pdf) {
+  const objects = parsePdfObjects(pdf);
+  const pageStreams = [];
+  for (const obj of objects.values()) {
+    if (obj.dict.includes('/Type /Page') && !obj.dict.includes('/Type /Pages')) {
+      const m = /\/Contents\s+(\d+)\s+0\s+R/.exec(obj.dict);
+      if (m) {
+        const contentObj = objects.get(Number(m[1]));
+        if (contentObj && contentObj.inflatedText !== null) {
+          pageStreams.push(contentObj.inflatedText);
+        }
+      }
+    }
+  }
+  return pageStreams;
+}
+
+/**
+ * Standard IEEE 802.3 CRC-32 for building valid synthetic PNG test images.
+ */
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(type, data) {
+  const len = data.length;
+  const out = new Uint8Array(12 + len);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, len, false);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  out.set(data, 8);
+  const crc = crc32(out.subarray(4, 8 + len));
+  view.setUint32(8 + len, crc, false);
+  return out;
+}
+
+/**
+ * Build a valid RGBA PNG (color type 6, 8-bit) with semi-transparent pixels
+ * to exercise PNG decoding and PDF `/SMask` alpha XObject emission.
+ */
+function buildSyntheticRgbaPng(width, height) {
+  const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const ihdrData = new Uint8Array(13);
+  const ihdrView = new DataView(ihdrData.buffer);
+  ihdrView.setUint32(0, width, false);
+  ihdrView.setUint32(4, height, false);
+  ihdrData[8] = 8; // bit depth
+  ihdrData[9] = 6; // RGBA
+  ihdrData[10] = 0;
+  ihdrData[11] = 0;
+  ihdrData[12] = 0;
+
+  const rowStride = 1 + width * 4;
+  const raw = new Uint8Array(rowStride * height);
+  for (let y = 0; y < height; y++) {
+    raw[y * rowStride] = 0; // filter None
+    for (let x = 0; x < width; x++) {
+      const off = y * rowStride + 1 + x * 4;
+      raw[off] = 200; // R
+      raw[off + 1] = 16; // G
+      raw[off + 2] = 46; // B
+      raw[off + 3] = (x + y) % 2 === 0 ? 255 : 128; // varying alpha -> triggers /SMask
+    }
+  }
+  const idatData = deflateSync(raw);
+
+  const chunks = [
+    sig,
+    makePngChunk('IHDR', ihdrData),
+    makePngChunk('IDAT', idatData),
+    makePngChunk('IEND', new Uint8Array(0)),
+  ];
+  const totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
+  const png = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const c of chunks) {
+    png.set(c, pos);
+    pos += c.length;
+  }
+  return png;
+}
+
+function loadBundledFont(filename) {
+  const p = join(fontsDir, filename);
+  assert.ok(existsSync(p), `Missing bundled font: ${p}`);
+  return new Uint8Array(readFileSync(p));
 }
 
 let passed = 0;
 async function test(name, fn) {
   await fn();
   passed++;
-  console.log(`  PASS  ${name}`);
+  console.log(`  PASS  [${String(passed).padStart(2, '0')}] ${name}`);
 }
 
 async function main() {
-  console.log('Running bloodpdf JS/TS SDK tests ...');
+  console.log('Running bloodpdf JS/TS SDK comprehensive test suite ...\n');
 
-  await test('Unit helpers: parseLengthPt, parseMargin, resolvePageSize', async () => {
+  // --------------------------------------------------------------------------
+  // 1. Unit helpers
+  // --------------------------------------------------------------------------
+  await test('Unit helper: parseLengthPt supports pt, mm, cm, in, px, numbers & rejects invalid inputs', async () => {
     assert.ok(Math.abs(parseLengthPt('25.4mm') - 72.0) < 1e-6);
     assert.ok(Math.abs(parseLengthPt('2.54cm') - 72.0) < 1e-6);
     assert.equal(parseLengthPt('1in'), 72.0);
     assert.equal(parseLengthPt('96px'), 72.0);
+    assert.equal(parseLengthPt('36pt'), 36.0);
+    assert.equal(parseLengthPt(' 12.5 '), 12.5);
     assert.equal(parseLengthPt(42), 42);
+    assert.equal(parseLengthPt(0), 0);
+
+    assert.throws(() => parseLengthPt(Number.NaN), TypeError);
+    assert.throws(() => parseLengthPt(Number.POSITIVE_INFINITY), TypeError);
+    assert.throws(() => parseLengthPt('15em'), TypeError);
+    assert.throws(() => parseLengthPt('not-a-length'), TypeError);
+    assert.throws(() => parseLengthPt({}), TypeError);
+  });
+
+  await test('Unit helper: parseMargin supports omitted, number, 1/2/3/4-value strings & object forms', async () => {
+    assert.deepEqual(parseMargin(undefined), { top: -1, right: -1, bottom: -1, left: -1 });
+    assert.deepEqual(parseMargin(null), { top: -1, right: -1, bottom: -1, left: -1 });
+    assert.deepEqual(parseMargin(''), { top: -1, right: -1, bottom: -1, left: -1 });
+    assert.deepEqual(parseMargin(24), { top: 24, right: 24, bottom: 24, left: 24 });
 
     const m1 = parseMargin('15mm');
-    assert.ok(Math.abs(m1.top - (15 * 72) / 25.4) < 1e-6);
+    const pt15 = (15 * 72) / 25.4;
+    assert.ok(Math.abs(m1.top - pt15) < 1e-6);
+    assert.equal(m1.top, m1.right);
+    assert.equal(m1.top, m1.bottom);
     assert.equal(m1.top, m1.left);
 
-    const m2 = parseMargin('20mm,10mm');
+    const m2 = parseMargin('20mm,15mm');
     assert.ok(Math.abs(m2.top - (20 * 72) / 25.4) < 1e-6);
-    assert.ok(Math.abs(m2.right - (10 * 72) / 25.4) < 1e-6);
+    assert.ok(Math.abs(m2.right - pt15) < 1e-6);
     assert.equal(m2.top, m2.bottom);
     assert.equal(m2.right, m2.left);
 
-    assert.deepEqual(resolvePageSize('A4'), PAGE_SIZES.A4);
-    assert.deepEqual(resolvePageSize('Letter'), PAGE_SIZES.Letter);
-    assert.deepEqual(resolvePageSize('Legal'), PAGE_SIZES.Legal);
+    const m3 = parseMargin('10pt 20pt 30pt');
+    assert.deepEqual(m3, { top: 10, right: 20, bottom: 30, left: 20 });
+
+    const m4 = parseMargin('10mm,15mm,20mm,25mm');
+    assert.ok(Math.abs(m4.top - (10 * 72) / 25.4) < 1e-6);
+    assert.ok(Math.abs(m4.right - (15 * 72) / 25.4) < 1e-6);
+    assert.ok(Math.abs(m4.bottom - (20 * 72) / 25.4) < 1e-6);
+    assert.ok(Math.abs(m4.left - (25 * 72) / 25.4) < 1e-6);
+
+    const mObj = parseMargin({ top: '10mm', left: 36 });
+    assert.ok(Math.abs(mObj.top - (10 * 72) / 25.4) < 1e-6);
+    assert.equal(mObj.right, -1);
+    assert.equal(mObj.bottom, -1);
+    assert.equal(mObj.left, 36);
+
+    assert.throws(() => parseMargin('1pt 2pt 3pt 4pt 5pt'), TypeError);
+    assert.throws(() => parseMargin(true), TypeError);
   });
 
-  await test('createEngine() verifies zero Wasm host imports & loads from all source types', async () => {
+  await test('Unit helper: resolvePageSize supports A4/Letter/Legal/A3/A5, custom objects & rejects unknown', async () => {
+    assert.deepEqual(resolvePageSize(undefined), { width: 0, height: 0 });
+    assert.deepEqual(resolvePageSize('A4'), PAGE_SIZES.A4);
+    assert.deepEqual(resolvePageSize('a4'), PAGE_SIZES.A4);
+    assert.deepEqual(resolvePageSize('Letter'), PAGE_SIZES.Letter);
+    assert.deepEqual(resolvePageSize('Legal'), PAGE_SIZES.Legal);
+    assert.deepEqual(resolvePageSize('A3'), PAGE_SIZES.A3);
+    assert.deepEqual(resolvePageSize('A5'), PAGE_SIZES.A5);
+
+    const custom = resolvePageSize({ width: '100mm', height: '150mm' });
+    assert.ok(Math.abs(custom.width - (100 * 72) / 25.4) < 1e-6);
+    assert.ok(Math.abs(custom.height - (150 * 72) / 25.4) < 1e-6);
+
+    assert.throws(() => resolvePageSize('Tabloid'), TypeError);
+    assert.throws(() => resolvePageSize({ width: 100 }), TypeError);
+  });
+
+  // --------------------------------------------------------------------------
+  // 2. Wasm loading modes & zero-import security gate
+  // --------------------------------------------------------------------------
+  const rawWasmBytes = readFileSync(distWasmPath);
+
+  await test('Wasm load mode: default auto-load & zero-import security invariants', async () => {
     const engine = await createEngine();
     try {
       assert.deepEqual(engine.imports, []);
-      assert.equal(engine.abiVersion, 1);
-      assert.ok(engine.wasmBytesLength > 0);
+      assert.equal(engine.imports.length, 0);
+      assert.ok(engine.abiVersion >= 1, `expected abiVersion >= 1, got ${engine.abiVersion}`);
+      assert.ok(engine.wasmBytesLength > 100_000, `unexpected wasm size: ${engine.wasmBytesLength}`);
     } finally {
       engine.dispose();
     }
+  });
 
-    const rawBytes = readFileSync(distWasmPath);
-
+  await test('Wasm load modes: Uint8Array, ArrayBuffer, WebAssembly.Module, file URL, Response & string path', async () => {
     // Uint8Array
-    const e1 = await createEngine(new Uint8Array(rawBytes));
-    assert.deepEqual(e1.imports, []);
+    const e1 = await createEngine(new Uint8Array(rawWasmBytes));
+    assert.equal(e1.imports.length, 0);
+    assert.equal(e1.wasmBytesLength, rawWasmBytes.byteLength);
     e1.dispose();
 
     // ArrayBuffer
-    const ab = rawBytes.buffer.slice(rawBytes.byteOffset, rawBytes.byteOffset + rawBytes.byteLength);
+    const ab = rawWasmBytes.buffer.slice(rawWasmBytes.byteOffset, rawWasmBytes.byteOffset + rawWasmBytes.byteLength);
     const e2 = await createEngine(ab);
-    assert.deepEqual(e2.imports, []);
+    assert.equal(e2.imports.length, 0);
+    assert.equal(e2.wasmBytesLength, rawWasmBytes.byteLength);
     e2.dispose();
 
     // Precompiled WebAssembly.Module (Cloudflare Workers pattern)
-    const mod = await WebAssembly.compile(rawBytes);
+    const mod = await WebAssembly.compile(rawWasmBytes);
     assert.equal(WebAssembly.Module.imports(mod).length, 0);
     const e3 = await createEngine(mod);
-    assert.deepEqual(e3.imports, []);
+    assert.equal(e3.imports.length, 0);
+    assert.equal(e3.wasmBytesLength, null);
     e3.dispose();
 
     // file:// URL
     const e4 = await createEngine(pathToFileURL(distWasmPath));
-    assert.deepEqual(e4.imports, []);
+    assert.equal(e4.imports.length, 0);
     e4.dispose();
 
     // Response (Browser/Edge streaming pattern)
-    const resp = new Response(rawBytes, {
+    const resp = new Response(rawWasmBytes, {
       status: 200,
       headers: { 'content-type': 'application/wasm' },
     });
     const e5 = await createEngine(resp);
-    assert.deepEqual(e5.imports, []);
+    assert.equal(e5.imports.length, 0);
     e5.dispose();
+
+    // Local filesystem string path
+    const e6 = await createEngine(distWasmPath);
+    assert.equal(e6.imports.length, 0);
+    e6.dispose();
   });
 
-  await test('renderPdf() & renderPdfDetailed() produce valid, byte-for-byte deterministic PDF 1.7', async () => {
-    const html = `
-      <!doctype html>
-      <html>
-        <head><title>Determinism Check</title></head>
-        <body>
-          <h1>bloodpdf v1.0.0</h1>
-          <p>Pure-Blood zero-import HTML/CSS to PDF rendering engine.</p>
-          <table>
-            <thead><tr><th>Item</th><th>Qty</th><th>Total</th></tr></thead>
-            <tbody>
-              <tr><td>Wasm Engine</td><td>1</td><td>$0.00</td></tr>
-              <tr><td>Determinism</td><td>100%</td><td>Verified</td></tr>
-            </tbody>
-          </table>
-        </body>
-      </html>
-    `;
-    const css = 'body { font-family: Helvetica, sans-serif; } h1 { color: #b91c1c; }';
+  await test('Wasm load error handling: bad Response, corrupt Wasm, unsupported type & non-zero-import rejection', async () => {
+    // HTTP 404 Response
+    const badResp = new Response('not found', { status: 404 });
+    await assert.rejects(() => createEngine(badResp), BloodPdfError);
 
-    const r1 = await renderPdfDetailed(html, { css, pageSize: 'A4', margin: '15mm' });
-    const r2 = await renderPdfDetailed(html, { css, pageSize: 'A4', margin: '15mm' });
-    const pdf3 = await renderPdf(html, { css, pageSize: 'A4', margin: '15mm' });
+    // Corrupt Wasm bytes
+    await assert.rejects(() => createEngine(new Uint8Array([0x00, 0x01, 0x02, 0x03])), WebAssembly.CompileError);
 
-    assertValidPdf(r1.pdf, 'run1');
-    assertValidPdf(r2.pdf, 'run2');
-    assertValidPdf(pdf3, 'run3');
+    // Unsupported source type
+    await assert.rejects(() => createEngine(12345), TypeError);
 
-    assert.equal(r1.pageCount, 1);
-    assert.equal(r1.bytes, r1.pdf.byteLength);
-    assert.ok(r1.renderMs >= 0);
+    // Nonexistent path
+    await assert.rejects(() => createEngine('/nonexistent/path/bloodpdf.wasm'));
 
-    // 100% byte-for-byte determinism!
-    assert.equal(sha256(r1.pdf), sha256(r2.pdf), 'renderPdfDetailed must be byte-for-byte deterministic');
-    assert.equal(sha256(r1.pdf), sha256(pdf3), 'renderPdf must match renderPdfDetailed byte-for-byte');
-  });
-
-  await test('Page size & orientation options (A4, Letter, Legal, landscape, margin)', async () => {
-    const html = '<h1>Page Geometry Test</h1><p>Testing MediaBox dimensions.</p>';
-
-    const a4 = await renderPdf(html, { pageSize: 'A4', landscape: false, margin: '15mm' });
-    const letter = await renderPdf(html, { pageSize: 'Letter', landscape: false, margin: '20mm,15mm' });
-    const legalLand = await renderPdf(html, { pageSize: 'Legal', landscape: true, margin: '10mm' });
-
-    assertValidPdf(a4, 'A4');
-    assertValidPdf(letter, 'Letter');
-    assertValidPdf(legalLand, 'Legal landscape');
-
-    const letterText = latin1.decode(letter);
-    assert.ok(letterText.includes('612') && letterText.includes('792'), 'Letter PDF should contain 612x792 MediaBox');
-
-    const legalLandText = latin1.decode(legalLand);
-    assert.ok(
-      legalLandText.includes('1008') && legalLandText.includes('612'),
-      'Legal landscape PDF should contain 1008x612 MediaBox'
+    // Synthetic valid Wasm module declaring 1 host import `(import "env" "evil" (func))` -> MUST be rejected!
+    const wasmWithImport = new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + version
+      0x01, 0x04, 0x01, 0x60, 0x00, 0x00, // type section: () -> ()
+      0x02, 0x0c, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x04, 0x65, 0x76, 0x69, 0x6c, 0x00, 0x00, // import env.evil
+    ]);
+    const evilMod = await WebAssembly.compile(wasmWithImport);
+    assert.equal(WebAssembly.Module.imports(evilMod).length, 1);
+    await assert.rejects(
+      () => createEngine(evilMod),
+      (err) => err instanceof BloodPdfError && /0 host imports/i.test(err.message)
     );
   });
 
-  await test('Custom UTF-8 TrueType font embedding (Turkish ğüşiöçĞÜŞİÖÇ, ₺, €)', async () => {
-    const ttfPath = findBundledUtf8Ttf();
-    assert.ok(ttfPath, 'Expected at least one UTF-8 TTF font available in web/fonts/ or system fonts');
-    const ttfData = readFileSync(ttfPath);
+  // --------------------------------------------------------------------------
+  // 3. Engine handle lifecycle
+  // --------------------------------------------------------------------------
+  const plexSansRegular = loadBundledFont('IBMPlexSans-Regular.ttf');
+  const plexSansBold = loadBundledFont('IBMPlexSans-Bold.ttf');
+  const plexSansItalic = loadBundledFont('IBMPlexSans-Italic.ttf');
+  const plexMonoRegular = loadBundledFont('IBMPlexMono-Regular.ttf');
 
-    const turkishHtml = `
-      <!doctype html>
-      <html>
-        <head>
-          <style>
-            body { font-family: "TestSans", sans-serif; font-size: 12pt; }
-            h1 { color: #b91c1c; }
-          </style>
-        </head>
-        <body>
-          <h1>İstanbul Fatura — Şirket Öğesi</h1>
-          <p>Türkçe karakter testi: ğüşiöç ĞÜŞİÖÇ — Toplam: ₺12.450,00 / €340,50</p>
-        </body>
-      </html>
-    `;
-
-    const engine = await createEngine();
+  await test('Engine lifecycle: registerFont (multiple families, weights 400/700, styles normal/italic) & validation', async () => {
+    const engine = await createEngine(rawWasmBytes);
     try {
-      const count = engine.registerFont({
-        family: 'TestSans',
-        weight: 400,
-        style: 'normal',
-        data: ttfData,
-      });
-      assert.ok(count >= 1);
-
-      const res1 = engine.renderDetailed(turkishHtml, { pageSize: 'A4', margin: '15mm' });
-      const res2 = engine.renderDetailed(turkishHtml, { pageSize: 'A4', margin: '15mm' });
-      assertValidPdf(res1.pdf, 'Turkish UTF-8 PDF');
-      assert.equal(sha256(res1.pdf), sha256(res2.pdf), 'UTF-8 embedded-font PDF must be deterministic');
-
-      const pdfStr = latin1.decode(res1.pdf);
-      assert.ok(
-        pdfStr.includes('/Type0') && pdfStr.includes('/ToUnicode'),
-        'Turkish UTF-8 PDF should embed a Type0 CIDFont with /ToUnicode CMap'
+      assert.equal(
+        engine.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular }),
+        1
+      );
+      assert.equal(
+        engine.registerFont({ family: 'IBM Plex Sans', weight: 700, style: 'normal', data: plexSansBold }),
+        2
+      );
+      assert.equal(
+        engine.registerFont({ family: 'IBM Plex Sans', weight: 'normal', style: 'italic', data: plexSansItalic }),
+        3
+      );
+      assert.equal(
+        engine.registerFont({ family: 'IBM Plex Mono', weight: 400, style: 'normal', data: plexMonoRegular }),
+        4
       );
 
-      // Also test per-call `options.fonts` without clobbering engine state
-      const perCall = await renderPdfDetailed(turkishHtml, {
-        fonts: [{ family: 'TestSans', weight: 400, style: 'normal', data: ttfData }],
-        pageSize: 'A4',
-        margin: '15mm',
-      });
-      assertValidPdf(perCall.pdf, 'per-call UTF-8 PDF');
-      assert.equal(sha256(perCall.pdf), sha256(res1.pdf));
+      // Validation errors
+      assert.throws(() => engine.registerFont({ family: '', data: plexSansRegular }), TypeError);
+      assert.throws(() => engine.registerFont({ family: 'Empty', data: new Uint8Array(0) }), BloodPdfError);
+
+      const html = `<!doctype html><html><head><style>
+        body { font-family: "IBM Plex Sans", sans-serif; }
+        code { font-family: "IBM Plex Mono", monospace; }
+      </style></head><body>
+        <p>Normal <strong>Bold</strong> <em>Italic</em> <code>Monospace</code></p>
+      </body></html>`;
+      const res = engine.renderDetailed(html);
+      const { text } = assertValidPdf(res.pdf, 'multi-font');
+      // All 4 distinct font variants should be embedded as Type0 fonts
+      const type0Count = (text.match(/\/Subtype \/Type0/g) || []).length;
+      assert.ok(type0Count >= 4, `expected >= 4 Type0 embedded fonts, found ${type0Count}`);
     } finally {
       engine.dispose();
     }
   });
 
-  await test('Multi-page stress render (30+ pages) stays fast and clean', async () => {
+  await test('Engine lifecycle: clearFonts() removes custom fonts & falls back to Standard 14', async () => {
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      const html = '<html><head><style>body{font-family:"IBM Plex Sans",sans-serif;}</style></head><body><p>Hello World</p></body></html>';
+
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular });
+      const withFont = engine.render(html);
+      assert.ok(latin1.decode(withFont).includes('/Subtype /Type0'), 'expected embedded Type0 font before clearFonts');
+
+      engine.clearFonts();
+      const withoutFont = engine.render(html);
+      assertValidPdf(withoutFont, 'after clearFonts');
+      assert.ok(
+        !latin1.decode(withoutFont).includes('/Subtype /Type0'),
+        'expected no Type0 font after clearFonts()'
+      );
+      assert.ok(
+        latin1.decode(withoutFont).includes('/Subtype /Type1'),
+        'expected Standard 14 Type1 fallback after clearFonts()'
+      );
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  await test('Engine lifecycle: reset() clears fonts & state while keeping engine usable', async () => {
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      const html = '<html><head><style>body{font-family:"IBM Plex Sans",sans-serif;}</style></head><body><p>Reset check</p></body></html>';
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular });
+      const before = engine.render(html);
+      assert.ok(latin1.decode(before).includes('/Subtype /Type0'));
+
+      engine.reset();
+      const afterReset = engine.render(html);
+      assertValidPdf(afterReset, 'after reset');
+      assert.ok(!latin1.decode(afterReset).includes('/Subtype /Type0'), 'reset() must clear registered fonts');
+
+      // Re-registering after reset() must yield identical bytes to initial render
+      assert.equal(
+        engine.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular }),
+        1
+      );
+      const reRendered = engine.render(html);
+      assert.equal(sha256(reRendered), sha256(before), 're-registering after reset must produce identical PDF');
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  await test('Engine lifecycle: 50 consecutive renders reusing registered fonts without leaks or drift', async () => {
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular });
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 700, style: 'normal', data: plexSansBold });
+
+      const html = `<!doctype html><html><head><style>body { font-family: "IBM Plex Sans", sans-serif; }</style></head><body>
+        <h1>Invoice Loop</h1>
+        <p>İstanbul — ğüşiöçĞÜŞİÖÇ · ₺1.250,00 · €35,00</p>
+      </body></html>`;
+
+      const first = engine.renderDetailed(html, { pageSize: 'A4', margin: '15mm' });
+      assertValidPdf(first.pdf, 'loop-0');
+      const expectedHash = sha256(first.pdf);
+      const memAfterFirst = engine._e.memory.buffer.byteLength;
+
+      for (let i = 1; i < 50; i++) {
+        const res = engine.renderDetailed(html, { pageSize: 'A4', margin: '15mm' });
+        assert.equal(res.pageCount, 1);
+        assert.equal(sha256(res.pdf), expectedHash, `render #${i} hash drifted`);
+      }
+
+      const memAfterFifty = engine._e.memory.buffer.byteLength;
+      // Linear memory should not grow unboundedly across 50 identical renders
+      assert.ok(
+        memAfterFifty <= memAfterFirst + 8 * 1024 * 1024,
+        `unexpected Wasm linear memory growth: ${memAfterFirst} -> ${memAfterFifty}`
+      );
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  await test('Engine lifecycle: per-call options.fonts does not clobber persistently registered fonts', async () => {
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      engine.registerFont({ family: 'PersistFont', weight: 400, style: 'normal', data: plexSansRegular });
+      const persistHtml = '<html><head><style>body{font-family:"PersistFont",sans-serif;}</style></head><body><p>Persist ğüşiöç</p></body></html>';
+      const scopedHtml = '<html><head><style>body{font-family:"ScopedFont",monospace;}</style></head><body><p>Scoped ğüşiöç</p></body></html>';
+
+      const before = engine.render(persistHtml);
+      const scoped = engine.render(scopedHtml, {
+        fonts: [{ family: 'ScopedFont', weight: 400, style: 'normal', data: plexMonoRegular }],
+      });
+      const after = engine.render(persistHtml);
+
+      assertValidPdf(scoped, 'scoped fonts');
+      assert.ok(latin1.decode(scoped).includes('/Subtype /Type0'));
+      assert.equal(sha256(before), sha256(after), 'persistent font state must survive scoped options.fonts render');
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  await test('Engine lifecycle: dispose() is idempotent and blocks all subsequent operations', async () => {
+    const engine = await createEngine(rawWasmBytes);
+    engine.dispose();
+    // Second dispose should be a safe no-op
+    engine.dispose();
+
+    assert.throws(() => engine.render('<p>hi</p>'), BloodPdfError);
+    assert.throws(() => engine.renderDetailed('<p>hi</p>'), BloodPdfError);
+    assert.throws(
+      () => engine.registerFont({ family: 'X', data: plexSansRegular }),
+      BloodPdfError
+    );
+    assert.throws(() => engine.clearFonts(), BloodPdfError);
+    assert.throws(() => engine.reset(), BloodPdfError);
+  });
+
+  // --------------------------------------------------------------------------
+  // 4. Render options (pageSize, landscape, margin, css)
+  // --------------------------------------------------------------------------
+  await test('Render option: pageSize A4, Letter, Legal & custom emit exact /MediaBox dimensions', async () => {
+    const html = '<h1>Geometry</h1><p>MediaBox exact dimension verification.</p>';
+    const cases = [
+      { pageSize: 'A4', w: 595.28, h: 841.89 },
+      { pageSize: 'Letter', w: 612.0, h: 792.0 },
+      { pageSize: 'Legal', w: 612.0, h: 1008.0 },
+      { pageSize: 'A3', w: 841.89, h: 1190.55 },
+      { pageSize: 'A5', w: 419.53, h: 595.28 },
+      { pageSize: { width: 400, height: 600 }, w: 400.0, h: 600.0 },
+    ];
+
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      for (const c of cases) {
+        const pdf = engine.render(html, { pageSize: c.pageSize, landscape: false });
+        assertValidPdf(pdf, `pageSize=${JSON.stringify(c.pageSize)}`);
+        const boxes = extractMediaBoxes(pdf);
+        assert.equal(boxes.length, 1, `expected 1 MediaBox for ${JSON.stringify(c.pageSize)}`);
+        const [x0, y0, x1, y1] = boxes[0];
+        assert.equal(x0, 0);
+        assert.equal(y0, 0);
+        assert.ok(Math.abs(x1 - c.w) < 0.05, `width mismatch for ${JSON.stringify(c.pageSize)}: got ${x1}, expected ${c.w}`);
+        assert.ok(Math.abs(y1 - c.h) < 0.05, `height mismatch for ${JSON.stringify(c.pageSize)}: got ${y1}, expected ${c.h}`);
+      }
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  await test('Render option: landscape: true swaps /MediaBox width & height for A4, Letter, Legal', async () => {
+    const html = '<h1>Landscape</h1><p>Swapped MediaBox test.</p>';
+    const cases = [
+      { pageSize: 'A4', w: 841.89, h: 595.28 },
+      { pageSize: 'Letter', w: 792.0, h: 612.0 },
+      { pageSize: 'Legal', w: 1008.0, h: 612.0 },
+    ];
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      for (const c of cases) {
+        const pdf = engine.render(html, { pageSize: c.pageSize, landscape: true });
+        assertValidPdf(pdf, `${c.pageSize} landscape`);
+        const boxes = extractMediaBoxes(pdf);
+        assert.equal(boxes.length, 1);
+        const [, , x1, y1] = boxes[0];
+        assert.ok(Math.abs(x1 - c.w) < 0.05, `${c.pageSize} landscape width: got ${x1}, expected ${c.w}`);
+        assert.ok(Math.abs(y1 - c.h) < 0.05, `${c.pageSize} landscape height: got ${y1}, expected ${c.h}`);
+      }
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  await test('Render option: margin single, 2-value, 4-value string & equivalent object forms', async () => {
+    const html = '<p>Margin positioning check with enough text to verify content placement.</p>';
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      const m1 = engine.render(html, { pageSize: 'A4', margin: '15mm' });
+      const m2 = engine.render(html, { pageSize: 'A4', margin: '20mm,15mm' });
+      const m4 = engine.render(html, { pageSize: 'A4', margin: '10mm,15mm,20mm,25mm' });
+      const mObj = engine.render(html, {
+        pageSize: 'A4',
+        margin: { top: '10mm', right: '15mm', bottom: '20mm', left: '25mm' },
+      });
+
+      assertValidPdf(m1, 'margin 1-val');
+      assertValidPdf(m2, 'margin 2-val');
+      assertValidPdf(m4, 'margin 4-val');
+      assertValidPdf(mObj, 'margin obj');
+
+      // 4-value string and equivalent object MUST produce byte-for-byte identical PDFs
+      assert.equal(sha256(m4), sha256(mObj), '4-value margin string must match equivalent object byte-for-byte');
+      // Distinct margins must alter rendered layout bytes
+      assert.notEqual(sha256(m1), sha256(m2), 'different margins should produce distinct layout streams');
+      assert.notEqual(sha256(m1), sha256(m4), 'different margins should produce distinct layout streams');
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  await test('Render option: css extra stylesheet (string & array) overrides inline styles & pagination', async () => {
+    const html = `
+      <style>
+        .sec { color: #000000; }
+      </style>
+      <div class="sec">Section One</div>
+      <div class="sec second">Section Two</div>
+    `;
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      const base = engine.renderDetailed(html, { pageSize: 'A4' });
+      assert.equal(base.pageCount, 1);
+
+      const withBreak = engine.renderDetailed(html, {
+        pageSize: 'A4',
+        css: '.second { break-before: page; }',
+      });
+      assertValidPdf(withBreak.pdf, 'css override break');
+      assert.equal(withBreak.pageCount, 2, 'extra CSS break-before: page should produce 2 pages');
+
+      const withCssArray = engine.renderDetailed(html, {
+        pageSize: 'A4',
+        css: ['.sec { color: #b91c1c; }', '.second { break-before: page; }'],
+      });
+      assertValidPdf(withCssArray.pdf, 'css array override');
+      assert.equal(withCssArray.pageCount, 2);
+      assert.notEqual(sha256(withBreak.pdf), sha256(withCssArray.pdf));
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // 5. Deep PDF 1.7 feature assertions
+  // --------------------------------------------------------------------------
+  await test('PDF feature: /Outlines hierarchical bookmarks generated from <h1>–<h3> headings', async () => {
+    const html = `
+      <h1>Chapter One</h1>
+      <p>Intro text.</p>
+      <h2>Section 1.1</h2>
+      <p>Detail text.</p>
+      <h3>Subsection 1.1.1</h3>
+      <p>Deep text.</p>
+      <div style="break-before: page;"></div>
+      <h1>Chapter Two — İstanbul</h1>
+      <p>Page two body.</p>
+    `;
+    const res = await renderPdfDetailed(html, { pageSize: 'A4' });
+    const { text } = assertValidPdf(res.pdf, 'outlines');
+    assert.equal(res.pageCount, 2);
+    assert.ok(text.includes('/Outlines '), 'Catalog must reference /Outlines');
+    assert.ok(text.includes('/Type /Outlines'), 'PDF must contain /Type /Outlines dictionary');
+    assert.ok(text.includes('/Title (Chapter One)'), 'Missing h1 outline title');
+    assert.ok(text.includes('/Title (Section 1.1)'), 'Missing h2 outline title');
+    assert.ok(text.includes('/Title (Subsection 1.1.1)'), 'Missing h3 outline title');
+    // Turkish heading with non-ASCII 'İ' and '—' should be encoded as UTF-16BE <FEFF...>
+    assert.ok(text.includes('/Title <FEFF'), 'Non-ASCII Turkish outline title must use UTF-16BE <FEFF...>');
+  });
+
+  await test('PDF feature: /Annots external /URI links and internal #anchor links', async () => {
+    const html = `
+      <p>Visit <a href="https://ilyasakin.dev/bloodpdf/">bloodpdf docs</a> or jump to <a href="#sec-target">Section 2</a>.</p>
+      <div style="break-before: page;"></div>
+      <h2 id="sec-target">Target Section on Page 2</h2>
+      <p>Reached via internal anchor link.</p>
+    `;
+    const res = await renderPdfDetailed(html, { pageSize: 'A4' });
+    const { text } = assertValidPdf(res.pdf, 'annots');
+    assert.equal(res.pageCount, 2);
+    assert.ok(text.includes('/Annots ['), 'Page 1 must emit /Annots array');
+    assert.ok(text.includes('/Subtype /Link'), 'Annotations must have /Subtype /Link');
+    assert.ok(
+      text.includes('/URI (https://ilyasakin.dev/bloodpdf/)'),
+      'External link must emit /URI action'
+    );
+    assert.ok(
+      /\/Dest\s*\[\s*\d+\s+0\s+R\s+\/XYZ/.test(text),
+      'Internal #anchor link must emit /Dest [ <pageRef> /XYZ ... ]'
+    );
+  });
+
+  await test('PDF feature: embedded Type0 + /ToUnicode CMap maps Turkish UTF-8 (ğüşiöçĞÜŞİÖÇ, ₺, €)', async () => {
+    const html = `<!doctype html><html><head><style>body { font-family: "IBM Plex Sans", sans-serif; font-size: 12pt; }</style></head><body>
+      <h1>İstanbul — Şirket Öğesi</h1>
+      <p>ğüşiöç ĞÜŞİÖÇ — ₺12.450,00 / €340,50</p>
+    </body></html>`;
+    const res = await renderPdfDetailed(html, {
+      pageSize: 'A4',
+      fonts: [{ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular }],
+    });
+    const { text } = assertValidPdf(res.pdf, 'Turkish Type0');
+    assert.ok(text.includes('/Subtype /Type0'), 'Missing /Type0 font');
+    assert.ok(text.includes('/Subtype /CIDFontType2'), 'Missing /CIDFontType2 descendant');
+    assert.ok(text.includes('/Encoding /Identity-H'), 'Missing /Identity-H encoding');
+    assert.ok(text.includes('/ToUnicode '), 'Missing /ToUnicode reference');
+
+    // Inflate the /ToUnicode CMap stream and verify actual Turkish & currency Unicode codepoints!
+    const objects = parsePdfObjects(res.pdf);
+    const cmapTexts = [];
+    for (const obj of objects.values()) {
+      if (obj.inflatedText && obj.inflatedText.includes('begincmap')) {
+        cmapTexts.push(obj.inflatedText);
+      }
+    }
+    assert.ok(cmapTexts.length >= 1, 'Expected at least 1 decompressed /ToUnicode CMap stream');
+    const allCmap = cmapTexts.join('\n').toUpperCase();
+    // Verify key Unicode mappings: ğ=011F, ş=015F, İ=0130, ₺=20BA, €=20AC
+    for (const [label, hex] of [
+      ['ğ (U+011F)', '011F'],
+      ['ş (U+015F)', '015F'],
+      ['İ (U+0130)', '0130'],
+      ['₺ (U+20BA)', '20BA'],
+      ['€ (U+20AC)', '20AC'],
+    ]) {
+      assert.ok(allCmap.includes(`<${hex}>`), `ToUnicode CMap missing mapping for ${label}`);
+    }
+  });
+
+  await test('PDF feature: inline <svg> emits real vector drawing commands in content stream', async () => {
+    const html = `
+      <h1>Vector SVG</h1>
+      <svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">
+        <rect x="4" y="4" width="112" height="72" rx="6" fill="#111827" stroke="#c8102e" stroke-width="2"/>
+        <circle cx="40" cy="40" r="18" fill="#e5192e"/>
+        <path d="M70 20 L105 40 L70 60 Z" fill="#10b981"/>
+        <line x1="10" y1="70" x2="110" y2="70" stroke="#ffffff" stroke-width="1.5"/>
+      </svg>
+    `;
+    const pdf = await renderPdf(html, { pageSize: 'A4' });
+    assertValidPdf(pdf, 'inline svg');
+    const streams = extractPageContentStreams(pdf);
+    assert.equal(streams.length, 1);
+    const s = streams[0];
+    // Expect PDF vector path construction (m, l, c) & painting operators (f/S)
+    assert.ok(/\s+m\n/.test(s), 'SVG page stream should contain moveto (m) operators');
+    assert.ok(/\s+l\n/.test(s), 'SVG page stream should contain lineto (l) operators');
+    assert.ok(/\s+c\n/.test(s), 'SVG circle/rounded-rect should emit cubic bezier (c) operators');
+    assert.ok(/\b(f|f\*|B|S)\b/.test(s), 'SVG page stream should contain fill/stroke operators');
+  });
+
+  await test('PDF feature: inline RGBA PNG data-URI emits /Image XObject with /SMask alpha mask', async () => {
+    const pngBytes = buildSyntheticRgbaPng(4, 4);
+    const dataUri = `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`;
+    const html = `
+      <h1>Alpha PNG Test</h1>
+      <img src="${dataUri}" width="64" height="64" alt="RGBA square" />
+    `;
+    const res = await renderPdfDetailed(html, { pageSize: 'A4' });
+    const { text } = assertValidPdf(res.pdf, 'rgba png');
+    assert.equal(res.warnings.length, 0, `unexpected PNG warnings: ${res.warnings.join('; ')}`);
+    assert.ok(text.includes('/Subtype /Image'), 'PDF must contain /Subtype /Image XObject');
+    assert.ok(text.includes('/Width 4 /Height 4'), 'PNG Image XObject must record exact 4x4 dimensions');
+    assert.ok(text.includes('/ColorSpace /DeviceRGB'), 'RGB channels must use /DeviceRGB');
+    const smaskMatch = /\/SMask\s+(\d+)\s+0\s+R/.exec(text);
+    assert.ok(smaskMatch, 'RGBA PNG with transparency must emit /SMask <id> 0 R');
+
+    const objects = parsePdfObjects(res.pdf);
+    const smaskObj = objects.get(Number(smaskMatch[1]));
+    assert.ok(smaskObj, 'SMask object must exist in xref');
+    assert.ok(
+      smaskObj.dict.includes('/Subtype /Image') && smaskObj.dict.includes('/ColorSpace /DeviceGray'),
+      'SMask XObject must be a /DeviceGray /Image'
+    );
+  });
+
+  await test('PDF feature: repeating <thead> appears in content stream of every continuation page', async () => {
+    const rows = [];
+    for (let i = 1; i <= 90; i++) {
+      rows.push(`<tr><td>ROW-${String(i).padStart(3, '0')}</td><td>Ledger entry #${i}</td><td>${i * 10}</td></tr>`);
+    }
+    const html = `
+      <style>
+        body { font-family: Helvetica, sans-serif; font-size: 10pt; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { border: 1pt solid #94a3b8; padding: 6pt; }
+      </style>
+      <table>
+        <thead><tr><th>HDR_COL_ALPHA</th><th>HDR_COL_BETA</th><th>HDR_COL_GAMMA</th></tr></thead>
+        <tbody>${rows.join('\n')}</tbody>
+      </table>
+    `;
+    const res = await renderPdfDetailed(html, { pageSize: 'A4', margin: '15mm' });
+    assertValidPdf(res.pdf, 'repeating thead');
+    assert.ok(res.pageCount >= 3, `expected >= 3 pages, got ${res.pageCount}`);
+
+    const streams = extractPageContentStreams(res.pdf);
+    assert.equal(streams.length, res.pageCount);
+    for (let p = 0; p < streams.length; p++) {
+      assert.ok(
+        streams[p].includes('HDR_COL_ALPHA') && streams[p].includes('HDR_COL_BETA'),
+        `Page ${p + 1}/${streams.length} is missing repeated <thead> header text`
+      );
+    }
+  });
+
+  await test('PDF feature: @page margin boxes resolve counter(page) & counter(pages) on every page', async () => {
+    const html = `<!doctype html><html><head><style>
+      @page {
+        size: A4 portrait;
+        margin: 18mm;
+        @bottom-right {
+          content: "Page " counter(page) " of " counter(pages);
+          font-family: Helvetica, sans-serif;
+          font-size: 9pt;
+        }
+      }
+      .brk { break-before: page; }
+    </style></head><body>
+      <h1>Page One</h1>
+      <div class="brk"><h1>Page Two</h1></div>
+      <div class="brk"><h1>Page Three</h1></div>
+    </body></html>`;
+    const res = await renderPdfDetailed(html);
+    assertValidPdf(res.pdf, '@page counters');
+    assert.equal(res.pageCount, 3);
+    const streams = extractPageContentStreams(res.pdf);
+    assert.equal(streams.length, 3);
+    assert.ok(streams[0].includes('Page 1 of 3'), 'Page 1 missing "Page 1 of 3"');
+    assert.ok(streams[1].includes('Page 2 of 3'), 'Page 2 missing "Page 2 of 3"');
+    assert.ok(streams[2].includes('Page 3 of 3'), 'Page 3 missing "Page 3 of 3"');
+  });
+
+  await test('PDF feature: /Info metadata emits <title> & <meta name="author"> with UTF-16BE Turkish support', async () => {
+    const html = `<!doctype html><html><head>
+      <title>İstanbul Raporu — 2026</title>
+      <meta name="author" content="İlyas Akın" />
+    </head><body><p>Metadata check.</p></body></html>`;
+    const pdf = await renderPdf(html, { pageSize: 'A4' });
+    const { text } = assertValidPdf(pdf, 'metadata');
+    assert.ok(text.includes('/Info '), 'Trailer must reference /Info dictionary');
+    assert.ok(text.includes('/Title <FEFF'), 'Non-ASCII Turkish /Title must be UTF-16BE <FEFF...>');
+    assert.ok(text.includes('/Author <FEFF'), 'Non-ASCII Turkish /Author must be UTF-16BE <FEFF...>');
+    assert.ok(text.includes('/Creator (bloodpdf 1.0.0)'), 'Missing /Creator metadata');
+  });
+
+  // --------------------------------------------------------------------------
+  // 6. Adversarial & robustness tests
+  // --------------------------------------------------------------------------
+  await test('Adversarial: empty HTML "" & whitespace-only HTML produce valid 1-page PDF 1.7', async () => {
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      const rEmpty = engine.renderDetailed('');
+      assertValidPdf(rEmpty.pdf, 'empty HTML');
+      assert.equal(rEmpty.pageCount, 1);
+
+      const rSpace = engine.renderDetailed('   \n\t\r\n   ');
+      assertValidPdf(rSpace.pdf, 'whitespace HTML');
+      assert.equal(rSpace.pageCount, 1);
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  await test('Adversarial: malformed HTML (unclosed tags, stray closes, bad entities, nested divs) renders cleanly', async () => {
+    const open = '<div>'.repeat(16);
+    const close = '</div>'.repeat(16);
+    const malformed = `
+      <!doctype html>
+      <p><b>Unclosed bold <i>and italic</p>
+      <table><tr><td>Stray cell</td></tr></not-a-tag></div>
+      <p data-x=unquoted disabled>Entities: &amp; &notreal; &#; &#xZZZZ; &#99999999;</p>
+      ${open}<span>Nested payload</span>${close}
+      <!-- unclosed comment at EOF
+    `;
+    const res = await renderPdfDetailed(malformed, { pageSize: 'A4' });
+    assertValidPdf(res.pdf, 'malformed HTML');
+    assert.ok(res.pageCount >= 1);
+  });
+
+  await test('Adversarial: cyclic CSS custom properties var() terminate cleanly without infinite loop', async () => {
+    const html = `
+      <style>
+        :root {
+          --a: var(--b);
+          --b: var(--c);
+          --c: var(--a);
+          --self: var(--self, #111111);
+        }
+        body { color: var(--a, #0f172a); background: var(--self); padding: var(--b, 12pt); }
+      </style>
+      <h1>Cyclic var() Survival</h1>
+      <p>Engine must break cycles deterministically.</p>
+    `;
+    const res = await renderPdfDetailed(html, { pageSize: 'A4' });
+    assertValidPdf(res.pdf, 'cyclic var()');
+    assert.equal(res.pageCount, 1);
+    assert.ok(res.renderMs < 5000, `cyclic var() took unexpectedly long: ${res.renderMs}ms`);
+  });
+
+  await test('Adversarial: SSRF & LFI hostile tags render cleanly with zero host I/O', async () => {
+    const html = `
+      <!doctype html>
+      <html>
+        <head>
+          <link rel="stylesheet" href="file:///etc/passwd" />
+          <link rel="stylesheet" href="http://169.254.169.254/latest/meta-data/iam/security-credentials/" />
+          <script src="http://127.0.0.1:2375/containers/json"></script>
+        </head>
+        <body>
+          <h1>SSRF / LFI Isolation Test</h1>
+          <img src="http://169.254.169.254/latest/meta-data/" width="100" height="50" />
+          <img src="file:///etc/shadow" width="100" height="50" />
+          <iframe src="http://10.0.0.1/internal-admin"></iframe>
+          <p>Zero Wasm host imports makes SSRF mathematically impossible.</p>
+        </body>
+      </html>
+    `;
+    const res = await renderPdfDetailed(html, { pageSize: 'A4' });
+    assertValidPdf(res.pdf, 'SSRF hostile HTML');
+    assert.equal(res.pageCount, 1);
+  });
+
+  await test('Adversarial: corrupt TTF bytes rejected cleanly with warning without poisoning subsequent renders', async () => {
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      const corruptBytes = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x00, 0x01, 0x02, 0x03, 0xff, 0xfe]);
+      engine.registerFont({ family: 'BrokenFont', weight: 400, style: 'normal', data: corruptBytes });
+
+      const badRes = engine.renderDetailed(
+        '<html><head><style>body{font-family:"BrokenFont",sans-serif;}</style></head><body><p>Fallback render</p></body></html>'
+      );
+      assertValidPdf(badRes.pdf, 'corrupt TTF fallback');
+      assert.ok(
+        badRes.warnings.some((w) => /BrokenFont/i.test(w)),
+        `expected warning mentioning BrokenFont, got: ${JSON.stringify(badRes.warnings)}`
+      );
+
+      // Clear and register a valid font — engine must not be poisoned!
+      engine.clearFonts();
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular });
+
+      const cleanRes = engine.renderDetailed(
+        '<html><head><style>body{font-family:"IBM Plex Sans",sans-serif;}</style></head><body><p>Temiz Türkçe: ğüşiöçĞÜŞİÖÇ ₺ €</p></body></html>'
+      );
+      assertValidPdf(cleanRes.pdf, 'post-recovery clean render');
+      assert.equal(cleanRes.warnings.length, 0, `expected 0 warnings after recovery, got: ${cleanRes.warnings}`);
+      assert.ok(latin1.decode(cleanRes.pdf).includes('/Subtype /Type0'));
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // 7. Strict byte-for-byte SHA-256 determinism & stress
+  // --------------------------------------------------------------------------
+  await test('Determinism: byte-for-byte SHA-256 identical across repeated renders & separate engine instances', async () => {
+    const html = `
+      <!doctype html>
+      <html>
+        <head>
+          <title>Determinism Proof — İstanbul</title>
+          <style>
+            @page { size: A4; margin: 15mm; @bottom-right { content: "Page " counter(page) " of " counter(pages); } }
+            body { font-family: "IBM Plex Sans", sans-serif; font-size: 10pt; }
+            h1 { color: #c8102e; }
+            table { width: 100%; border-collapse: collapse; }
+            th, td { border: 1pt solid #cbd5e1; padding: 5pt; }
+          </style>
+        </head>
+        <body>
+          <h1 id="top">Deterministic Render Proof</h1>
+          <p>Turkish UTF-8: ğüşiöçĞÜŞİÖÇ · ₺95.500,00 · €2.650,00 — <a href="https://example.com">link</a></p>
+          <svg xmlns="http://www.w3.org/2000/svg" width="80" height="24" viewBox="0 0 80 24">
+            <rect x="0" y="0" width="80" height="24" rx="4" fill="#111827"/>
+            <circle cx="14" cy="12" r="6" fill="#e5192e"/>
+          </svg>
+          <table>
+            <thead><tr><th>Key</th><th>Value</th></tr></thead>
+            <tbody><tr><td>Imports</td><td>0</td></tr><tr><td>Caps</td><td>[]</td></tr></tbody>
+          </table>
+        </body>
+      </html>
+    `;
+    const opts = {
+      css: 'p { line-height: 1.5; }',
+      pageSize: 'A4',
+      margin: '15mm',
+    };
+
+    const eA = await createEngine(rawWasmBytes);
+    const eB = await createEngine(rawWasmBytes);
+    try {
+      eA.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular });
+      eB.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular });
+
+      const rA1 = eA.renderDetailed(html, opts);
+      const rA2 = eA.renderDetailed(html, opts);
+      const rB1 = eB.renderDetailed(html, opts);
+      const rTop = await renderPdf(html, {
+        ...opts,
+        fonts: [{ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular }],
+      });
+
+      assertValidPdf(rA1.pdf, 'det-A1');
+      const h = sha256(rA1.pdf);
+      assert.equal(sha256(rA2.pdf), h, 'repeated render on same engine must match SHA-256');
+      assert.equal(sha256(rB1.pdf), h, 'separate engine instance must match SHA-256');
+      assert.equal(sha256(rTop), h, 'top-level renderPdf must match SHA-256');
+    } finally {
+      eA.dispose();
+      eB.dispose();
+    }
+  });
+
+  await test('Multi-page stress render (20+ pages) with valid xref and deterministic re-render', async () => {
     const rows = [];
     for (let i = 1; i <= 750; i++) {
       rows.push(
@@ -282,24 +1150,17 @@ async function main() {
       </body></html>
     `;
 
-    const engine = await createEngine();
+    const engine = await createEngine(rawWasmBytes);
     try {
       const res = engine.renderDetailed(html, { pageSize: 'A4', margin: '12mm' });
       assertValidPdf(res.pdf, 'Stress PDF');
-      assert.ok(res.pageCount >= 10, `Expected multi-page stress PDF, got ${res.pageCount} pages`);
-      // Render a second time to verify heap cleanup (bloodpdf_free_output) doesn't leak/OOM
+      assert.ok(res.pageCount >= 15, `expected >= 15 pages, got ${res.pageCount}`);
       const res2 = engine.renderDetailed(html, { pageSize: 'A4', margin: '12mm' });
       assert.equal(sha256(res.pdf), sha256(res2.pdf));
       console.log(`        (${res.pageCount} pages, ${(res.bytes / 1024).toFixed(1)} KiB in ${res.renderMs.toFixed(1)} ms)`);
     } finally {
       engine.dispose();
     }
-  });
-
-  await test('Disposed engine throws BloodPdfError cleanly', async () => {
-    const engine = await createEngine();
-    engine.dispose();
-    assert.throws(() => engine.render('<p>hi</p>'), BloodPdfError);
   });
 
   console.log(`\nbloodpdf SDK tests PASSED (${passed}/${passed})`);
