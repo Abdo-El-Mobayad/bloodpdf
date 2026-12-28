@@ -272,7 +272,7 @@ async function main() {
   const fonts = getBundledFonts();
 
   const workloads = [
-    { id: 'invoice', label: 'SaaS Invoice (1p, Turkish UTF-8 + SVG QR)', html: getPresetById('invoice').html },
+    { id: 'invoice', label: 'Enterprise SaaS Invoice (1p, USD/EUR + SVG QR)', html: getPresetById('invoice').html },
     { id: 'report', label: 'Executive Financial Report (multi-page + SVG charts)', html: getPresetById('report').html },
     { id: 'stress50', label: '50-Page Table Stress Test (2,150 rows)', html: getPresetById('stress50').html },
   ];

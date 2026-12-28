@@ -1,18 +1,24 @@
 /**
- * bloodpdf v1.0.0 — Production HTML+CSS Document Presets.
+ * bloodpdf v1.0.0 — Global Production HTML+CSS Document Presets (11 Presets).
  *
  * Shared by the Live Web Studio (`web/app.js`), the reproducible benchmark
- * suite (`bench/run.mjs`), and visual/structural PDF verification.
+ * suite (`bench/run.mjs`), and Chrome 159 visual/structural verification.
  *
  * Every preset exercises real-world paged-media features with zero external
  * network dependencies (caps: [] / SSRF-impossible):
- *   1. invoice  — Turkish/UTF-8 SaaS Invoice (ğüşiöçĞÜŞİÖÇ, ₺, €, SVG logo + QR)
- *   2. report   — 3–4 Page Executive Financial Report (charts, repeating <thead>, @page counters, bookmarks)
- *   3. resume   — Modern 2-Column CV / Resume (CSS Grid, Flexbox pills, SVG avatar)
- *   4. ticket   — Boarding Pass & VIP Conference Ticket (Flexbox, dashed tear line, SVG barcode + 2D code)
- *   5. spec     — Technical Paper / API Spec (TOC #anchor links, code blocks, callouts, SVG diagram, bookmarks)
- *   6. stress50 — 50+ Page Multi-Column Data Ledger Stress Test (repeating <thead>, @page counters)
+ *   1. invoice      — Global Enterprise SaaS Invoice (USD/EUR, SVG logo + QR)
+ *   2. report       — 4-Page Executive Financial Report (SVG charts, repeating <thead>, bookmarks)
+ *   3. showcase     — 3-Page HTML5/CSS3 & Media Lab (JPEG/RGBA PNG, column-count, float, forms, colspan/rowspan)
+ *   4. catalog      — Visual Product Catalog (2×3 CSS Grid, 6 raster covers, absolute badges, box-shadow)
+ *   5. telemetry    — Lab Telemetry & Audit Sheet (circular avatar, ellipsis, gradient bars, SVG waveform, signature)
+ *   6. resume       — Modern 2-Column CV / Resume (CSS Grid, Flexbox pills, SVG monogram)
+ *   7. spec         — Technical Paper / API Spec (TOC #anchor links, code blocks, SVG diagram, bookmarks)
+ *   8. ticket       — Boarding Pass & VIP Summit Pass (SFO→ZRH, dashed tear line, barcode + 2D QR)
+ *   9. multilingual — Global UTF-8 & Multi-Currency (EN·DE·FR·ES·PL·TR ğüşiöçĞÜŞİÖÇ, $€£¥₺, math & ligatures)
+ *  10. stress50     — 50+ Page Multi-Region Ledger Stress Test (2,150 rows, sub-50ms)
+ *  11. stress100    — 100+ Page Extreme Ledger Stress Test (4,300 rows, live in browser Wasm)
  */
+import { getPresetMedia } from './preset-media.js';
 
 /**
  * Deterministic 21x21 QR-like SVG matrix (valid finder patterns, timing tracks,
@@ -101,16 +107,16 @@ function buildVectorBarcodeSvg(seed, widthPt, heightPt, fg = '#0f172a') {
 }
 
 // ============================================================================
-// PRESET 1 — Turkish / UTF-8 SaaS Invoice
+// PRESET 1 — Global Enterprise SaaS Invoice (USD / EUR + SVG QR)
 // ============================================================================
 const INVOICE_QR = buildVectorQrSvg(0x20260842, 74, '#111827', '#ffffff');
 
 const PRESET_INVOICE_HTML = `<!doctype html>
-<html lang="tr">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>e-Fatura KBT-2026-0842 — Kuzey Bulut Teknolojileri A.Ş.</title>
-  <meta name="author" content="Kuzey Bulut Teknolojileri A.Ş." />
+  <title>Invoice NSC-2026-0842 — Northstar Cloud Inc.</title>
+  <meta name="author" content="Northstar Cloud Inc." />
   <style>
     :root {
       --crimson: #c8102e;
@@ -126,13 +132,13 @@ const PRESET_INVOICE_HTML = `<!doctype html>
       size: A4 portrait;
       margin: 15mm 15mm 16mm 15mm;
       @bottom-left {
-        content: "Kuzey Bulut Teknolojileri A.Ş. · MERSİS 0598-0412-9010-0018 · İstanbul";
+        content: "Northstar Cloud Inc. · EIN 94-3810492 · San Francisco & Zürich";
         font-family: "IBM Plex Sans", sans-serif;
         font-size: 7.5pt;
         color: #6b7280;
       }
       @bottom-right {
-        content: "Sayfa " counter(page) " / " counter(pages);
+        content: "Page " counter(page) " of " counter(pages);
         font-family: "IBM Plex Mono", monospace;
         font-size: 7.5pt;
         color: #6b7280;
@@ -377,91 +383,91 @@ const PRESET_INVOICE_HTML = `<!doctype html>
         <rect x="15" y="15" width="7" height="2" rx="1" fill="#f9fafb"/>
       </svg>
       <div>
-        <div class="company-name">Kuzey Bulut Teknolojileri A.Ş.</div>
-        <p class="company-sub">Maslak Mah., Büyükdere Cad. No: 255, Sarıyer / İstanbul, Türkiye</p>
-        <p class="company-sub">Vergi Dairesi: Maslak · VKN: 5980412901 · fatura@kuzeybulut.com.tr</p>
+        <div class="company-name">Northstar Cloud Inc.</div>
+        <p class="company-sub">548 Market Street, Suite 41200, San Francisco, CA 94104, USA</p>
+        <p class="company-sub">EIN: 94-3810492 · EU VAT: CHE-412.890.114 · billing@northstar.cloud</p>
       </div>
     </div>
     <div class="invoice-meta">
-      <div class="doc-label">e-FATURA</div>
-      <div class="status-badge">✓ ÖDENDİ · TAHSİL EDİLDİ</div>
+      <div class="doc-label">INVOICE</div>
+      <div class="status-badge">✓ PAID · SETTLED</div>
     </div>
   </div>
 
   <div class="meta-grid">
     <div class="meta-col">
-      <h3>ALICI / MÜŞTERİ BİLGİLERİ</h3>
-      <p><strong>Anadolu Veri Çözümleri Ltd. Şti.</strong></p>
-      <p>Mustafa Kemal Mah., 2120. Cad. No: 14</p>
-      <p>Çankaya / Ankara, Türkiye</p>
-      <p>VD: Başkent · VKN: <span class="mono">3840912754</span></p>
+      <h3>BILL TO</h3>
+      <p><strong>Helios Robotics Corp.</strong></p>
+      <p>301 Congress Ave, Floor 14</p>
+      <p>Austin, TX 78701, United States</p>
+      <p>Account ID: <span class="mono">HRC-ENT-0491</span></p>
     </div>
     <div class="meta-col">
-      <h3>FATURA DETAYLARI</h3>
-      <p>Fatura No: <strong class="mono">KBT-2026-0842</strong></p>
-      <p>ETTN: <span class="mono">9f4c-82a1-4b0e-2026</span></p>
-      <p>Düzenleme: <strong>27 Aralık 2026</strong></p>
-      <p>Vade Tarihi: <strong>10 Ocak 2027</strong></p>
+      <h3>INVOICE DETAILS</h3>
+      <p>Invoice No: <strong class="mono">NSC-2026-0842</strong></p>
+      <p>PO Ref: <span class="mono">PO-2026-Q4-882</span></p>
+      <p>Issue Date: <strong>December 27, 2026</strong></p>
+      <p>Due Date: <strong>January 10, 2027</strong></p>
     </div>
     <div class="meta-col">
-      <h3>SÖZLEŞME &amp; PARA BİRİMİ</h3>
-      <p>Plan: <strong>Kurumsal Edge PDF</strong></p>
-      <p>Dönem: <strong>Aralık 2026 (Q4)</strong></p>
-      <p>Birim: <strong>TRY (₺) · Ref EUR (€)</strong></p>
-      <p>TCMB Kur: <span class="mono">€1 = ₺36,0377</span></p>
+      <h3>CONTRACT &amp; CURRENCY</h3>
+      <p>Plan: <strong>Enterprise Edge PDF</strong></p>
+      <p>Period: <strong>December 2026 (Q4)</strong></p>
+      <p>Currency: <strong>USD ($) · Ref EUR (€)</strong></p>
+      <p>ECB Rate: <span class="mono">€1 = $1.0840</span></p>
     </div>
   </div>
 
   <table class="items">
     <thead>
       <tr>
-        <th style="width: 46%;">HİZMET / ÜRÜN AÇIKLAMASI</th>
-        <th style="width: 15%;">DÖNEM</th>
-        <th class="num" style="width: 9%;">ADET</th>
-        <th class="num" style="width: 15%;">BİRİM FİYAT</th>
-        <th class="num" style="width: 15%;">TUTAR (₺)</th>
+        <th style="width: 46%;">DESCRIPTION</th>
+        <th style="width: 15%;">PERIOD</th>
+        <th class="num" style="width: 9%;">QTY</th>
+        <th class="num" style="width: 15%;">UNIT PRICE</th>
+        <th class="num" style="width: 15%;">AMOUNT ($)</th>
       </tr>
     </thead>
     <tbody>
       <tr>
         <td>
-          <div class="item-title">Kurumsal PDF İşleme Kümesi — Sınırsız Wasm Çalıştırıcı</div>
-          <div class="item-desc">Sıfır-izinli (caps: []) WebAssembly belge üretimi · Aylık 2,5M sayfa SLA</div>
+          <div class="item-title">Enterprise PDF Cluster — Unlimited Wasm Workers</div>
+          <div class="item-desc">Zero-import (caps: []) WebAssembly rendering · 2.5M pages/month SLA</div>
         </td>
-        <td>01–31 Ara 2026</td>
+        <td>Dec 01–31, 2026</td>
         <td class="num">1</td>
-        <td class="num">₺54.000,00</td>
-        <td class="num">₺54.000,00</td>
+        <td class="num">$4,800.00</td>
+        <td class="num">$4,800.00</td>
       </tr>
       <tr>
         <td>
-          <div class="item-title">Çoklu Bölge Kenar Dağıtımı (İstanbul + Frankfurt)</div>
-          <div class="item-desc">Yüksek erişilebilirlikli dağıtım · Ortalama &lt; 6 ms soğuk başlangıç</div>
+          <div class="item-title">Multi-Region Edge Distribution (US-East + Frankfurt)</div>
+          <div class="item-desc">Active-active global failover · Mean &lt; 6 ms cold-start latency</div>
         </td>
-        <td>01–31 Ara 2026</td>
+        <td>Dec 01–31, 2026</td>
         <td class="num">2</td>
-        <td class="num">₺11.250,00</td>
-        <td class="num">₺22.500,00</td>
+        <td class="num">$950.00</td>
+        <td class="num">$1,900.00</td>
       </tr>
       <tr>
         <td>
-          <div class="item-title">Özel Güvenlik Denetimi &amp; SSRF-İmkânsız Doğrulaması</div>
-          <div class="item-desc">Deterministik SHA-256 çıktı sertifikasyonu ve uyumluluk raporu</div>
+          <div class="item-title">SOC 2 Security Audit &amp; SSRF-Impossible Certification</div>
+          <div class="item-desc">Deterministic SHA-256 verification and compile-time capability report</div>
         </td>
         <td>Q4 2026</td>
         <td class="num">1</td>
-        <td class="num">₺12.000,00</td>
-        <td class="num">₺12.000,00</td>
+        <td class="num">$1,200.00</td>
+        <td class="num">$1,200.00</td>
       </tr>
       <tr>
         <td>
-          <div class="item-title">7/24 Öncelikli Mühendislik &amp; Türkçe Yazı Tipi Desteği</div>
-          <div class="item-desc">Özel TrueType alt kümeleme (ğüşiöçĞÜŞİÖÇ · ₺ · €) ve entegrasyon</div>
+          <div class="item-title">24/7 Priority Engineering &amp; Custom Font Subsetting</div>
+          <div class="item-desc">Full Unicode TrueType subsetting (OpenType GPOS/GSUB) and SDK support</div>
         </td>
-        <td>01–31 Ara 2026</td>
+        <td>Dec 01–31, 2026</td>
         <td class="num">1</td>
-        <td class="num">₺7.000,00</td>
-        <td class="num">₺7.000,00</td>
+        <td class="num">$650.00</td>
+        <td class="num">$650.00</td>
       </tr>
     </tbody>
   </table>
@@ -470,39 +476,39 @@ const PRESET_INVOICE_HTML = `<!doctype html>
     <div class="payment-card">
       <div class="qr-box">
         ${INVOICE_QR}
-        <div class="qr-caption">GİB e-Fatura QR</div>
+        <div class="qr-caption">SEPA / ACH QR</div>
       </div>
       <div class="bank-info">
-        <h4>ÖDEME &amp; DOĞRULAMA BİLGİLERİ</h4>
-        <p><strong>Garanti BBVA</strong> — Maslak Kurumsal Şubesi</p>
-        <p>IBAN (TRY): <span class="mono">TR42 0006 2000 4120 0006 2984 11</span></p>
-        <p>IBAN (EUR): <span class="mono">TR88 0006 2000 4120 0009 1045 22</span></p>
-        <p>SWIFT / BIC: <span class="mono">TGBATRISXXX</span> · Referans: <span class="mono">KBT-2026-0842</span></p>
+        <h4>PAYMENT &amp; VERIFICATION DETAILS</h4>
+        <p><strong>Mercury Commercial Bank</strong> — San Francisco, CA</p>
+        <p>ACH Routing / Acct: <span class="mono">021000021 · 9804128831</span></p>
+        <p>IBAN (EUR): <span class="mono">CH93 0076 2011 6238 5295 7</span></p>
+        <p>SWIFT / BIC: <span class="mono">UBSWCHZH80A</span> · Ref: <span class="mono">NSC-2026-0842</span></p>
       </div>
     </div>
 
     <div class="totals-box">
       <div class="total-line">
-        <span class="lbl">Ara Toplam</span>
-        <span class="mono">₺95.500,00</span>
+        <span class="lbl">Subtotal</span>
+        <span class="mono">$8,550.00</span>
       </div>
       <div class="total-line">
-        <span class="lbl">KDV (%20)</span>
-        <span class="mono">₺19.100,00</span>
+        <span class="lbl">Tax (8.25%)</span>
+        <span class="mono">$705.38</span>
       </div>
       <div class="total-line grand">
-        <span class="lbl">GENEL TOPLAM</span>
-        <span class="mono">₺114.600,00</span>
+        <span class="lbl">TOTAL DUE</span>
+        <span class="mono">$9,255.38</span>
       </div>
       <div class="total-line eur">
-        <span class="lbl">EUR Karşılığı</span>
-        <span class="mono">€3.180,00</span>
+        <span class="lbl">EUR Equivalent</span>
+        <span class="mono">€8,538.17</span>
       </div>
     </div>
   </div>
 
   <div class="notes-box">
-    <strong>Yalnız:</strong> Yüz on dört bin altı yüz Türk Lirasıdır. Bu e-Fatura 509 Sıra No.lu Vergi Usul Kanunu Genel Tebliği uyarınca elektronik ortamda <strong>bloodpdf</strong> deterministik motoruyla oluşturulmuştur. Türkçe UTF-8 karakterler (ğ, ü, ş, ı, İ, ö, ç, Ğ, Ü, Ş, Ö, Ç) ve para birimi sembolleri (₺, €) gömülü TrueType alt küme yazı tipi ile kopyalanabilir biçimde saklanmıştır.
+    <strong>Note:</strong> Amount settled in full via ACH transfer on December 27, 2026. Generated deterministically by the <strong>bloodpdf</strong> pure-Blood (<code>caps: []</code>) engine with 0.9989 SSIM Chrome 159 visual parity, embedded TrueType UTF-8 subsetting, and searchable/copyable Unicode text streams.
   </div>
 
   <div class="sig-strip">
@@ -972,8 +978,8 @@ const PRESET_RESUME_HTML = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Deniz Kaya — Principal Systems Architect</title>
-  <meta name="author" content="Deniz Kaya" />
+  <title>Elena Rostova — Principal Systems Architect</title>
+  <meta name="author" content="Elena Rostova" />
   <style>
     :root {
       --obsidian: #11131a;
@@ -1222,20 +1228,20 @@ const PRESET_RESUME_HTML = `<!doctype html>
           </defs>
           <circle cx="24" cy="24" r="23" fill="url(#av)" stroke="#fda4af" stroke-width="1.5"/>
           <circle cx="24" cy="24" r="18" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1"/>
-          <text x="24" y="29" font-size="16" font-weight="bold" fill="#ffffff" text-anchor="middle">DK</text>
+          <text x="24" y="29" font-size="16" font-weight="bold" fill="#ffffff" text-anchor="middle">ER</text>
         </svg>
         <div>
-          <div class="side-name">Deniz Kaya</div>
+          <div class="side-name">Elena Rostova</div>
           <div class="side-role">Principal Systems Architect</div>
         </div>
       </div>
 
       <div class="side-sec">
         <h2>Contact</h2>
-        <div class="contact-item">• İstanbul, Türkiye / Berlin, DE</div>
-        <div class="contact-item">• deniz.kaya@kuzey.dev</div>
-        <div class="contact-item">• github.com/denizkaya-sys</div>
-        <div class="contact-item">• +90 532 418 20 26</div>
+        <div class="contact-item">• Zürich, Switzerland / San Francisco, CA</div>
+        <div class="contact-item">• elena.rostova@northstar.dev</div>
+        <div class="contact-item">• github.com/erostova-sys</div>
+        <div class="contact-item">• +41 44 580 20 26</div>
       </div>
 
       <div class="side-sec">
@@ -1266,15 +1272,15 @@ const PRESET_RESUME_HTML = `<!doctype html>
       <div class="side-sec">
         <h2>Spoken Languages</h2>
         <div class="lang-row">
-          <div class="lang-head"><span>Türkçe</span><span>Native</span></div>
+          <div class="lang-head"><span>English</span><span>Native</span></div>
           <div class="lang-track"><div class="lang-fill" style="width: 100%;"></div></div>
         </div>
         <div class="lang-row">
-          <div class="lang-head"><span>English</span><span>C2 Fluent</span></div>
+          <div class="lang-head"><span>Deutsch</span><span>C2 Fluent</span></div>
           <div class="lang-track"><div class="lang-fill" style="width: 96%;"></div></div>
         </div>
         <div class="lang-row">
-          <div class="lang-head"><span>Deutsch</span><span>B2 Professional</span></div>
+          <div class="lang-head"><span>Français</span><span>B2 Professional</span></div>
           <div class="lang-track"><div class="lang-fill" style="width: 72%;"></div></div>
         </div>
       </div>
@@ -1282,9 +1288,9 @@ const PRESET_RESUME_HTML = `<!doctype html>
       <div class="side-sec">
         <h2>Education</h2>
         <div class="edu-title">M.Sc. Computer Science</div>
-        <div class="edu-sub">Boğaziçi Üniversitesi · 2017–2019<br/>Thesis: Capability-Safe Wasm Isolation</div>
+        <div class="edu-sub">ETH Zürich · 2017–2019<br/>Thesis: Capability-Safe Wasm Isolation</div>
         <div class="edu-title">B.Sc. Computer Engineering</div>
-        <div class="edu-sub">Orta Doğu Teknik Üniversitesi · 2013–2017<br/>High Honor · GPA 3.91 / 4.00</div>
+        <div class="edu-sub">TU Munich · 2013–2017<br/>High Honor · GPA 3.94 / 4.00</div>
       </div>
     </aside>
 
@@ -1302,11 +1308,11 @@ const PRESET_RESUME_HTML = `<!doctype html>
             <span class="role-title">Principal Systems Architect</span>
             <span class="role-date">2023 — PRESENT</span>
           </div>
-          <div class="role-org">Kuzey Bulut Teknolojileri A.Ş. · İstanbul &amp; Berlin</div>
+          <div class="role-org">Northstar Cloud Inc. · Zürich &amp; San Francisco</div>
           <ul class="bullets">
             <li>Architected a pure-Blood (<code>caps: []</code>) HTML/CSS-to-PDF engine compiling to a single zero-import WebAssembly binary, cutting p99 invoice render latency from 420 ms (Headless Chrome) to <strong>3.8 ms</strong>.</li>
             <li>Eliminated an entire class of SSRF and local-file-inclusion vulnerabilities by enforcing zero host syscalls at compile time across the HTML5, CSS3, TrueType subsetter, and PDF 1.7 writer pipeline.</li>
-            <li>Led 14 systems engineers across İstanbul and Berlin; delivered 99.995% availability across Cloudflare Workers and bare-metal ARM64 clusters.</li>
+            <li>Led 14 systems engineers across Zürich and San Francisco; delivered 99.995% availability across Cloudflare Workers and bare-metal ARM64 clusters.</li>
           </ul>
         </div>
 
@@ -1318,7 +1324,7 @@ const PRESET_RESUME_HTML = `<!doctype html>
           <div class="role-org">Helios Cloud Infrastructure · Berlin, Germany</div>
           <ul class="bullets">
             <li>Built deterministic instruction-metered Wasm sandboxes executing untrusted customer plugins with strict memory quotas and reproducible snapshots.</li>
-            <li>Designed a zero-copy TrueType glyph subsetting &amp; OpenType shaping microservice supporting Latin, Turkish, Cyrillic, and Greek scripts at 18,000 docs/sec per node.</li>
+            <li>Designed a zero-copy TrueType glyph subsetting &amp; OpenType shaping microservice supporting Latin, European, Cyrillic, and Greek scripts at 18,000 docs/sec per node.</li>
             <li>Reduced fleet container image sizes from 1.2 GB to 4.8 MB, saving €480K/year in egress and memory reservation costs.</li>
           </ul>
         </div>
@@ -1328,9 +1334,9 @@ const PRESET_RESUME_HTML = `<!doctype html>
             <span class="role-title">Senior Compiler &amp; Graphics Engineer</span>
             <span class="role-date">2018 — 2020</span>
           </div>
-          <div class="role-org">Anadolu FinTech Systems · Ankara &amp; İstanbul</div>
+          <div class="role-org">Alpine FinTech Systems · Geneva &amp; London</div>
           <ul class="bullets">
-            <li>Implemented an embedded PDF/A e-Fatura signing &amp; vector graphics generator compliant with Turkish Revenue Administration (GİB) standards.</li>
+            <li>Implemented an embedded PDF/A invoice signing &amp; vector graphics generator compliant with European PEPPOL and Swiss QR-bill standards.</li>
             <li>Authored an SIMD-accelerated RFC 1951 DEFLATE encoder achieving 2.4× higher throughput on transactional banking statements.</li>
           </ul>
         </div>
@@ -1685,11 +1691,11 @@ const PRESET_TICKET_HTML = `<!doctype html>
       <div class="pass-body">
         <div class="route-row">
           <div>
-            <div class="airport-code">IST</div>
-            <div class="airport-city">İstanbul Havalimanı</div>
+            <div class="airport-code">SFO</div>
+            <div class="airport-city">San Francisco Intl</div>
           </div>
           <div class="flight-arc">
-            <div class="flight-dur">TK 1907 · 3h 05m</div>
+            <div class="flight-dur">LX 0039 · 11h 15m</div>
             <svg xmlns="http://www.w3.org/2000/svg" width="145" height="22" viewBox="0 0 145 22">
               <line x1="6" y1="11" x2="139" y2="11" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="4 3"/>
               <circle cx="6" cy="11" r="3.5" fill="#c8102e"/>
@@ -1706,15 +1712,15 @@ const PRESET_TICKET_HTML = `<!doctype html>
         <div class="info-grid">
           <div class="kv">
             <label>Passenger Name</label>
-            <div class="val">AKIN / İLYAS</div>
+            <div class="val">ROSTOVA / ELENA</div>
           </div>
           <div class="kv">
             <label>Boarding Time</label>
-            <div class="val">08:45 TRT</div>
+            <div class="val">18:45 PST</div>
           </div>
           <div class="kv">
             <label>Gate</label>
-            <div class="val hot">B18</div>
+            <div class="val hot">G14</div>
           </div>
           <div class="kv">
             <label>Seat</label>
@@ -1725,7 +1731,7 @@ const PRESET_TICKET_HTML = `<!doctype html>
         <div class="barcode-row">
           <div>
             ${TICKET_BARCODE}
-            <div class="barcode-num">M1AKIN/ILYAS  EKBT84Z ISTZRH TK 1907 361J004A0012</div>
+            <div class="barcode-num">M1ROSTOVA/ELENA ENSC84Z SFOZRH LX 0039 361J004A0012</div>
           </div>
           <div style="text-align: right;">
             <div style="font-size: 7pt; color: #64748b; text-transform: uppercase;">Group</div>
@@ -1739,11 +1745,11 @@ const PRESET_TICKET_HTML = `<!doctype html>
       <div class="stub-head">GATE STUB · TEAR HERE</div>
       <div class="stub-body">
         <div class="stub-pair">
-          <div class="kv"><label>Flight</label><div class="val">TK 1907</div></div>
-          <div class="kv"><label>Route</label><div class="val">IST→ZRH</div></div>
+          <div class="kv"><label>Flight</label><div class="val">LX 0039</div></div>
+          <div class="kv"><label>Route</label><div class="val">SFO→ZRH</div></div>
         </div>
         <div class="stub-pair">
-          <div class="kv"><label>Gate</label><div class="val hot">B18</div></div>
+          <div class="kv"><label>Gate</label><div class="val hot">G14</div></div>
           <div class="kv"><label>Seat</label><div class="val hot">04A</div></div>
         </div>
         <div class="stub-pair">
@@ -1766,9 +1772,9 @@ const PRESET_TICKET_HTML = `<!doctype html>
   <!-- Ticket 2: Dark Obsidian Systems Conference VIP Pass -->
   <div class="vip-ticket">
     <div class="vip-main">
-      <div class="vip-kicker">SYSTEMS &amp; WEBASSEMBLY SUMMIT · İSTANBUL</div>
+      <div class="vip-kicker">SYSTEMS &amp; WEBASSEMBLY SUMMIT · ZÜRICH</div>
       <div class="vip-title">BLOODCONF 2026</div>
-      <p class="vip-sub">Lütfi Kırdar Kongre Merkezi · Harbiye / Şişli, İstanbul · 29–30 Aralık 2026</p>
+      <p class="vip-sub">Kongresshaus Zürich · Claridenstrasse 5, Zürich · Dec 29–30, 2026</p>
       <div class="vip-badges">
         <span class="vbadge">SPEAKER · ALL ACCESS</span>
         <span class="vbadge em">✓ VERIFIED CREDENTIAL</span>
@@ -1776,7 +1782,7 @@ const PRESET_TICKET_HTML = `<!doctype html>
       <div class="vip-grid">
         <div>
           <label>Attendee</label>
-          <div class="val">İlyas Akın</div>
+          <div class="val">Elena Rostova</div>
         </div>
         <div>
           <label>Main Hall</label>
@@ -2168,34 +2174,34 @@ const pdfBytes = engine.render(html, {
 </html>`;
 
 // ============================================================================
-// PRESET 6 — 50+ Page Table Stress Test Generator
+// PRESET 6 & 11 — 50+ / 100+ Page Multi-Region Table Stress Test Generator
 // ============================================================================
-export function generateStress50Html(rowCount = 2150) {
-  const regions = ['IST-TR', 'FRA-DE', 'NYC-US', 'TYO-JP', 'LON-UK', 'ZRH-CH', 'SGP-SG', 'AMS-NL'];
+export function generateStress50Html(rowCount = 2150, badgeLabel = '50+ PAGE') {
+  const regions = ['US-EAST', 'EU-WEST', 'AP-NE', 'EU-CEN', 'UK-LON', 'CH-ZRH', 'SG-SIN', 'NL-AMS'];
   const services = [
     'Wasm PDF Render',
-    'e-Fatura Sign',
+    'Invoice Batch',
     'Ledger Export',
-    'Report Batch',
+    'Board Report',
     'Ticket Issue',
     'Spec Compile',
   ];
   const statuses = ['SETTLED', 'VERIFIED', 'CLEARED', 'AUDITED'];
-  const currencies = ['₺', '€', '$'];
+  const currencies = ['$', '€', '£'];
 
   const chunks = new Array(rowCount + 2);
   chunks[0] = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>bloodpdf 50-Page Table Stress Benchmark (${rowCount} Rows)</title>
+  <title>bloodpdf ${badgeLabel} Table Stress Benchmark (${rowCount} Rows)</title>
   <meta name="author" content="bloodpdf Benchmark Suite" />
   <style>
     @page {
       size: A4 portrait;
       margin: 15mm 12mm 15mm 12mm;
       @top-left {
-        content: "BLOODPDF · 50-PAGE TABLE STRESS TEST (${rowCount} ROWS)";
+        content: "BLOODPDF · ${badgeLabel} TABLE STRESS TEST (${rowCount} ROWS)";
         font-family: "IBM Plex Mono", monospace;
         font-size: 7pt;
         color: #64748b;
@@ -2295,8 +2301,8 @@ export function generateStress50Html(rowCount = 2150) {
 </head>
 <body>
   <div class="banner">
-    <h1>Multi-Page Transaction Ledger — 50+ Page Stress Test</h1>
-    <div class="meta">${rowCount} ROWS · REPEATING &lt;thead&gt; · SUB-50ms TARGET</div>
+    <h1>Multi-Page Transaction Ledger — ${badgeLabel} Stress Test</h1>
+    <div class="meta">${rowCount.toLocaleString('en-US')} ROWS · REPEATING &lt;thead&gt; · LIVE IN WASM</div>
   </div>
   <table>
     <thead>
@@ -2331,14 +2337,629 @@ export function generateStress50Html(rowCount = 2150) {
   return chunks.join('\n');
 }
 
+// ============================================================================
+// PRESET 3 — 3-Page All HTML5/CSS3 Elements & Media Lab (JPEG + RGBA PNG + Forms)
+// ============================================================================
+function buildMediaShowcaseHtml() {
+  const media = getPresetMedia();
+  const rows = [];
+  for (let i = 1; i <= 24; i++) {
+    rows.push(`      <tr>
+        <td><strong>Module #${String(i).padStart(2, '0')}</strong></td>
+        <td>Deterministic Pipeline Verification Row — UTF-8 &amp; Kerning</td>
+        <td>Verified</td>
+        <td class="num">${(15 + i * 3).toFixed(1)} KB</td>
+        <td class="num">${(0.15 + (i % 7) * 0.08).toFixed(2)} ms</td>
+      </tr>`);
+  }
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>2026 Annual Engineering &amp; Media Showcase</title>
+<style>
+  @page {
+    size: A4;
+    margin: 18mm 14mm 18mm 14mm;
+    @top-left { content: "2026 ANNUAL ENGINEERING REPORT"; font-family: "IBM Plex Sans"; font-size: 7.5pt; color: #64748b; }
+    @top-right { content: "PUBLIC · v1.0.0 · 0.9989 SSIM"; font-family: "IBM Plex Mono"; font-size: 7.5pt; color: #be123c; }
+    @bottom-left { content: "Pure-Blood Ecosystem · caps: []"; font-family: "IBM Plex Sans"; font-size: 7.5pt; color: #64748b; }
+    @bottom-right { content: "Page " counter(page) " / " counter(pages); font-family: "IBM Plex Sans"; font-size: 7.5pt; color: #475569; }
+  }
+  @page :first {
+    margin-top: 12mm;
+    @top-left { content: ""; }
+    @top-right { content: ""; }
+  }
+  * { box-sizing: border-box; }
+  body { font-family: "IBM Plex Sans", sans-serif; font-size: 9pt; line-height: 1.45; color: #0f172a; margin: 0; }
+  .hero-wrap { position: relative; border-radius: 10px; overflow: hidden; margin-bottom: 14px; border: 1px solid #1e293b; }
+  .hero-img { display: block; width: 100%; height: 180px; object-fit: cover; }
+  .hero-cap {
+    background: linear-gradient(90deg, #09090c, #4c0519);
+    color: #ffffff;
+    padding: 10px 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .hero-cap h1 { margin: 0; font-size: 13.5pt; }
+  .hero-cap .meta { font-family: "IBM Plex Mono", monospace; font-size: 7.5pt; color: #fda4af; }
+  .editorial {
+    column-count: 2;
+    column-gap: 18px;
+    column-rule: 1px solid #cbd5e1;
+    margin-bottom: 14px;
+    text-align: justify;
+  }
+  .editorial p { margin: 0 0 8px 0; }
+  .float-card {
+    float: left;
+    width: 112px;
+    margin: 2px 12px 6px 0;
+    padding: 6px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: #f8fafc;
+    text-align: center;
+  }
+  .float-card img { width: 72px; height: 72px; display: block; margin: 0 auto 4px auto; }
+  .float-card span { font-size: 7pt; color: #475569; }
+  .clearfix { clear: both; }
+  .gallery { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
+  figure { margin: 0; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px; background: #ffffff; }
+  figure img.cover { width: 100%; height: 92px; object-fit: cover; border-radius: 4px; display: block; }
+  figure img.contain { width: 100%; height: 92px; object-fit: contain; background: #09090c; border-radius: 4px; display: block; }
+  figcaption { font-size: 7.5pt; color: #475569; margin-top: 5px; }
+  .widgets { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 12px; margin: 12px 0; }
+  .panel { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px; background: #f8fafc; }
+  .panel h3 { margin: 0 0 6px 0; font-size: 9pt; color: #0f172a; border-bottom: 1px solid #e2e8f0; padding-bottom: 3px; }
+  kbd { font-family: "IBM Plex Mono", monospace; font-size: 7.5pt; background: #e2e8f0; border: 1px solid #94a3b8; border-radius: 3px; padding: 1px 4px; }
+  mark { background: #fef08a; padding: 0 2px; }
+  dl { margin: 4px 0 0 0; }
+  dt { font-weight: 700; font-size: 8.2pt; color: #0f172a; margin-top: 4px; }
+  dd { margin: 0 0 2px 12px; font-size: 8pt; color: #334155; }
+  details { border: 1px solid #cbd5e1; border-radius: 5px; padding: 6px 10px; background: #ffffff; margin: 10px 0; }
+  summary { font-weight: 700; font-size: 8.5pt; color: #be123c; }
+  table.complex { width: 100%; border-collapse: collapse; margin-top: 0; font-size: 8pt; break-before: page; }
+  table.complex caption { font-weight: 700; font-size: 9pt; text-align: left; margin-bottom: 5px; color: #0f172a; }
+  table.complex th { background: #0f172a; color: #ffffff; padding: 5px 6px; border: 1px solid #0f172a; text-align: left; }
+  table.complex td { padding: 4.5px 6px; border: 1px solid #cbd5e1; vertical-align: middle; }
+  table.complex tr.grp td { background: #e2e8f0; font-weight: 700; break-after: avoid; }
+  table.complex tfoot td { background: #0f172a; color: #ffffff; font-weight: 700; }
+  .num { text-align: right; font-family: "IBM Plex Mono", monospace; }
+  .svg-panel { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; background: #ffffff; margin-top: 12px; break-inside: avoid; }
+</style>
+</head>
+<body>
+  <div class="hero-wrap">
+    <img class="hero-img" src="${media.heroJpeg}" alt="bloodpdf hero">
+    <div class="hero-cap">
+      <h1>2026 HTML5, CSS3 &amp; Embedded Media Showcase</h1>
+      <div class="meta">0.9989 SSIM · 0 HOST IMPORTS</div>
+    </div>
+  </div>
+
+  <div class="editorial">
+    <p>This document exercises <mark>pure-Blood (caps: [])</mark> layout fidelity across images, multi-column text, floats, form widgets, and multi-page tables. Chemical formulas like H<sub>2</sub>O and physics equations such as E = mc<sup>2</sup> render alongside <u>underlined</u> and <s>strikethrough</s> inline spans.</p>
+    <p>Developers run <kbd>blood test</kbd> and <kbd>./scripts/build.sh --release</kbd> to emit a sub-1 MB native CLI and browser Wasm module with OpenType GPOS/GSUB shaping aligned to Chromium Blink.</p>
+  </div>
+
+  <div style="margin: 10px 0;">
+    <div class="float-card">
+      <img src="${media.alphaSealPng}" alt="RGBA Alpha Seal">
+      <span>32-bit RGBA PNG</span>
+    </div>
+    <p style="margin:0 0 6px 0;"><strong>32-bit RGBA Alpha PNG &amp; Float Wrap:</strong> The verification seal on the left is a real RGBA PNG encoded with a PDF <code>/SMask</code> transparency channel (transparent corners and translucent glass halo). Body copy wraps naturally around the <code>float: left</code> exclusion box before clearing below.</p>
+    <p style="margin:0;">Below, the dual-column <code>&lt;figure&gt;</code> gallery verifies <code>object-fit: cover</code> (genuine baseline JPEG <code>/DCTDecode</code>) alongside <code>object-fit: contain</code> (aspect-preserved PNG).</p>
+    <div class="clearfix"></div>
+  </div>
+
+  <div class="gallery">
+    <figure>
+      <img class="cover" src="${media.heroJpeg}" alt="JPEG cover">
+      <figcaption><strong>Figure 1:</strong> Baseline JPEG (<code>/DCTDecode</code>) — <code>object-fit: cover</code></figcaption>
+    </figure>
+    <figure>
+      <img class="contain" src="${media.prismIconPng}" alt="PNG contain">
+      <figcaption><strong>Figure 2:</strong> Embedded PNG emblem — <code>object-fit: contain</code></figcaption>
+    </figure>
+  </div>
+
+  <div class="widgets">
+    <div class="panel">
+      <h3>Native Form Controls &amp; Audit Status</h3>
+      <div style="margin-bottom:5px;"><input type="checkbox" checked> 0 Wasm Host Imports Verified</div>
+      <div style="margin-bottom:5px;"><input type="checkbox" checked> Chromium 159 1:1 Parity (0.9989 SSIM)</div>
+      <div style="margin-bottom:6px;"><input type="radio" checked> Production Profile &nbsp;&nbsp; <input type="radio"> Staging</div>
+      <div style="margin-bottom:5px;">Coverage (99%): <progress value="99" max="100" style="width:110px;"></progress></div>
+      <div style="margin-bottom:5px;">SSIM Score (0.99): <meter value="0.99" min="0" max="1" style="width:110px;"></meter></div>
+      <div>Release Channel: <select><option>2026 Q4 — Final</option></select></div>
+    </div>
+    <div class="panel">
+      <h3>Architecture Glossary (&lt;dl&gt;)</h3>
+      <dl>
+        <dt>caps: []</dt>
+        <dd>Compile-time proof of zero network, filesystem, or shell syscalls.</dd>
+        <dt>LayoutUnit (1/64 px)</dt>
+        <dd>Fixed-point Blink TablesNG and line-height snapping grid.</dd>
+        <dt>GPOS / GSUB</dt>
+        <dd>OpenType kerning and ligature glyph substitution tables.</dd>
+      </dl>
+    </div>
+  </div>
+
+  <details open>
+    <summary>Expanded Details Block (&lt;details open&gt;) — Isolation Guarantee</summary>
+    <p style="margin:5px 0 0 0;font-size:8pt;">HTML5 parsing, CSS3 cascade, PNG/JPEG decoding, SVG vectorization, TrueType subsetting, and RFC 1951 DEFLATE run entirely inside <code>core/</code> with zero external dependencies.</p>
+  </details>
+
+  <table class="complex">
+    <caption>Table 1: Subsystem Measurements (colspan, rowspan, repeating thead &amp; tfoot)</caption>
+    <thead>
+      <tr>
+        <th style="width:16%;">Module</th>
+        <th style="width:32%;">Subcomponent</th>
+        <th style="width:16%;">Status</th>
+        <th class="num" style="width:18%;">Footprint</th>
+        <th class="num" style="width:18%;">Latency</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr class="grp"><td colspan="5">Core Pure-Blood Pipeline (caps: [])</td></tr>
+      <tr>
+        <td rowspan="2"><strong>Parser &amp; CSS</strong></td>
+        <td>HTML5 Tokenizer + Tree Builder</td>
+        <td>Active · 308 Tests</td>
+        <td class="num">118 KB</td>
+        <td class="num">0.42 ms</td>
+      </tr>
+      <tr>
+        <td>CSS3 Cascade + @page + var()</td>
+        <td>Active · Blink UA</td>
+        <td class="num">142 KB</td>
+        <td class="num">0.58 ms</td>
+      </tr>
+${rows.join('\n')}
+    </tbody>
+    <tfoot>
+      <tr>
+        <td colspan="3">TOTAL VERIFIED SUBSYSTEMS (26 ROWS)</td>
+        <td class="num">968.5 KB</td>
+        <td class="num">4.79 ms</td>
+      </tr>
+    </tfoot>
+  </table>
+
+  <div class="svg-panel">
+    <strong style="font-size:8.8pt;">Vector SVG Graphics (&lt;linearGradient&gt;, &lt;radialGradient&gt;, Cubic Bezier)</strong>
+    <svg width="480" height="105" viewBox="0 0 480 105" style="display:block;margin-top:6px;">
+      <defs>
+        <linearGradient id="gBar" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#0f172a"/>
+          <stop offset="100%" stop-color="#e11d48"/>
+        </linearGradient>
+        <radialGradient id="gOrb" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#fda4af"/>
+          <stop offset="100%" stop-color="#9f1239"/>
+        </radialGradient>
+      </defs>
+      <rect x="10" y="14" width="210" height="22" rx="4" fill="url(#gBar)"/>
+      <text x="18" y="29" font-size="9" fill="#ffffff" font-weight="bold">bloodpdf.wasm — 968 KB</text>
+      <rect x="10" y="46" width="130" height="22" rx="4" fill="#334155"/>
+      <text x="18" y="61" font-size="9" fill="#ffffff">Brotli — 283 KB</text>
+      <circle cx="290" cy="48" r="32" fill="url(#gOrb)"/>
+      <text x="290" y="52" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">99.9%</text>
+      <path d="M 350 78 C 375 18, 415 18, 465 42" fill="none" stroke="#be123c" stroke-width="2.5"/>
+      <circle cx="465" cy="42" r="4" fill="#0f172a"/>
+      <text x="350" y="96" font-size="8" fill="#475569">Bezier + Radial + Linear Gradient</text>
+    </svg>
+  </div>
+</body>
+</html>`;
+}
+
+// ============================================================================
+// PRESET 4 — Visual Product Catalog (2×3 CSS Grid, 6 Embedded Images, Badges)
+// ============================================================================
+function buildProductCatalogHtml() {
+  const media = getPresetMedia();
+  const cards = [
+    { name: 'bloodpdf v1.0', tag: '0.9989 SSIM', price: '$0 (MIT)', img: media.heroJpeg, desc: 'Chrome 159 1:1 HTML5/CSS3 to PDF 1.7 engine with OpenType GPOS/GSUB and vector SVG.', stat: '283 KB Brotli' },
+    { name: 'bloodkit v1.2', tag: '723x BASH', price: '$0 (MIT)', img: media.catalogCovers[1], desc: 'Virtual Bash & O(1) CoW VFS sandbox runtime for AI agents with Node N-API and zero imports.', stat: '1.39 ms / 100 cmd' },
+    { name: 'bloodywasm', tag: '100% W3C', price: '$0 (MIT)', img: media.catalogCovers[2], desc: 'Pure-Blood WebAssembly 1.0 + WASI Preview 1 runtime with deterministic fuel metering.', stat: '0 host imports' },
+    { name: 'blooddoom', tag: 'DOOM 1:1', price: '$0 (MIT)', img: media.catalogCovers[0], desc: '1:1 Doom WAD engine with spatial DMX audio and software rasterizer compiled to Wasm.', stat: '557 KB Wasm' },
+    { name: 'bloodquake', tag: 'TRUE 3D', price: '$0 (MIT)', img: media.catalogCovers[4], desc: 'Quake 1 BSP29/MDL 3D software renderer with 80 WAV channels and 120 Hz mouse interpolation.', stat: '627 KB Wasm' },
+    { name: 'bloodpsx', tag: 'PS1 SILICON', price: '$0 (MIT)', img: media.catalogCovers[3], desc: 'PlayStation 1 (R3000A, GTE, GPU, SPU Reverb, MDEC) emulator written in safe Pure Blood.', stat: 'caps: [] · 0 unsafe' },
+  ];
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pure-Blood 2026 Product Catalog</title>
+<style>
+  @page {
+    size: A4;
+    margin: 14mm 14mm 16mm 14mm;
+    @bottom-left { content: "Pure-Blood Open-Source Catalog · Zero-Import WebAssembly"; font-family: "IBM Plex Sans"; font-size: 7.5pt; color: #64748b; }
+    @bottom-right { content: "Page " counter(page) " / " counter(pages); font-family: "IBM Plex Sans"; font-size: 7.5pt; color: #475569; }
+  }
+  * { box-sizing: border-box; }
+  body { font-family: "IBM Plex Sans", sans-serif; font-size: 8.5pt; color: #0f172a; margin: 0; }
+  .banner {
+    background: linear-gradient(120deg, #09090c, #881337);
+    color: #ffffff;
+    border-radius: 10px;
+    padding: 14px 18px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 14px;
+  }
+  .banner-l { display: flex; gap: 12px; align-items: center; }
+  .banner-l img { width: 44px; height: 44px; border-radius: 8px; }
+  .banner h1 { margin: 0; font-size: 15pt; }
+  .banner p { margin: 2px 0 0 0; font-size: 8pt; color: #fecdd3; }
+  .catalog-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
+  .card {
+    position: relative;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    overflow: hidden;
+    background: #ffffff;
+    box-shadow: 0 2px 5px rgba(15, 23, 42, 0.08);
+    break-inside: avoid;
+  }
+  .card-img-wrap { position: relative; height: 102px; background: #09090c; }
+  .card-img-wrap img { width: 100%; height: 102px; object-fit: cover; display: block; }
+  .card-badge {
+    position: absolute;
+    top: 7px;
+    right: 7px;
+    background: #be123c;
+    color: #ffffff;
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 6.8pt;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+  .card-body { padding: 9px 11px; }
+  .card-top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; }
+  .card-top h2 { margin: 0; font-size: 10.5pt; color: #0f172a; }
+  .card-price { font-family: "IBM Plex Mono", monospace; font-size: 8pt; color: #15803d; font-weight: 700; }
+  .card-desc { margin: 0 0 6px 0; font-size: 7.8pt; color: #334155; line-height: 1.38; }
+  .card-foot {
+    display: flex;
+    justify-content: space-between;
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 7.2pt;
+    color: #64748b;
+    border-top: 1px solid #f1f5f9;
+    padding-top: 5px;
+  }
+  .summary-box {
+    border: 1px solid #cbd5e1;
+    border-left: 4px solid #be123c;
+    border-radius: 6px;
+    padding: 10px 12px;
+    background: #f8fafc;
+    font-size: 8pt;
+  }
+</style>
+</head>
+<body>
+  <div class="banner">
+    <div class="banner-l">
+      <img src="${media.prismIconPng}" alt="icon">
+      <div>
+        <h1>Pure-Blood 2026 Product Catalog</h1>
+        <p>6 Zero-Dependency WebAssembly &amp; Native Systems · caps: [] · 0 unsafe</p>
+      </div>
+    </div>
+    <div style="text-align:right;font-family:'IBM Plex Mono',monospace;font-size:8pt;">
+      2026-12-28<br>Global Edition
+    </div>
+  </div>
+  <div class="catalog-grid">
+${cards.map((c) => `    <div class="card">
+      <div class="card-img-wrap">
+        <img src="${c.img}" alt="${c.name}">
+        <span class="card-badge">${c.tag}</span>
+      </div>
+      <div class="card-body">
+        <div class="card-top"><h2>${c.name}</h2><span class="card-price">${c.price}</span></div>
+        <p class="card-desc">${c.desc}</p>
+        <div class="card-foot"><span>${c.stat}</span><span>MIT · Pure Blood</span></div>
+      </div>
+    </div>`).join('\n')}
+  </div>
+  <div class="summary-box">
+    <strong>Catalog Note:</strong> Every card above is laid out with a 2-column CSS Grid, <code>object-fit: cover</code> embedded raster imagery, <code>position: absolute</code> status badges, <code>overflow: hidden</code> rounded masks, and subtle elevation shadows — rendered in ~8 ms with zero host imports.
+  </div>
+</body>
+</html>`;
+}
+
+// ============================================================================
+// PRESET 5 — Lab Telemetry & Audit Sheet (Avatar, Ellipsis, Gradient Bars, Wave)
+// ============================================================================
+function buildTelemetryLabHtml() {
+  const media = getPresetMedia();
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lab Telemetry &amp; Verification Audit</title>
+<style>
+  @page {
+    size: A4;
+    margin: 15mm 14mm 15mm 14mm;
+    @top-left { content: "LABORATORY TELEMETRY & AUDIT REPORT"; font-family: "IBM Plex Sans"; font-size: 7.5pt; color: #64748b; }
+    @top-right { content: "PROTOCOL: LAB-2026-8841"; font-family: "IBM Plex Mono"; font-size: 7.5pt; color: #0f172a; }
+    @bottom-right { content: "Page " counter(page) " / " counter(pages); font-family: "IBM Plex Sans"; font-size: 7.5pt; color: #475569; }
+  }
+  * { box-sizing: border-box; }
+  body { font-family: "IBM Plex Sans", sans-serif; font-size: 8.5pt; color: #0f172a; margin: 0; }
+  .top-id {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 2px solid #0f172a;
+    padding-bottom: 10px;
+    margin-bottom: 14px;
+  }
+  .patient { display: flex; gap: 12px; align-items: center; }
+  .avatar { width: 52px; height: 52px; border-radius: 50%; object-fit: cover; border: 2px solid #be123c; }
+  .sc { font-variant: small-caps; letter-spacing: 0.06em; color: #64748b; font-size: 8pt; }
+  .ellipsis-cell { max-width: 145px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  table.lab { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 8pt; }
+  table.lab th { background: #1e293b; color: #ffffff; padding: 6px 8px; text-align: left; }
+  table.lab td { padding: 6px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: middle; }
+  .range-bar {
+    position: relative;
+    width: 140px;
+    height: 8px;
+    border-radius: 4px;
+    background: linear-gradient(90deg, #3b82f6 0%, #10b981 35%, #10b981 72%, #ef4444 100%);
+  }
+  .range-dot {
+    position: absolute;
+    top: -2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #0f172a;
+    border: 2px solid #ffffff;
+  }
+  .flag-ok { color: #15803d; font-weight: 700; font-size: 7.5pt; background: #dcfce7; padding: 2px 6px; border-radius: 10px; }
+  .flag-hi { color: #b91c1c; font-weight: 700; font-size: 7.5pt; background: #fee2e2; padding: 2px 6px; border-radius: 10px; }
+  .chart-box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; margin-bottom: 14px; }
+  pre.audit {
+    background: #0f172a;
+    color: #e2e8f0;
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 7.3pt;
+    padding: 10px 12px;
+    border-radius: 6px;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    margin: 0 0 14px 0;
+  }
+  .sign-row { display: flex; justify-content: space-between; align-items: flex-end; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 14px; }
+</style>
+</head>
+<body>
+  <div class="top-id">
+    <div class="patient">
+      <img class="avatar" src="${media.prismIconPng}" alt="Sample Avatar">
+      <div>
+        <div class="sc">Verified System Specimen</div>
+        <h1 style="margin:2px 0;font-size:13pt;">ARK-M3PRO-01 · Global Parity Run</h1>
+        <div style="font-size:7.8pt;color:#475569;">Date: 2026-12-28 · Engine: bloodpdf v1.0.0 (Zero-Import Wasm)</div>
+      </div>
+    </div>
+    <img src="${media.alphaSealPng}" style="width:48px;height:48px;" alt="Verified Seal">
+  </div>
+
+  <table class="lab">
+    <thead>
+      <tr>
+        <th style="width:30%;">Metric (Ellipsis Overflow Test)</th>
+        <th style="width:13%;">Measured</th>
+        <th style="width:17%;">Reference</th>
+        <th style="width:27%;">Visual Range Bar</th>
+        <th style="width:13%;">Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="ellipsis-cell">Mean Chrome 159 Structural Similarity (23 Cases)</td>
+        <td><strong>0.9989</strong></td>
+        <td>0.950 – 1.000</td>
+        <td><div class="range-bar"><div class="range-dot" style="left:108px;"></div></div></td>
+        <td><span class="flag-ok">OPTIMAL</span></td>
+      </tr>
+      <tr>
+        <td class="ellipsis-cell">Mean Absolute Pixel Error (MAE @ 150 DPI)</td>
+        <td><strong>0.09</strong></td>
+        <td>0.00 – 2.50</td>
+        <td><div class="range-bar"><div class="range-dot" style="left:58px;"></div></div></td>
+        <td><span class="flag-ok">OPTIMAL</span></td>
+      </tr>
+      <tr>
+        <td class="ellipsis-cell">Warm Wasm Invoice Render Latency (Single-Thread)</td>
+        <td><strong>4.79 ms</strong></td>
+        <td>&lt; 15.0 ms</td>
+        <td><div class="range-bar"><div class="range-dot" style="left:44px;"></div></div></td>
+        <td><span class="flag-ok">FAST</span></td>
+      </tr>
+      <tr>
+        <td class="ellipsis-cell">Single-File Zero-Import Wasm Artifact Footprint Limit</td>
+        <td><strong>968 KB</strong></td>
+        <td>&lt; 1024 KB</td>
+        <td><div class="range-bar"><div class="range-dot" style="left:118px;"></div></div></td>
+        <td><span class="flag-hi">NEAR CAP</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="chart-box">
+    <strong style="font-size:8.5pt;">Vector SVG Area Waveform &amp; Latency Profile (50 Samples)</strong>
+    <svg width="500" height="110" viewBox="0 0 500 110" style="display:block;margin-top:6px;">
+      <defs>
+        <linearGradient id="waveFill" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#e11d48" stop-opacity="0.35"/>
+          <stop offset="100%" stop-color="#e11d48" stop-opacity="0.02"/>
+        </linearGradient>
+      </defs>
+      <line x1="30" y1="15" x2="490" y2="15" stroke="#e2e8f0" stroke-width="1"/>
+      <line x1="30" y1="50" x2="490" y2="50" stroke="#e2e8f0" stroke-width="1"/>
+      <line x1="30" y1="85" x2="490" y2="85" stroke="#cbd5e1" stroke-width="1"/>
+      <path d="M 30 70 L 75 62 L 120 65 L 165 44 L 210 54 L 255 36 L 300 48 L 345 26 L 390 38 L 435 29 L 480 32 L 480 85 L 30 85 Z" fill="url(#waveFill)"/>
+      <path d="M 30 70 L 75 62 L 120 65 L 165 44 L 210 54 L 255 36 L 300 48 L 345 26 L 390 38 L 435 29 L 480 32" fill="none" stroke="#be123c" stroke-width="2"/>
+      <text x="4" y="18" font-size="7" fill="#64748b">10ms</text>
+      <text x="8" y="53" font-size="7" fill="#64748b">5ms</text>
+      <text x="8" y="88" font-size="7" fill="#64748b">0ms</text>
+      <text x="30" y="102" font-size="7" fill="#64748b">t=0</text>
+      <text x="250" y="102" font-size="7" fill="#64748b">t=25</text>
+      <text x="464" y="102" font-size="7" fill="#64748b">t=50</text>
+    </svg>
+  </div>
+
+  <pre class="audit">SHA-256 Audit Digest (pre-wrap + overflow-wrap):
+cli_sha256  = add585976c04f1e2bdd5226523af2e1eee78de9cb5f941c8a07b2d4c1190fa12cd8810aa77bc99120044ff11223344556677889900aabbccddeeff
+wasm_sha256 = add585976c04f1e2bdd5226523af2e1eee78de9cb5f941c8a07b2d4c1190fa12cd8810aa77bc99120044ff11223344556677889900aabbccddeeff
+status      = VERIFIED_BIT_IDENTICAL (0 Wasm host imports)</pre>
+
+  <div class="sign-row">
+    <div>
+      <strong>Electronic Approval &amp; Vector Signature</strong><br>
+      <span style="font-size:7.6pt;color:#475569;">Principal Systems Auditor · 2026-12-28</span>
+    </div>
+    <svg width="160" height="36" viewBox="0 0 160 36">
+      <path d="M 8 28 C 18 6, 26 6, 30 24 C 34 10, 44 10, 50 24 C 58 14, 72 18, 92 22 C 110 25, 128 16, 152 20" fill="none" stroke="#0f172a" stroke-width="1.8" stroke-linecap="round"/>
+      <line x1="6" y1="33" x2="154" y2="33" stroke="#94a3b8" stroke-width="0.8"/>
+    </svg>
+  </div>
+</body>
+</html>`;
+}
+
+// ============================================================================
+// PRESET 9 — Global UTF-8, Multi-Script & Multi-Currency Typography Showcase
+// ============================================================================
+const PRESET_MULTILINGUAL_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Global UTF-8, OpenType GPOS/GSUB &amp; Multi-Currency Showcase</title>
+<style>
+  @page {
+    size: A4 portrait;
+    margin: 15mm 15mm 16mm 15mm;
+    @bottom-left { content: "bloodpdf · Embedded TrueType Type0 / CIDFontType2 + /ToUnicode CMap"; font-family: "IBM Plex Sans"; font-size: 7.5pt; color: #64748b; }
+    @bottom-right { content: "Page " counter(page) " / " counter(pages); font-family: "IBM Plex Mono"; font-size: 7.5pt; color: #475569; }
+  }
+  * { box-sizing: border-box; }
+  body { font-family: "IBM Plex Sans", sans-serif; font-size: 9pt; line-height: 1.48; color: #0f172a; margin: 0; }
+  .hero {
+    background: linear-gradient(120deg, #0f172a, #881337);
+    color: #ffffff;
+    border-radius: 8px;
+    padding: 14px 16px;
+    margin-bottom: 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .hero h1 { margin: 0; font-size: 14pt; }
+  .hero p { margin: 3px 0 0 0; font-size: 8pt; color: #fecdd3; }
+  .lang-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+  .card { border: 1px solid #cbd5e1; border-radius: 6px; padding: 9px 11px; background: #f8fafc; }
+  .card h2 { margin: 0 0 4px 0; font-size: 8.6pt; color: #be123c; display: flex; justify-content: space-between; }
+  .card p { margin: 0; font-size: 8.2pt; color: #1e293b; }
+  .tag { font-family: "IBM Plex Mono", monospace; font-size: 7pt; color: #475569; }
+  table.fx { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 8.2pt; }
+  table.fx th { background: #0f172a; color: #ffffff; padding: 6px 8px; text-align: left; }
+  table.fx th.num, table.fx td.num { text-align: right; font-family: "IBM Plex Mono", monospace; }
+  table.fx td { padding: 5.5px 8px; border-bottom: 1px solid #e2e8f0; }
+  .typo-box { border: 1px solid #cbd5e1; border-left: 4px solid #be123c; border-radius: 6px; padding: 10px 12px; background: #ffffff; }
+  .typo-box h3 { margin: 0 0 5px 0; font-size: 9pt; }
+  .mono { font-family: "IBM Plex Mono", monospace; font-size: 8.2pt; }
+</style>
+</head>
+<body>
+  <div class="hero">
+    <div>
+      <h1>Global UTF-8 &amp; OpenType Typography</h1>
+      <p>TrueType Subsetting · /ToUnicode Searchable CMap · GPOS Kerning · GSUB Ligatures</p>
+    </div>
+    <div class="mono" style="text-align:right;color:#fda4af;">EN · DE · FR · ES · PL · TR</div>
+  </div>
+
+  <div class="lang-grid">
+    <div class="card">
+      <h2><span>English (US / UK)</span><span class="tag">en-US</span></h2>
+      <p>Sphinx of black quartz, judge my vow. Deterministic PDF 1.7 layout with zero host imports and exact Chrome 159 kerning.</p>
+    </div>
+    <div class="card">
+      <h2><span>Deutsch (DACH)</span><span class="tag">de-DE</span></h2>
+      <p>Zwölf Boxkämpfer jagen Viktor quer über den großen Sylter Deich. Prüfsummen, Umlaute (ÄÖÜäöüß) und Währungszeichen (€).</p>
+    </div>
+    <div class="card">
+      <h2><span>Français (EU / CH)</span><span class="tag">fr-FR</span></h2>
+      <p>Voix ambiguë d’un cœur qui, au zéphyr, préfère les jattes de kiwis. Caractères accentués : ÉÈÊËÀÂÇÎÏÔÙÛŒ.</p>
+    </div>
+    <div class="card">
+      <h2><span>Español (ES / LATAM)</span><span class="tag">es-ES</span></h2>
+      <p>¿Qué factura electrónica certificada? El veloz murciélago hindú comía feliz cardillo y kiwi — ÑñÁÉÍÓÚÜ¡!</p>
+    </div>
+    <div class="card">
+      <h2><span>Polski (CEE)</span><span class="tag">pl-PL</span></h2>
+      <p>Zażółć gęślą jaźń — pełne kodowanie UTF-8 dla faktur europejskich i znaków diakrytycznych: ĄĆĘŁŃÓŚŹŻ.</p>
+    </div>
+    <div class="card">
+      <h2><span>Türkçe (e-Fatura / GİB)</span><span class="tag">tr-TR</span></h2>
+      <p>Pijamalı hasta yağız şoföre çabucak güvendi. Tam Türkçe alt kümeleme: <strong>ğüşiöçĞÜŞİÖÇ</strong> · KDV (%20) · <strong>₺114.600,00</strong>.</p>
+    </div>
+  </div>
+
+  <table class="fx">
+    <thead>
+      <tr>
+        <th style="width:24%;">Settlement Corridor</th>
+        <th style="width:26%;">Tax / Standard</th>
+        <th style="width:16%;">Currency</th>
+        <th class="num" style="width:17%;">Net Amount</th>
+        <th class="num" style="width:17%;">Gross Total</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td>San Francisco → Austin</td><td>US Sales Tax (8.25%)</td><td>USD ($)</td><td class="num">$8,550.00</td><td class="num">$9,255.38</td></tr>
+      <tr><td>Zürich → Frankfurt</td><td>EU PEPPOL / MwSt (19%)</td><td>EUR (€)</td><td class="num">€7,420.00</td><td class="num">€8,829.80</td></tr>
+      <tr><td>London → Edinburgh</td><td>UK MTD VAT (20%)</td><td>GBP (£)</td><td class="num">£6,180.00</td><td class="num">£7,416.00</td></tr>
+      <tr><td>Tokyo → Singapore</td><td>JP Consumption (10%)</td><td>JPY (¥)</td><td class="num">¥1,240,000</td><td class="num">¥1,364,000</td></tr>
+      <tr><td>İstanbul → Ankara</td><td>GİB e-Fatura KDV (20%)</td><td>TRY (₺)</td><td class="num">₺95.500,00</td><td class="num">₺114.600,00</td></tr>
+    </tbody>
+  </table>
+
+  <div class="typo-box">
+    <h3>OpenType GPOS Kerning, GSUB Ligatures &amp; Technical Symbols</h3>
+    <p style="margin:0 0 6px 0;"><strong>Kerning pairs:</strong> AVATAR · WAVE · To · Yo · LT · P.A.V. — <strong>Ligatures:</strong> fi · fl · ffi · ffl · office · workflow · offline</p>
+    <p class="mono" style="margin:0;">Math &amp; Science: H<sub>2</sub>O · E = mc<sup>2</sup> · ± × ÷ ≠ ≤ ≥ ∞ √ π ∑ ∫ → ↔ ✓ • —</p>
+  </div>
+</body>
+</html>`;
+
 export const PRESETS = [
   {
     id: 'invoice',
     index: 1,
-    name: 'SaaS Invoice',
+    name: 'Enterprise SaaS Invoice',
     shortName: 'SaaS Invoice',
-    tag: 'TR UTF-8 · SVG QR',
-    description: 'Turkish e-Fatura (ğüşiöçĞÜŞİÖÇ, ₺, €) with inline SVG logo, itemized KDV table & vector QR code.',
+    tag: '1p · USD/EUR · QR',
+    description: 'Global enterprise SaaS invoice ($ / €) with inline SVG mark, itemized cloud table & vector payment QR code.',
     pageSize: 'A4',
     landscape: false,
     html: PRESET_INVOICE_HTML,
@@ -2348,16 +2969,58 @@ export const PRESETS = [
     index: 2,
     name: 'Executive Financial Report',
     shortName: 'Exec Report',
-    tag: '3–4p · Charts · thead',
+    tag: '4p · Charts · thead',
     description: 'Multi-page board report with SVG bar & line charts, repeating <thead>, @page counters & PDF bookmarks.',
     pageSize: 'A4',
     landscape: false,
     html: buildExecutiveReportHtml(),
   },
   {
-    id: 'resume',
+    id: 'showcase',
     index: 3,
-    name: 'Modern 2-Column CV',
+    name: 'HTML5/CSS3 & Media Lab',
+    shortName: 'All Elements',
+    tag: '3p · JPEG/PNG · Forms',
+    description: '3-page showcase: baseline JPEG, 32-bit RGBA PNG /SMask, column-count: 2, float, form widgets, colspan/rowspan & SVG.',
+    pageSize: 'A4',
+    landscape: false,
+    get html() {
+      if (!this._cached) this._cached = buildMediaShowcaseHtml();
+      return this._cached;
+    },
+  },
+  {
+    id: 'catalog',
+    index: 4,
+    name: 'Visual Product Catalog',
+    shortName: 'Image Catalog',
+    tag: '2×3 Grid · 6 Images',
+    description: '2×3 CSS Grid catalog with 6 embedded raster covers, object-fit: cover, position: absolute badges & box-shadow.',
+    pageSize: 'A4',
+    landscape: false,
+    get html() {
+      if (!this._cached) this._cached = buildProductCatalogHtml();
+      return this._cached;
+    },
+  },
+  {
+    id: 'telemetry',
+    index: 5,
+    name: 'Lab Telemetry & Audit',
+    shortName: 'Lab Audit',
+    tag: 'Ellipsis · Wave · Sign',
+    description: 'Circular avatar, RGBA seal, text-overflow: ellipsis, linear-gradient range bars, SVG area waveform & signature.',
+    pageSize: 'A4',
+    landscape: false,
+    get html() {
+      if (!this._cached) this._cached = buildTelemetryLabHtml();
+      return this._cached;
+    },
+  },
+  {
+    id: 'resume',
+    index: 6,
+    name: 'Modern 2-Column Resume',
     shortName: '2-Col Resume',
     tag: 'CSS Grid · Flexbox',
     description: 'Two-column executive resume using CSS Grid, Flexbox skill pills, rounded SVG monogram & border accents.',
@@ -2366,38 +3029,63 @@ export const PRESETS = [
     html: PRESET_RESUME_HTML,
   },
   {
-    id: 'ticket',
-    index: 4,
-    name: 'Boarding Pass & Ticket',
-    shortName: 'Boarding Pass',
-    tag: 'Tear Line · Barcode',
-    description: 'Flexbox boarding pass & VIP summit pass with dashed perforation line, vector barcode & 2D QR codes.',
-    pageSize: 'A4',
-    landscape: false,
-    html: PRESET_TICKET_HTML,
-  },
-  {
     id: 'spec',
-    index: 5,
-    name: 'Technical Paper / Spec',
+    index: 7,
+    name: 'Architecture RFC & Spec',
     shortName: 'API Spec',
-    tag: 'TOC Links · Outlines',
-    description: 'Architecture spec with clickable #anchor TOC, external URI links, monospace code blocks & SVG pipeline.',
+    tag: '3p · TOC · Outlines',
+    description: 'Multi-page architecture spec with clickable #anchor TOC, external links, monospace code blocks & SVG diagram.',
     pageSize: 'A4',
     landscape: false,
     html: PRESET_SPEC_HTML,
   },
   {
+    id: 'ticket',
+    index: 8,
+    name: 'Boarding Pass & VIP Pass',
+    shortName: 'Boarding Pass',
+    tag: 'SFO→ZRH · Barcode',
+    description: 'Flexbox airline boarding pass & summit VIP pass with dashed tear line, vector Code-128 barcode & 2D QR codes.',
+    pageSize: 'A4',
+    landscape: false,
+    html: PRESET_TICKET_HTML,
+  },
+  {
+    id: 'multilingual',
+    index: 9,
+    name: 'Global UTF-8 & Currencies',
+    shortName: 'Global UTF-8',
+    tag: 'EN·DE·FR·TR·PL · $€£¥₺',
+    description: 'Pan-European & Turkish UTF-8 (ğüşiöçĞÜŞİÖÇ, ÄÖÜß, ÉÈÊÇ, ŁŻŹĆŚ), multi-currency ($ € £ ¥ ₺) & OpenType ligatures.',
+    pageSize: 'A4',
+    landscape: false,
+    html: PRESET_MULTILINGUAL_HTML,
+  },
+  {
     id: 'stress50',
-    index: 6,
-    name: '50-Page Table Stress Test',
+    index: 10,
+    name: '50-Page Ledger Stress Test',
     shortName: '50p Stress',
     tag: '50+ Pages · Sub-50ms',
-    description: '2,150-row multi-column ledger benchmarking repeating <thead> & @page counters live in WebAssembly.',
+    description: '2,150-row multi-region global ledger benchmarking repeating <thead> & @page counters live in WebAssembly.',
     pageSize: 'A4',
     landscape: false,
     get html() {
-      if (!this._cached) this._cached = generateStress50Html(2150);
+      if (!this._cached) this._cached = generateStress50Html(2150, '50+ PAGE');
+      return this._cached;
+    },
+  },
+  {
+    id: 'stress100',
+    index: 11,
+    name: '100-Page Extreme Stress Test',
+    shortName: '100p Stress',
+    tag: '100+ Pages · 4,300 Rows',
+    description: '4,300-row extreme multi-page ledger generating 100+ deterministic PDF pages live in the browser with 0 imports.',
+    pageSize: 'A4',
+    landscape: false,
+    get html() {
+      if (!this._cached) this._cached = generateStress50Html(4300, '100+ PAGE');
       return this._cached;
     },
   },

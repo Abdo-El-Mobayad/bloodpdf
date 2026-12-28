@@ -954,13 +954,18 @@ async function main() {
     const expectedPresetRules = {
       invoice: { minPages: 1, maxPages: 1, outlines: false, annots: false },
       report: { minPages: 3, maxPages: 10, outlines: true, annots: false },
+      showcase: { minPages: 2, maxPages: 4, outlines: false, annots: false },
+      catalog: { minPages: 1, maxPages: 1, outlines: false, annots: false },
+      telemetry: { minPages: 1, maxPages: 1, outlines: false, annots: false },
       resume: { minPages: 1, maxPages: 1, outlines: false, annots: false },
-      ticket: { minPages: 1, maxPages: 1, outlines: false, annots: false },
       spec: { minPages: 3, maxPages: 10, outlines: true, annots: true },
+      ticket: { minPages: 1, maxPages: 1, outlines: false, annots: false },
+      multilingual: { minPages: 1, maxPages: 1, outlines: false, annots: false },
       stress50: { minPages: 50, maxPages: 120, outlines: false, annots: false },
+      stress100: { minPages: 100, maxPages: 160, outlines: false, annots: false },
     };
 
-    assert.equal(PRESETS.length, 6, `Expected 6 presets in web/presets.js, found ${PRESETS.length}`);
+    assert.equal(PRESETS.length, 11, `Expected 11 presets in web/presets.js, found ${PRESETS.length}`);
 
     const wasmEngine = await createEngine(distWasmPath);
     try {
@@ -1060,21 +1065,36 @@ async function main() {
 
             if (preset.id === 'invoice') {
               for (const token of [
-                'ğüşiöçĞÜŞİÖÇ',
-                '₺',
-                '€',
-                'MÜŞTERİ BİLGİLERİ',
-                'İstanbul',
-                'Kuzey Bulut Teknolojileri A.Ş.',
+                'Northstar Cloud Inc.',
+                'Helios Robotics Corp.',
+                '$9,255.38',
+                '€8,538.17',
+                'NSC-2026-0842',
               ]) {
                 assert.ok(
                   extracted.includes(token),
-                  `Preset invoice: pdftotext missing expected Turkish token ${JSON.stringify(token)}`
+                  `Preset invoice: pdftotext missing expected token ${JSON.stringify(token)}`
+                );
+              }
+            }
+            if (preset.id === 'multilingual') {
+              for (const token of [
+                'ğüşiöçĞÜŞİÖÇ',
+                '₺',
+                '€',
+                '£',
+                '¥',
+                'ÄÖÜäöüß',
+                'ĄĆĘŁŃÓŚŹŻ',
+              ]) {
+                assert.ok(
+                  extracted.includes(token),
+                  `Preset multilingual: pdftotext missing expected UTF-8 token ${JSON.stringify(token)}`
                 );
               }
             }
             if (preset.id === 'ticket') {
-              for (const token of ['İlyas Akın', 'İstanbul']) {
+              for (const token of ['Elena Rostova', 'Zürich', 'BLOODCONF 2026']) {
                 assert.ok(
                   extracted.includes(token),
                   `Preset ticket: pdftotext missing expected UTF-8 token ${JSON.stringify(token)}`

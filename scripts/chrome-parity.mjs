@@ -2024,7 +2024,7 @@ async function buildCorpus() {
       html: p.html,
       pageSize: p.pageSize || 'A4',
       landscape: Boolean(p.landscape),
-      sampleStress: p.id === 'stress50',
+      sampleStress: p.id === 'stress50' || p.id === 'stress100',
     });
   }
 
@@ -2109,7 +2109,7 @@ async function main() {
   }
   if (opts.ci && !opts.filter) {
     // Fast CI smoke gate covers all micro tests + non-stress presets
-    corpus = corpus.filter((c) => c.id !== 'preset-stress50');
+    corpus = corpus.filter((c) => c.id !== 'preset-stress50' && c.id !== 'preset-stress100');
   }
 
   log(`Chrome Parity Harness — ${corpus.length} cases | DPI=${opts.dpi} | Out=${opts.outDir}`);
