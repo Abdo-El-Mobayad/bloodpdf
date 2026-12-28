@@ -2407,6 +2407,54 @@ test "goldmine pre-wrap hanging trailing spaces justify & multicol orphans/widow
     assert lt_approx(mc.children[12].rect.y, mc.children[0].rect.y, 0.5)
 }
 
+test "gh13 table row and cell explicit height is a minimum height with vertical-align and rowspan" {
+    // 1. Explicit height:6pt on tr/td/th expands to fit 3 lines; next row starts strictly below
+    let html1 = "<table style=\"border-collapse:collapse;width:400pt;font-size:10pt;line-height:1.4\"><tr id=\"r1\" style=\"height:6pt\"><th id=\"c_th\" style=\"border:1pt solid black;height:6pt;vertical-align:top\">H1<br>H2<br>H3</th><td id=\"c_top\" style=\"border:1pt solid black;height:6pt;vertical-align:top\">Top</td><td id=\"c_mid\" style=\"border:1pt solid black;height:6pt;vertical-align:middle\">Mid</td><td id=\"c_bot\" style=\"border:1pt solid black;height:6pt;vertical-align:bottom\">Bot</td></tr><tr id=\"r2\"><td colspan=\"4\" style=\"border:1pt solid black\">Row below</td></tr></table>"
+    let lo1 = lt_run_layout(html1, 500.0, 800.0)
+    let r1 = lt_must_id(lo1, "r1")
+    let r2 = lt_must_id(lo1, "r2")
+    let c_top = lt_must_id(lo1, "c_top")
+    let c_mid = lt_must_id(lo1, "c_mid")
+    let c_bot = lt_must_id(lo1, "c_bot")
+    // 3 lines at 10pt * 1.4 = 42pt > 6pt!
+    assert r1.rect.h >= 40.0
+    assert lt_approx(c_top.rect.h, r1.rect.h, 0.5)
+    assert lt_approx(c_mid.rect.h, r1.rect.h, 0.5)
+    assert lt_approx(c_bot.rect.h, r1.rect.h, 0.5)
+    // Next row starts strictly at or below bottom of r1 (zero overlap!)
+    assert r2.rect.y >= r1.rect.y + r1.rect.h - 0.1
+    // Vertical alignment ordering: top < middle < bottom
+    let y_top = lt_runs(c_top, lo1)[0].y
+    let y_mid = lt_runs(c_mid, lo1)[0].y
+    let y_bot = lt_runs(c_bot, lo1)[0].y
+    assert y_top < y_mid - 5.0
+    assert y_mid < y_bot - 5.0
+
+    // 2. Explicit table height: small (10pt) never clips; large (120pt) expands rows & cells
+    let html2 = "<table id=\"t_small\" style=\"border-collapse:collapse;width:300pt;height:10pt;font-size:10pt;line-height:1.4\"><tr><td style=\"border:1pt solid black\">L1<br>L2<br>L3</td></tr></table><p id=\"after_small\" style=\"margin:0\">After small</p><table id=\"t_large\" style=\"border-collapse:collapse;width:300pt;height:120pt;font-size:10pt;line-height:1.4\"><tr id=\"lr1\"><td style=\"border:1pt solid black\">R1</td></tr><tr id=\"lr2\"><td style=\"border:1pt solid black\">R2</td></tr></table><p id=\"after_large\" style=\"margin:0\">After large</p>"
+    let lo2 = lt_run_layout(html2, 500.0, 800.0)
+    let t_small = lt_must_id(lo2, "t_small")
+    let after_small = lt_must_id(lo2, "after_small")
+    let t_large = lt_must_id(lo2, "t_large")
+    let lr1 = lt_must_id(lo2, "lr1")
+    let lr2 = lt_must_id(lo2, "lr2")
+    let after_large = lt_must_id(lo2, "after_large")
+    assert t_small.rect.h >= 40.0
+    assert after_small.rect.y >= t_small.rect.y + t_small.rect.h - 0.1
+    assert t_large.rect.h >= 119.0
+    assert lr1.rect.h >= 55.0
+    assert lr2.rect.h >= 55.0
+    assert after_large.rect.y >= t_large.rect.y + t_large.rect.h - 0.1
+
+    // 3. rowspan + explicit height:6pt expands spanned rows without overlapping subsequent row
+    let html3 = "<table style=\"border-collapse:collapse;width:300pt;font-size:10pt;line-height:1.4\"><tr id=\"rs_r1\" style=\"height:6pt\"><td id=\"rs_c\" rowspan=\"2\" style=\"border:1pt solid black;height:6pt\">RS1<br>RS2<br>RS3<br>RS4<br>RS5</td><td style=\"border:1pt solid black;height:6pt\">A</td></tr><tr id=\"rs_r2\" style=\"height:6pt\"><td style=\"border:1pt solid black;height:6pt\">B</td></tr><tr id=\"rs_r3\"><td colspan=\"2\" style=\"border:1pt solid black\">After rowspan</td></tr></table>"
+    let lo3 = lt_run_layout(html3, 500.0, 800.0)
+    let rs_c = lt_must_id(lo3, "rs_c")
+    let rs_r3 = lt_must_id(lo3, "rs_r3")
+    assert rs_c.rect.h >= 68.0
+    assert rs_r3.rect.y >= rs_c.rect.y + rs_c.rect.h - 0.1
+}
+
 
 
 

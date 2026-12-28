@@ -455,7 +455,7 @@ priv fn resolve_text_align(align: TextAlign, is_rtl: bool) -> TextAlign {
     }
 }
 
-priv fn resolve_line_height_for_font(fonts: FontRegistry, font_id: u32, s: ComputedStyle) -> f64 {
+pub fn resolve_line_height_for_font(fonts: FontRegistry, font_id: u32, s: ComputedStyle) -> f64 {
     if s.line_height_is_normal {
         fonts.normal_line_height_pt(font_id, s.font_size)
     } else if fonts.is_truetype(font_id) {
@@ -476,7 +476,7 @@ priv fn resolve_line_height_for_font(fonts: FontRegistry, font_id: u32, s: Compu
 // Exact Blink FontHeight::AddLeading (font_height.cc:28-36) + TextFragmentPainter baseline:
 // Floor half-leading to integer CSS px inside the line box so non-transformed baseline
 // snapping rounds line_top and adds Floor(asc + half_leading), matching Chrome 159 1:1.
-priv fn blink_leading_space(is_ttf: bool, line_h: f64, ascent: f64, descent: f64) -> (f64, f64) {
+pub fn blink_leading_space(is_ttf: bool, line_h: f64, ascent: f64, descent: f64) -> (f64, f64) {
     let content_h = ascent + descent
     if is_ttf {
         let lh_lu = std.f64.floor(line_h * (96.0 / 72.0) * 64.0 + 0.5)
@@ -580,6 +580,67 @@ priv fn clamp_content_height(s: ComputedStyle, h_in: f64, container_h: f64, pad:
         h = std.f64.max(h, min_c)
     }
     std.f64.max(0.0, h)
+}
+
+priv fn is_table_cell_node(dom: DomTree, node_id: u32, s: ComputedStyle) -> bool {
+    s.display == Display.TableCell
+        || dom.node_tag_is(node_id, "td")
+        || dom.node_tag_is(node_id, "th")
+}
+
+priv fn cell_valign_shift(va: VerticalAlign, extra_h: f64) -> f64 {
+    match va {
+        VerticalAlign.Top => 0.0
+        VerticalAlign.Bottom => extra_h
+        _ => extra_h * 0.5
+    }
+}
+
+priv fn expand_cell_box_height(mut state: LayoutState, mut cell_box: LayoutBox, va: VerticalAlign, extra_h: f64) -> () {
+    if extra_h <= 0.0 {
+        return
+    }
+    let v_shift = cell_valign_shift(va, extra_h)
+    if v_shift > 0.0 {
+        for child in mut cell_box.children {
+            shift_box_tree(mut state, mut child, 0.0, v_shift)
+        }
+        let rs = cell_box.run_start.to_u64()
+        for r_i in 0..cell_box.run_len.to_u64() {
+            state.runs.shift_run(rs + r_i, 0.0, v_shift)
+        }
+    }
+    cell_box.rect.h = cell_box.rect.h + extra_h
+}
+
+priv fn resolve_block_final_ch(
+    is_cell: bool,
+    s: ComputedStyle,
+    auto_ch: f64,
+    cw: f64,
+    avail_h: f64,
+    pad: EdgeValues,
+    border: EdgeValues,
+    ar_always: bool,
+) -> f64 {
+    if is_cell {
+        // CSS 2.1 §17.5.3: height/min-height on table cells are MINIMUM heights (never clip content).
+        let ch = auto_ch
+        if s.height.resolve_opt(avail_h) is .Some(hh) {
+            ch = std.f64.max(ch, to_content_h(s, hh, pad, border))
+        }
+        if s.min_height.resolve_opt(avail_h) is .Some(mn) {
+            ch = std.f64.max(ch, to_content_h(s, mn, pad, border))
+        }
+        return std.f64.max(0.0, ch)
+    }
+    if s.height.resolve_opt(avail_h) is .Some(hh) {
+        clamp_content_height(s, to_content_h(s, hh, pad, border), avail_h, pad, border)
+    } else if s.aspect_ratio > 0.001 && cw > 0.0 && (ar_always || auto_ch == 0.0) {
+        clamp_content_height(s, cw / s.aspect_ratio, avail_h, pad, border)
+    } else {
+        clamp_content_height(s, auto_ch, avail_h, pad, border)
+    }
 }
 
 priv fn collapse_margins(a: f64, b: f64) -> f64 {
@@ -1493,6 +1554,18 @@ priv fn measure_node_intrinsic(
 // Replaced Elements: <img> and Inline <svg>
 // ============================================================================
 
+priv fn resolve_auto_h_margins(ml_auto: bool, mr_auto: bool, avail_w: f64, box_w: f64, mut margin: EdgeValues) -> () {
+    let leftover = std.f64.max(0.0, avail_w - box_w)
+    if ml_auto && mr_auto {
+        margin.left = leftover * 0.5
+        margin.right = leftover * 0.5
+    } else if ml_auto {
+        margin.left = std.f64.max(0.0, leftover - margin.right)
+    } else if mr_auto {
+        margin.right = std.f64.max(0.0, leftover - margin.left)
+    }
+}
+
 // CSS 2.1 §10.3.8: Block-level replaced elements resolve horizontal margin: auto.
 priv fn resolve_replaced_auto_margins(
     s: ComputedStyle,
@@ -1502,18 +1575,49 @@ priv fn resolve_replaced_auto_margins(
     mut margin: EdgeValues,
 ) -> () {
     if forced_outer_w is .None && !is_inline_level_display(s.display) {
-        let ml_auto = s.margin_left.is_auto()
-        let mr_auto = s.margin_right.is_auto()
-        let leftover = std.f64.max(0.0, avail_w - box_w)
-        if ml_auto && mr_auto {
-            margin.left = leftover * 0.5
-            margin.right = leftover * 0.5
-        } else if ml_auto {
-            margin.left = std.f64.max(0.0, leftover - margin.right)
-        } else if mr_auto {
-            margin.right = std.f64.max(0.0, leftover - margin.left)
+        resolve_auto_h_margins(s.margin_left.is_auto(), s.margin_right.is_auto(), avail_w, box_w, mut margin)
+    }
+}
+
+priv fn resolve_replaced_size(
+    s: ComputedStyle,
+    forced_outer_w: Option<f64>,
+    eff_w: Option<f64>,
+    eff_h: Option<f64>,
+    css_h: Option<f64>,
+    nat_w: f64,
+    nat_h: f64,
+    ar: f64,
+    avail_w: f64,
+    avail_h: f64,
+    pad: EdgeValues,
+    border: EdgeValues,
+) -> (f64, f64) {
+    let cw = 0.0
+    let ch = 0.0
+    if forced_outer_w is .Some(fw) {
+        cw = std.f64.max(0.0, fw - pad.left - pad.right - border.left - border.right)
+        ch = if css_h is .Some(h_raw) { to_content_h(s, h_raw, pad, border) } else { cw / ar }
+    } else if eff_w is .Some(w) && eff_h is .Some(h) {
+        cw = w
+        ch = h
+    } else if eff_w is .Some(w) {
+        cw = w
+        ch = cw / ar
+    } else if eff_h is .Some(h) {
+        ch = h
+        cw = ch * ar
+    } else {
+        cw = nat_w
+        ch = nat_h
+        let max_inner = std.f64.max(1.0, avail_w - pad.left - pad.right - border.left - border.right)
+        if cw > max_inner && max_inner > 0.0 {
+            let scale = max_inner / cw
+            cw = max_inner
+            ch = ch * scale
         }
     }
+    (clamp_content_width(s, cw, avail_w, pad, border), clamp_content_height(s, ch, avail_h, pad, border))
 }
 
 priv fn layout_svg_element(
@@ -1541,34 +1645,11 @@ priv fn layout_svg_element(
     }
     let css_w = s.width.resolve_opt(avail_w)
     let css_h = s.height.resolve_opt(avail_h)
-
-    let cw = 0.0
-    let ch = 0.0
-    if forced_outer_w is .Some(fw) {
-        cw = std.f64.max(0.0, fw - pad.left - pad.right - border.left - border.right)
-        ch = if css_h is .Some(h_raw) { to_content_h(s, h_raw, pad, border) } else { cw / ar }
-    } else if css_w is .Some(w_raw) && css_h is .Some(h_raw) {
-        cw = to_content_w(s, w_raw, pad, border)
-        ch = to_content_h(s, h_raw, pad, border)
-    } else if css_w is .Some(w_raw) {
-        cw = to_content_w(s, w_raw, pad, border)
-        ch = cw / ar
-    } else if css_h is .Some(h_raw) {
-        ch = to_content_h(s, h_raw, pad, border)
-        cw = ch * ar
-    } else {
-        cw = if sz.has_width && sz.width > 0.0 { sz.width } else { 100.0 }
-        ch = if sz.has_height && sz.height > 0.0 { sz.height } else { cw / ar }
-        let max_inner = std.f64.max(1.0, avail_w - pad.left - pad.right - border.left - border.right)
-        if cw > max_inner && max_inner > 0.0 {
-            let scale = max_inner / cw
-            cw = max_inner
-            ch = ch * scale
-        }
-    }
-
-    cw = clamp_content_width(s, cw, avail_w, pad, border)
-    ch = clamp_content_height(s, ch, avail_h, pad, border)
+    let eff_w: Option<f64> = if css_w is .Some(v) { .Some(to_content_w(s, v, pad, border)) } else { .None }
+    let eff_h: Option<f64> = if css_h is .Some(v) { .Some(to_content_h(s, v, pad, border)) } else { .None }
+    let nat_w = if sz.has_width && sz.width > 0.0 { sz.width } else { 100.0 }
+    let nat_h = if sz.has_height && sz.height > 0.0 { sz.height } else { nat_w / ar }
+    let (cw, ch) = resolve_replaced_size(s, forced_outer_w, eff_w, eff_h, css_h, nat_w, nat_h, ar, avail_w, avail_h, pad, border)
 
     // Render SVG at local (0, 0, cw, ch); paginate.blood translates via Matrix2D.translate!
     let target = Rect { x: 0.0, y: 0.0, w: cw, h: ch }
@@ -1663,34 +1744,7 @@ priv fn layout_img_element(
 
     let eff_w: Option<f64> = if css_w is .Some(v) { .Some(to_content_w(s, v, pad, border)) } else { attr_w }
     let eff_h: Option<f64> = if css_h is .Some(v) { .Some(to_content_h(s, v, pad, border)) } else { attr_h }
-
-    let cw = 0.0
-    let ch = 0.0
-    if forced_outer_w is .Some(fw) {
-        cw = std.f64.max(0.0, fw - pad.left - pad.right - border.left - border.right)
-        ch = if css_h is .Some(h_raw) { to_content_h(s, h_raw, pad, border) } else { cw / ar }
-    } else if eff_w is .Some(w) && eff_h is .Some(h) {
-        cw = w
-        ch = h
-    } else if eff_w is .Some(w) {
-        cw = w
-        ch = cw / ar
-    } else if eff_h is .Some(h) {
-        ch = h
-        cw = ch * ar
-    } else {
-        cw = nat_w
-        ch = nat_h
-        let max_inner = std.f64.max(1.0, avail_w - pad.left - pad.right - border.left - border.right)
-        if cw > max_inner && max_inner > 0.0 {
-            let scale = max_inner / cw
-            cw = max_inner
-            ch = ch * scale
-        }
-    }
-
-    cw = clamp_content_width(s, cw, avail_w, pad, border)
-    ch = clamp_content_height(s, ch, avail_h, pad, border)
+    let (cw, ch) = resolve_replaced_size(s, forced_outer_w, eff_w, eff_h, css_h, nat_w, nat_h, ar, avail_w, avail_h, pad, border)
 
     // Apply CSS object-fit & object-position to compute exact image draw rect inside content area
     let img_x = border.left + pad.left
@@ -4628,14 +4682,9 @@ priv fn layout_block_fast_leaf_text(
         }
         collapse_whitespace_tab(transformed, s.white_space, s.tab_size).trim()
     }
+    let is_cell = is_table_cell_node(state.dom, node_id, s)
     if collapsed.is_empty() {
-        let final_ch = if s.height.resolve_opt(avail_h) is .Some(hh) {
-            clamp_content_height(s, to_content_h(s, hh, pad, border), avail_h, pad, border)
-        } else if s.aspect_ratio > 0.001 && cw > 0.0 {
-            clamp_content_height(s, cw / s.aspect_ratio, avail_h, pad, border)
-        } else {
-            clamp_content_height(s, 0.0, avail_h, pad, border)
-        }
+        let final_ch = resolve_block_final_ch(is_cell, s, 0.0, cw, avail_h, pad, border, true)
         let eid = intern_edges_fast(mut state, BoxEdges { margin, padding: pad, border })
         let b = make_layout_box(BoxKind.Block, Rect { x: 0.0, y: 0.0, w: box_w, h: final_ch + v_chrome }, sid, eid, 0u32, 0u16, [])
         attach_node_metadata(mut state, mut b, node_id, href)
@@ -4666,12 +4715,12 @@ priv fn layout_block_fast_leaf_text(
             state.runs.shift_run(r_idx.to_u64(), tx - content_x, 0.0)
         }
     }
-    let final_ch = if s.height.resolve_opt(avail_h) is .Some(hh) {
-        clamp_content_height(s, to_content_h(s, hh, pad, border), avail_h, pad, border)
-    } else if s.aspect_ratio > 0.001 && cw > 0.0 {
-        clamp_content_height(s, cw / s.aspect_ratio, avail_h, pad, border)
-    } else {
-        clamp_content_height(s, line_h, avail_h, pad, border)
+    let final_ch = resolve_block_final_ch(is_cell, s, line_h, cw, avail_h, pad, border, true)
+    if is_cell && final_ch > line_h {
+        let vs = cell_valign_shift(s.vertical_align, final_ch - line_h)
+        if vs > 0.0 {
+            state.runs.shift_run(r_idx.to_u64(), 0.0, vs)
+        }
     }
     let eid = intern_edges_fast(mut state, BoxEdges { margin, padding: pad, border })
     let b = make_layout_box(BoxKind.Block, Rect { x: 0.0, y: 0.0, w: box_w, h: final_ch + v_chrome }, sid, eid, r_idx, 1u16, [])
@@ -5145,15 +5194,7 @@ priv fn compute_block_setup(
 
     let box_w = cw + h_chrome
     if forced_outer_w is .None {
-        let leftover = std.f64.max(0.0, avail_w - box_w)
-        if ml_auto && mr_auto {
-            margin.left = leftover * 0.5
-            margin.right = leftover * 0.5
-        } else if ml_auto {
-            margin.left = std.f64.max(0.0, leftover - margin.right)
-        } else if mr_auto {
-            margin.right = std.f64.max(0.0, leftover - margin.left)
-        }
+        resolve_auto_h_margins(ml_auto, mr_auto, avail_w, box_w, mut margin)
     }
 
     let child_avail_h = if s.height.resolve_opt(avail_h) is .Some(hh) {
@@ -5515,12 +5556,15 @@ priv fn layout_block_finalize_push(
 
     let auto_ch = std.f64.max(0.0, cursor_y - setup.content_y)
     let s = state.styled.pool.styles[sid.to_u64()]
-    let final_ch = if s.height.resolve_opt(avail_h) is .Some(hh) {
-        clamp_content_height(s, to_content_h(s, hh, setup.pad, setup.border), avail_h, setup.pad, setup.border)
-    } else if s.aspect_ratio > 0.001 && setup.cw > 0.0 && auto_ch == 0.0 {
-        clamp_content_height(s, setup.cw / s.aspect_ratio, avail_h, setup.pad, setup.border)
-    } else {
-        clamp_content_height(s, auto_ch, avail_h, setup.pad, setup.border)
+    let is_cell = is_table_cell_node(state.dom, node_id, s)
+    let final_ch = resolve_block_final_ch(is_cell, s, auto_ch, setup.cw, avail_h, setup.pad, setup.border, false)
+    if is_cell && final_ch > auto_ch {
+        let vs = cell_valign_shift(s.vertical_align, final_ch - auto_ch)
+        if vs > 0.0 {
+            for ch in mut children_boxes {
+                shift_box_tree(mut state, mut ch, 0.0, vs)
+            }
+        }
     }
     let box_h = final_ch + setup.v_chrome
 
@@ -5962,6 +6006,203 @@ priv fn layout_block_box_inner(
 }
 
 // Explicit heap-stack iterative block layout: O(1) Wasm call stack regardless of DOM nesting depth!
+priv fn flush_block_frame_inline(
+    mut state: LayoutState,
+    mut fonts: FontRegistry,
+    mut frame: BlockFrame,
+    f_sid: u32,
+    apply_prev_mb: bool,
+) -> () {
+    if frame.pending_inline.is_empty() {
+        return
+    }
+    if apply_prev_mb && frame.has_prev_block {
+        frame.cursor_y = frame.cursor_y + frame.prev_margin_bottom
+        frame.has_prev_block = false
+        frame.prev_margin_bottom = 0.0
+    }
+    let flush_atoms = std.mem.take(mut frame.pending_inline)
+    let (lines, lh) = layout_inline_atoms_with_floats(
+        mut state, mut fonts, move flush_atoms, frame.setup.content_x, frame.cursor_y, frame.setup.flow_w,
+        f_sid, frame.active_floats.view_of(),
+    )
+    for lb in move lines {
+        frame.children_boxes.push(move lb)
+    }
+    frame.cursor_y = frame.cursor_y + lh
+}
+
+priv fn layout_block_step_children(
+    mut state: LayoutState,
+    mut fonts: FontRegistry,
+    mut frame: BlockFrame,
+    f_sid: u32,
+    cur_depth: u32,
+) -> Option<(u32, f64, f64, str, Vec<FloatExclusion>)> {
+    while frame.next_cid != DOM_NONE {
+        let cid = frame.next_cid
+        frame.next_cid = state.dom.next_sibling(cid)
+        let ckind = state.dom.nodes[cid.to_u64()].kind
+        if ckind == NodeKind.Comment {
+            continue
+        }
+        if frame.is_closed_details {
+            if ckind == NodeKind.Element && state.dom.node_tag_is(cid, "summary") && !frame.saw_summary {
+                frame.saw_summary = true
+            } else {
+                continue
+            }
+        }
+        if ckind == NodeKind.Text {
+            let ctxt = state.dom.node_text(cid)
+            if frame.pending_inline.is_empty()
+                && is_ascii_whitespace_only(ctxt)
+                && frame.setup.is_normal_ws
+            {
+                continue
+            }
+            let fhref = frame.href.clone()
+            push_block_text_atoms(mut frame.pending_inline, mut fonts, ctxt, state.styled.pool.styles[f_sid.to_u64()], f_sid, fhref, false)
+            continue
+        }
+        let ctag = state.dom.node_tag(cid)
+        if ckind != NodeKind.Element || is_skipped_tag(ctag) {
+            continue
+        }
+
+        let csid = state.styled.node_style_id(cid)
+        let cs_st = state.styled.pool.styles[csid.to_u64()]
+        let cs_disp = cs_st.display
+        let cs_pos = cs_st.position
+        let cs_float = cs_st.float
+        let cs_clear = cs_st.clear
+        if cs_disp == Display.None {
+            continue
+        }
+        if cs_pos == Position.Fixed {
+            let saved_d = state.layout_depth
+            state.layout_depth = saved_d + cur_depth
+            layout_block_push_fixed(mut state, mut fonts, cid, frame.href)
+            state.layout_depth = saved_d
+            continue
+        }
+        if cs_pos == Position.Absolute {
+            state.pending_abs.push(PendingAbs { node_id: cid, href: frame.href.clone() })
+            continue
+        }
+
+        if frame.is_fieldset && ctag == "legend" && frame.legend_boxes.is_empty() {
+            let saved_d = state.layout_depth
+            state.layout_depth = saved_d + cur_depth
+            layout_block_push_legend(
+                mut state, mut fonts, cid, frame.setup.flow_w, frame.setup.child_avail_h,
+                frame.setup.content_x, frame.setup.border.top, frame.href, mut frame.legend_boxes,
+            )
+            state.layout_depth = saved_d
+            continue
+        }
+
+        if cs_float != FloatKind.None {
+            flush_block_frame_inline(mut state, mut fonts, mut frame, f_sid, false)
+            let cy_now = frame.cursor_y
+            let saved_d = state.layout_depth
+            state.layout_depth = saved_d + cur_depth
+            layout_block_float_child(
+                mut state, mut fonts, cid, cs_float, cs_clear, frame.setup.content_x, frame.setup.flow_w,
+                frame.setup.child_avail_h, cy_now, frame.href, mut frame.active_floats, mut frame.children_boxes,
+            )
+            state.layout_depth = saved_d
+            continue
+        }
+
+        let is_inline_child = (is_inline_level_display(cs_disp) || ctag == "br" || ctag == "wbr" || is_form_control_tag(ctag))
+            && !(cs_disp == Display.Block)
+        if is_inline_child {
+            let saved_d = state.layout_depth
+            state.layout_depth = saved_d + cur_depth
+            collect_inline_atoms_from_node(
+                mut state, mut fonts, mut frame.pending_inline, cid, f_sid,
+                frame.setup.flow_w, frame.setup.child_avail_h, frame.href,
+            )
+            state.layout_depth = saved_d
+            continue
+        }
+
+        flush_block_frame_inline(mut state, mut fonts, mut frame, f_sid, true)
+
+        if cs_clear != ClearKind.None && !frame.active_floats.is_empty() {
+            let cleared_y = frame.cursor_y
+            for fi in 0..frame.active_floats.len() {
+                let fl = frame.active_floats[fi]
+                if cs_clear == ClearKind.Both
+                    || (cs_clear == ClearKind.Left && fl.side == FloatKind.Left)
+                    || (cs_clear == ClearKind.Right && fl.side == FloatKind.Right)
+                {
+                    cleared_y = std.f64.max(cleared_y, fl.rect.y + fl.rect.h)
+                }
+            }
+            if cleared_y > frame.cursor_y {
+                frame.cursor_y = cleared_y
+                frame.has_prev_block = false
+                frame.prev_margin_bottom = 0.0
+            }
+        }
+
+        let prevent_top_collapse = !frame.children_boxes.is_empty() || frame.setup.has_top_collapse_barrier
+        let child_w = frame.setup.flow_w
+        let float_extra_x = 0.0
+        let float_min_y = frame.cursor_y
+        let child_floats: Vec<FloatExclusion> = []
+        if !frame.active_floats.is_empty() {
+            let (cw_f, fx, fy, tr_fl) = prepare_block_child_floats(
+                state, cid, cs_disp, frame.setup.content_x, frame.setup.flow_w, frame.cursor_y,
+                frame.has_prev_block, frame.prev_margin_bottom, prevent_top_collapse,
+                frame.active_floats.view_of(),
+            )
+            child_w = cw_f
+            float_extra_x = fx
+            float_min_y = fy
+            child_floats = move tr_fl
+        }
+
+        let eff_w = child_w
+        let eff_h = frame.setup.child_avail_h
+        if named_page_transition(state, cid) is .Some(dims) {
+            eff_w = dims.0
+            eff_h = dims.1
+        }
+
+        if is_plain_block_element(state, cid) {
+            frame.waiting_child = true
+            frame.pending_cid = cid
+            frame.pending_cs_disp = cs_disp
+            frame.pending_prevent_top_collapse = prevent_top_collapse
+            frame.pending_float_extra_x = float_extra_x
+            frame.pending_float_min_y = float_min_y
+            return .Some((cid, eff_w, eff_h, frame.href.clone(), move child_floats))
+        }
+        let saved_d = state.layout_depth
+        state.layout_depth = saved_d + cur_depth
+        if state.layout_depth >= MAX_LAYOUT_DEPTH {
+            push_depth_fallback_box(mut frame.children_boxes)
+        } else {
+            let saved_lazy = state.allow_lazy_table_here
+            state.allow_lazy_table_here = state.lazy_tables_enabled
+                && saved_d == 0u32
+                && cur_depth == 1u32
+                && frame.setup.mc_cols == 1u64
+                && frame.active_floats.is_empty()
+            layout_element_push_non_block(
+                mut state, mut fonts, cid, eff_w, eff_h, frame.href, .None, mut frame.children_boxes,
+            )
+            state.allow_lazy_table_here = saved_lazy
+        }
+        state.layout_depth = saved_d
+        finish_block_child(mut state, mut fonts, mut frame, cid, cs_disp, prevent_top_collapse, float_extra_x, float_min_y)
+    }
+    .None
+}
+
 priv fn layout_block_push_into(
     mut state: LayoutState,
     mut fonts: FontRegistry,
@@ -5979,26 +6220,31 @@ priv fn layout_block_push_into(
     )
 
     while !frames.is_empty() {
-        let top = frames.len() - 1u64
-        if frames[top].waiting_child {
-            frames[top].waiting_child = false
-            let pcid = frames[top].pending_cid
-            let pdisp = frames[top].pending_cs_disp
-            let pprev = frames[top].pending_prevent_top_collapse
-            let pfx = frames[top].pending_float_extra_x
-            let pfy = frames[top].pending_float_min_y
-            finish_block_child(mut state, mut fonts, mut frames[top], pcid, pdisp, pprev, pfx, pfy)
-            // A float inside a plain block keeps pushing text aside below that block, so the
-            // block hands it to its parent, moved from the block's own origin to the parent's.
-            if !frames[top].escaped_floats.is_empty() {
-                let escaped = std.mem.take(mut frames[top].escaped_floats)
-                if !frames[top].children_boxes.is_empty() {
-                    let li = frames[top].children_boxes.len() - 1u64
-                    let ox = frames[top].children_boxes[li].rect.x
-                    let oy = frames[top].children_boxes[li].rect.y
+        let cur_depth = frames.len().to_u32()
+        let pop_res: Option<BlockFrame> = try {
+            .Some(frames.pop()?)
+        } catch {
+            std.NotFound { .. } => .None
+        }
+        let .Some(frame) = move pop_res else { break }
+
+        if frame.waiting_child {
+            frame.waiting_child = false
+            let pcid = frame.pending_cid
+            let pdisp = frame.pending_cs_disp
+            let pprev = frame.pending_prevent_top_collapse
+            let pfx = frame.pending_float_extra_x
+            let pfy = frame.pending_float_min_y
+            finish_block_child(mut state, mut fonts, mut frame, pcid, pdisp, pprev, pfx, pfy)
+            if !frame.escaped_floats.is_empty() {
+                let escaped = std.mem.take(mut frame.escaped_floats)
+                if !frame.children_boxes.is_empty() {
+                    let li = frame.children_boxes.len() - 1u64
+                    let ox = frame.children_boxes[li].rect.x
+                    let oy = frame.children_boxes[li].rect.y
                     for ei in 0..escaped.len() {
                         let ef = escaped[ei]
-                        frames[top].active_floats.push(FloatExclusion {
+                        frame.active_floats.push(FloatExclusion {
                             side: ef.side
                             rect: Rect { x: ef.rect.x + ox, y: ef.rect.y + oy, w: ef.rect.w, h: ef.rect.h }
                         })
@@ -6007,295 +6253,66 @@ priv fn layout_block_push_into(
             }
         }
 
-        let pushed_subframe = false
-        let f_nid = frames[top].node_id
-        let f_sid = state.styled.node_style_id(f_nid)
-
-        while frames[top].next_cid != DOM_NONE {
-            let cid = frames[top].next_cid
-            frames[top].next_cid = state.dom.next_sibling(cid)
-            let cidx = cid.to_u64()
-            let ckind = state.dom.nodes[cidx].kind
-            if ckind == NodeKind.Comment {
-                continue
-            }
-            if frames[top].is_closed_details {
-                if ckind == NodeKind.Element && state.dom.node_tag_is(cid, "summary") && !frames[top].saw_summary {
-                    frames[top].saw_summary = true
-                } else {
-                    continue
-                }
-            }
-            if ckind == NodeKind.Text {
-                let ctxt = state.dom.node_text(cid)
-                if frames[top].pending_inline.is_empty()
-                    && is_ascii_whitespace_only(ctxt)
-                    && frames[top].setup.is_normal_ws
-                {
-                    continue
-                }
-                let fhref = frames[top].href.clone()
-                push_block_text_atoms(mut frames[top].pending_inline, mut fonts, ctxt, state.styled.pool.styles[f_sid.to_u64()], f_sid, fhref, false)
-                continue
-            }
-            let ctag = state.dom.node_tag(cid)
-            if ckind != NodeKind.Element || is_skipped_tag(ctag) {
-                continue
-            }
-
-            let csid = state.styled.node_style_id(cid)
-            let cs_disp = state.styled.pool.styles[csid.to_u64()].display
-            let cs_pos = state.styled.pool.styles[csid.to_u64()].position
-            let cs_float = state.styled.pool.styles[csid.to_u64()].float
-            let cs_clear = state.styled.pool.styles[csid.to_u64()].clear
-            if cs_disp == Display.None {
-                continue
-            }
-            if cs_pos == Position.Fixed {
-                let fhref = frames[top].href.clone()
-                let saved_d = state.layout_depth
-                state.layout_depth = saved_d + frames.len().to_u32()
-                layout_block_push_fixed(mut state, mut fonts, cid, fhref)
-                state.layout_depth = saved_d
-                continue
-            }
-            if cs_pos == Position.Absolute {
-                state.pending_abs.push(PendingAbs { node_id: cid, href: frames[top].href.clone() })
-                continue
-            }
-
-            if frames[top].is_fieldset && ctag == "legend" && frames[top].legend_boxes.is_empty() {
-                let fhref = frames[top].href.clone()
-                let flow_w = frames[top].setup.flow_w
-                let child_avail_h = frames[top].setup.child_avail_h
-                let content_x = frames[top].setup.content_x
-                let border_top = frames[top].setup.border.top
-                let saved_d = state.layout_depth
-                state.layout_depth = saved_d + frames.len().to_u32()
-                layout_block_push_legend(
-                    mut state, mut fonts, cid, flow_w, child_avail_h,
-                    content_x, border_top, fhref, mut frames[top].legend_boxes,
-                )
-                state.layout_depth = saved_d
-                continue
-            }
-
-            if cs_float != FloatKind.None {
-                let content_x = frames[top].setup.content_x
-                let flow_w = frames[top].setup.flow_w
-                let child_avail_h = frames[top].setup.child_avail_h
-                let fhref = frames[top].href.clone()
-                if !frames[top].pending_inline.is_empty() {
-                    let flush_atoms = std.mem.take(mut frames[top].pending_inline)
-                    let (lines, lh) = layout_inline_atoms_with_floats(
-                        mut state, mut fonts, move flush_atoms, content_x, frames[top].cursor_y, flow_w,
-                        f_sid, frames[top].active_floats.view_of(),
-                    )
-                    for lb in move lines { frames[top].children_boxes.push(move lb) }
-                    frames[top].cursor_y = frames[top].cursor_y + lh
-                }
-                let cy_now = frames[top].cursor_y
-                let saved_d = state.layout_depth
-                state.layout_depth = saved_d + frames.len().to_u32()
-                layout_block_float_child(
-                    mut state, mut fonts, cid, cs_float, cs_clear, content_x, flow_w, child_avail_h,
-                    cy_now, fhref, mut frames[top].active_floats, mut frames[top].children_boxes,
-                )
-                state.layout_depth = saved_d
-                continue
-            }
-
-            let is_inline_child = (is_inline_level_display(cs_disp) || ctag == "br" || ctag == "wbr" || is_form_control_tag(ctag))
-                && !(cs_disp == Display.Block)
-            if is_inline_child {
-                let fhref = frames[top].href.clone()
-                let flow_w = frames[top].setup.flow_w
-                let child_avail_h = frames[top].setup.child_avail_h
-                let saved_d = state.layout_depth
-                state.layout_depth = saved_d + frames.len().to_u32()
-                collect_inline_atoms_from_node(
-                    mut state, mut fonts, mut frames[top].pending_inline, cid, f_sid,
-                    flow_w, child_avail_h, fhref,
-                )
-                state.layout_depth = saved_d
-                continue
-            }
-
-            if !frames[top].pending_inline.is_empty() {
-                if frames[top].has_prev_block {
-                    frames[top].cursor_y = frames[top].cursor_y + frames[top].prev_margin_bottom
-                    frames[top].has_prev_block = false
-                    frames[top].prev_margin_bottom = 0.0
-                }
-                let content_x = frames[top].setup.content_x
-                let flow_w = frames[top].setup.flow_w
-                let flush_atoms = std.mem.take(mut frames[top].pending_inline)
-                let (lines, lh) = layout_inline_atoms_with_floats(
-                    mut state, mut fonts, move flush_atoms, content_x, frames[top].cursor_y, flow_w,
-                    f_sid, frames[top].active_floats.view_of(),
-                )
-                for lb in move lines {
-                    frames[top].children_boxes.push(move lb)
-                }
-                frames[top].cursor_y = frames[top].cursor_y + lh
-            }
-
-            if cs_clear != ClearKind.None && !frames[top].active_floats.is_empty() {
-                let cleared_y = frames[top].cursor_y
-                for fi in 0..frames[top].active_floats.len() {
-                    let fl = frames[top].active_floats[fi]
-                    if cs_clear == ClearKind.Both
-                        || (cs_clear == ClearKind.Left && fl.side == FloatKind.Left)
-                        || (cs_clear == ClearKind.Right && fl.side == FloatKind.Right)
-                    {
-                        cleared_y = std.f64.max(cleared_y, fl.rect.y + fl.rect.h)
-                    }
-                }
-                if cleared_y > frames[top].cursor_y {
-                    frames[top].cursor_y = cleared_y
-                    frames[top].has_prev_block = false
-                    frames[top].prev_margin_bottom = 0.0
-                }
-            }
-
-            let prevent_top_collapse = !frames[top].children_boxes.is_empty() || frames[top].setup.has_top_collapse_barrier
-            let content_x = frames[top].setup.content_x
-            let flow_w = frames[top].setup.flow_w
-            let child_avail_h = frames[top].setup.child_avail_h
-            let fhref = frames[top].href.clone()
-
-            let child_w = flow_w
-            let float_extra_x = 0.0
-            let float_min_y = frames[top].cursor_y
-            let child_floats: Vec<FloatExclusion> = []
-            if !frames[top].active_floats.is_empty() {
-                let (cw_f, fx, fy, tr_fl) = prepare_block_child_floats(
-                    state, cid, cs_disp, content_x, flow_w, frames[top].cursor_y,
-                    frames[top].has_prev_block, frames[top].prev_margin_bottom, prevent_top_collapse,
-                    frames[top].active_floats.view_of(),
-                )
-                child_w = cw_f
-                float_extra_x = fx
-                float_min_y = fy
-                child_floats = move tr_fl
-            }
-
-            let eff_w = child_w
-            let eff_h = child_avail_h
-            if named_page_transition(state, cid) is .Some(dims) {
-                eff_w = dims.0
-                eff_h = dims.1
-            }
-
-            if is_plain_block_element(state, cid) {
-                frames[top].waiting_child = true
-                frames[top].pending_cid = cid
-                frames[top].pending_cs_disp = cs_disp
-                frames[top].pending_prevent_top_collapse = prevent_top_collapse
-                frames[top].pending_float_extra_x = float_extra_x
-                frames[top].pending_float_min_y = float_min_y
-                push_block_frame_or_leaf(
-                    mut state, mut fonts, mut frames, cid, eff_w, eff_h, fhref, .None, move child_floats, mut out,
-                )
-                pushed_subframe = true
-                break
-            } else {
-                let saved_d = state.layout_depth
-                state.layout_depth = saved_d + frames.len().to_u32()
-                if state.layout_depth >= MAX_LAYOUT_DEPTH {
-                    push_depth_fallback_box(mut frames[top].children_boxes)
-                } else {
-                    let saved_lazy = state.allow_lazy_table_here
-                    state.allow_lazy_table_here = state.lazy_tables_enabled
-                        && saved_d == 0u32
-                        && frames.len() == 1u64
-                        && frames[top].setup.mc_cols == 1u64
-                        && frames[top].active_floats.is_empty()
-                    layout_element_push_non_block(
-                        mut state, mut fonts, cid, eff_w, eff_h, fhref, .None, mut frames[top].children_boxes,
-                    )
-                    state.allow_lazy_table_here = saved_lazy
-                }
-                state.layout_depth = saved_d
-                finish_block_child(mut state, mut fonts, mut frames[top], cid, cs_disp, prevent_top_collapse, float_extra_x, float_min_y)
-            }
-        }
-
-        if pushed_subframe {
+        let f_sid = state.styled.node_style_id(frame.node_id)
+        if layout_block_step_children(mut state, mut fonts, mut frame, f_sid, cur_depth) is .Some(sub) {
+            frames.push(move frame)
+            push_block_frame_or_leaf(
+                mut state, mut fonts, mut frames, sub.0, sub.1, sub.2, sub.3, .None, move sub.4, mut out,
+            )
             continue
         }
 
-        // All children of `frames[top]` are finished — finalize and pop frame!
-        let pop_res: Option<BlockFrame> = try {
-            .Some(frames.pop()?)
-        } catch {
-            std.NotFound { .. } => .None
+        // All children of `frame` are finished — finalize!
+        if frame.setup.has_after {
+            layout_block_push_pseudo_by_id(
+                mut state, mut fonts, frame.node_id, false, frame.href, frame.setup.content_x, frame.setup.flow_w, frame.setup.child_avail_h,
+                mut frame.cursor_y, mut frame.pending_inline, mut frame.children_boxes, frame.active_floats.view_of(),
+            )
         }
-        if pop_res is .Some(frame) {
-            let pop_sid = state.styled.node_style_id(frame.node_id)
-            if frame.setup.has_after {
-                layout_block_push_pseudo_by_id(
-                    mut state, mut fonts, frame.node_id, false, frame.href, frame.setup.content_x, frame.setup.flow_w, frame.setup.child_avail_h,
-                    mut frame.cursor_y, mut frame.pending_inline, mut frame.children_boxes, frame.active_floats.view_of(),
-                )
-            }
 
-            if !frame.pending_inline.is_empty() {
-                if frame.has_prev_block {
-                    frame.cursor_y = frame.cursor_y + frame.prev_margin_bottom
-                    frame.has_prev_block = false
-                    frame.prev_margin_bottom = 0.0
-                }
-                let (lines, lh) = layout_inline_atoms_with_floats(
-                    mut state, mut fonts, move frame.pending_inline, frame.setup.content_x, frame.cursor_y, frame.setup.flow_w,
-                    pop_sid, frame.active_floats.view_of(),
-                )
-                for lb in move lines {
-                    frame.children_boxes.push(move lb)
-                }
-                frame.cursor_y = frame.cursor_y + lh
-            } else if frame.has_prev_block {
-                if frame.setup.has_bot_collapse_barrier {
-                    frame.cursor_y = frame.cursor_y + frame.prev_margin_bottom
-                } else if !frame.setup.is_body_or_cell {
-                    frame.margin.bottom = collapse_margins(frame.margin.bottom, frame.prev_margin_bottom)
-                }
+        if !frame.pending_inline.is_empty() {
+            flush_block_frame_inline(mut state, mut fonts, mut frame, f_sid, true)
+        } else if frame.has_prev_block {
+            if frame.setup.has_bot_collapse_barrier {
+                frame.cursor_y = frame.cursor_y + frame.prev_margin_bottom
+            } else if !frame.setup.is_body_or_cell {
+                frame.margin.bottom = collapse_margins(frame.margin.bottom, frame.prev_margin_bottom)
             }
-
-            if frame.setup.establishes_bfc && frame.active_floats.len() > frame.owned_float_start {
-                for fi in frame.owned_float_start..frame.active_floats.len() {
-                    frame.cursor_y = std.f64.max(frame.cursor_y, frame.active_floats[fi].rect.y + frame.active_floats[fi].rect.h)
-                }
-            }
-
-            if !frame.setup.establishes_bfc && !frames.is_empty() {
-                let pi = frames.len() - 1u64
-                for fi in frame.owned_float_start..frame.active_floats.len() {
-                    frames[pi].escaped_floats.push(frame.active_floats[fi])
-                }
-            }
-
-            for lb in move frame.legend_boxes {
-                frame.children_boxes.push(move lb)
-            }
-
-            let saved_d = state.layout_depth
-            state.layout_depth = saved_d + frames.len().to_u32()
-            if !frames.is_empty() {
-                let p_idx = frames.len() - 1u64
-                layout_block_finalize_push(
-                    mut state, mut fonts, frame.node_id, frame.avail_w, frame.setup, frame.margin, frame.avail_h,
-                    frame.cursor_y, frame.abs_mark, frame.href, move frame.children_boxes, mut frames[p_idx].children_boxes,
-                )
-            } else {
-                layout_block_finalize_push(
-                    mut state, mut fonts, frame.node_id, frame.avail_w, frame.setup, frame.margin, frame.avail_h,
-                    frame.cursor_y, frame.abs_mark, frame.href, move frame.children_boxes, mut out,
-                )
-            }
-            state.layout_depth = saved_d
-            counters_exit_node(mut state, frame.prev_cdepth)
         }
+
+        if frame.setup.establishes_bfc && frame.active_floats.len() > frame.owned_float_start {
+            for fi in frame.owned_float_start..frame.active_floats.len() {
+                frame.cursor_y = std.f64.max(frame.cursor_y, frame.active_floats[fi].rect.y + frame.active_floats[fi].rect.h)
+            }
+        }
+
+        if !frame.setup.establishes_bfc && !frames.is_empty() {
+            let pi = frames.len() - 1u64
+            for fi in frame.owned_float_start..frame.active_floats.len() {
+                frames[pi].escaped_floats.push(frame.active_floats[fi])
+            }
+        }
+
+        for lb in move frame.legend_boxes {
+            frame.children_boxes.push(move lb)
+        }
+
+        let saved_d = state.layout_depth
+        state.layout_depth = saved_d + frames.len().to_u32()
+        if !frames.is_empty() {
+            let p_idx = frames.len() - 1u64
+            layout_block_finalize_push(
+                mut state, mut fonts, frame.node_id, frame.avail_w, frame.setup, frame.margin, frame.avail_h,
+                frame.cursor_y, frame.abs_mark, frame.href, move frame.children_boxes, mut frames[p_idx].children_boxes,
+            )
+        } else {
+            layout_block_finalize_push(
+                mut state, mut fonts, frame.node_id, frame.avail_w, frame.setup, frame.margin, frame.avail_h,
+                frame.cursor_y, frame.abs_mark, frame.href, move frame.children_boxes, mut out,
+            )
+        }
+        state.layout_depth = saved_d
+        counters_exit_node(mut state, frame.prev_cdepth)
     }
 }
 
@@ -6373,15 +6390,7 @@ priv fn layout_flex_box_impl(
     }
     let box_w = cw + h_chrome
     if forced_outer_w is .None {
-        let leftover = std.f64.max(0.0, avail_w - box_w)
-        if ml_auto && mr_auto {
-            margin.left = leftover * 0.5
-            margin.right = leftover * 0.5
-        } else if ml_auto {
-            margin.left = std.f64.max(0.0, leftover - margin.right)
-        } else if mr_auto {
-            margin.right = std.f64.max(0.0, leftover - margin.left)
-        }
+        resolve_auto_h_margins(ml_auto, mr_auto, avail_w, box_w, mut margin)
     }
 
     let definite_ch = s.height.resolve_opt(avail_h)
@@ -7115,15 +7124,7 @@ priv fn layout_grid_box_impl(
     }
     let box_w = cw + h_chrome
     if forced_outer_w is .None {
-        let leftover = std.f64.max(0.0, avail_w - box_w)
-        if ml_auto && mr_auto {
-            margin.left = leftover * 0.5
-            margin.right = leftover * 0.5
-        } else if ml_auto {
-            margin.left = std.f64.max(0.0, leftover - margin.right)
-        } else if mr_auto {
-            margin.right = std.f64.max(0.0, leftover - margin.left)
-        }
+        resolve_auto_h_margins(ml_auto, mr_auto, avail_w, box_w, mut margin)
     }
 
     let definite_ch = s.height.resolve_opt(avail_h)
@@ -7860,6 +7861,7 @@ priv fn layout_table_box_impl(
     let s = state.styled.pool.styles[sid.to_u64()]
     let table_allow_lazy = state.allow_lazy_table_here
         && s.height.is_auto()
+        && s.min_height.resolve(avail_h) <= 0.0
         && s.break_inside != BreakValue.Avoid
         && s.position == Position.Static
     state.allow_lazy_table_here = false
@@ -7989,7 +7991,8 @@ priv fn layout_table_box_impl(
 
     if num_cols == 0u64 {
         let eid = state.edges.intern(BoxEdges { margin, padding: pad, border })
-        let b = make_layout_box(BoxKind.Table, Rect { x: 0.0, y: 0.0, w: cw + h_chrome, h: v_chrome }, sid, eid, 0u32, 0u16, [])
+        let empty_ch = resolve_block_final_ch(true, s, 0.0, cw, avail_h, pad, border, false)
+        let b = make_layout_box(BoxKind.Table, Rect { x: 0.0, y: 0.0, w: cw + h_chrome, h: empty_ch + v_chrome }, sid, eid, 0u32, 0u16, [])
         attach_node_metadata(mut state, mut b, node_id, href)
         return b
     }
@@ -8178,106 +8181,58 @@ priv fn layout_table_box_impl(
         }
 
         if target_w <= guess_min + 0.001 {
-            if guess_min > avail_cols_w + 0.5 && table_has_explicit_w {
-                let scale = avail_cols_w / std.f64.max(0.001, guess_min)
-                for c in 0..num_cols {
-                    col_w[c] = std.f64.max(4.0, col_min[c] * scale)
-                }
+            let scale = if guess_min > avail_cols_w + 0.5 && table_has_explicit_w {
+                avail_cols_w / std.f64.max(0.001, guess_min)
             } else {
-                for c in 0..num_cols {
-                    col_w[c] = col_min[c]
-                }
+                1.0
             }
-        } else if target_w <= guess_pct + 0.001 {
-            let dist = target_w - guess_min
             for c in 0..num_cols {
-                if col_pct[c].is_some() {
-                    let delta = if pct_inc_sum > 0.001 {
-                        dist * ((pct_w[c] - col_min[c]) / pct_inc_sum)
-                    } else if pct_cnt > 0u64 {
-                        dist / pct_cnt.to_f64()
-                    } else {
-                        0.0
-                    }
-                    col_w[c] = col_min[c] + delta
-                } else {
-                    col_w[c] = col_min[c]
-                }
-            }
-        } else if target_w <= guess_spec + 0.001 {
-            let dist = target_w - guess_pct
-            for c in 0..num_cols {
-                if col_pct[c].is_some() {
-                    col_w[c] = pct_w[c]
-                } else if col_fixed[c].is_some() {
-                    let delta = if fixed_inc_sum > 0.001 {
-                        dist * ((fixed_w[c] - col_min[c]) / fixed_inc_sum)
-                    } else if fixed_cnt > 0u64 {
-                        dist / fixed_cnt.to_f64()
-                    } else {
-                        0.0
-                    }
-                    col_w[c] = col_min[c] + delta
-                } else {
-                    col_w[c] = col_min[c]
-                }
-            }
-        } else if target_w <= guess_max + 0.001 {
-            let dist = target_w - guess_spec
-            for c in 0..num_cols {
-                if col_pct[c].is_some() {
-                    col_w[c] = pct_w[c]
-                } else if col_fixed[c].is_some() {
-                    col_w[c] = fixed_w[c]
-                } else {
-                    let delta = if auto_inc_sum > 0.001 {
-                        dist * ((col_max[c] - col_min[c]) / auto_inc_sum)
-                    } else if auto_cnt > 0u64 {
-                        dist / auto_cnt.to_f64()
-                    } else {
-                        0.0
-                    }
-                    col_w[c] = col_min[c] + delta
-                }
+                col_w[c] = if scale < 1.0 { std.f64.max(4.0, col_min[c] * scale) } else { col_min[c] }
             }
         } else {
-            let dist = target_w - guess_max
-            if auto_cnt > 0u64 {
-                for c in 0..num_cols {
-                    if col_pct[c].is_some() {
-                        col_w[c] = pct_w[c]
-                    } else if col_fixed[c].is_some() {
-                        col_w[c] = fixed_w[c]
-                    } else {
-                        let delta = if total_auto_max > 0.001 {
-                            dist * (col_max[c] / total_auto_max)
-                        } else {
-                            dist / auto_cnt.to_f64()
-                        }
-                        col_w[c] = col_max[c] + delta
-                    }
-                }
-            } else if fixed_cnt > 0u64 {
-                for c in 0..num_cols {
-                    if col_pct[c].is_some() {
-                        col_w[c] = pct_w[c]
-                    } else {
-                        let delta = if total_fixed_max > 0.001 {
-                            dist * (fixed_w[c] / total_fixed_max)
-                        } else {
-                            dist / fixed_cnt.to_f64()
-                        }
-                        col_w[c] = fixed_w[c] + delta
-                    }
-                }
-            } else if pct_cnt > 0u64 {
-                for c in 0..num_cols {
-                    let delta = if total_pct_w > 0.001 {
-                        dist * (pct_w[c] / total_pct_w)
-                    } else {
-                        dist / pct_cnt.to_f64()
-                    }
-                    col_w[c] = pct_w[c] + delta
+            // stage: 0=pct grow, 1=fixed grow, 2=auto grow, 3=excess auto, 4=excess fixed, 5=excess pct
+            let stage: u8 = if target_w <= guess_pct + 0.001 { 0u8 }
+                else if target_w <= guess_spec + 0.001 { 1u8 }
+                else if target_w <= guess_max + 0.001 { 2u8 }
+                else if auto_cnt > 0u64 { 3u8 }
+                else if fixed_cnt > 0u64 { 4u8 }
+                else { 5u8 }
+            let dist = if stage == 0u8 { target_w - guess_min }
+                else if stage == 1u8 { target_w - guess_pct }
+                else if stage == 2u8 { target_w - guess_spec }
+                else { target_w - guess_max }
+            let denom = if stage == 0u8 { pct_inc_sum }
+                else if stage == 1u8 { fixed_inc_sum }
+                else if stage == 2u8 { auto_inc_sum }
+                else if stage == 3u8 { total_auto_max }
+                else if stage == 4u8 { total_fixed_max }
+                else { total_pct_w }
+            let cnt = if stage == 0u8 || stage == 5u8 { pct_cnt }
+                else if stage == 1u8 || stage == 4u8 { fixed_cnt }
+                else { auto_cnt }
+            for c in 0..num_cols {
+                let is_pct = col_pct[c].is_some()
+                let is_fix = !is_pct && col_fixed[c].is_some()
+                let is_auto = !is_pct && !is_fix
+                let active = (stage == 0u8 && is_pct)
+                    || (stage == 1u8 && is_fix)
+                    || ((stage == 2u8 || stage == 3u8) && is_auto)
+                    || (stage == 4u8 && is_fix)
+                    || (stage == 5u8 && is_pct)
+                if active {
+                    let base = if stage <= 2u8 { col_min[c] } else if is_pct { pct_w[c] } else if is_fix { fixed_w[c] } else { col_max[c] }
+                    let wt = if stage == 0u8 { pct_w[c] - col_min[c] }
+                        else if stage == 1u8 { fixed_w[c] - col_min[c] }
+                        else if stage == 2u8 { col_max[c] - col_min[c] }
+                        else { base }
+                    let delta = if denom > 0.001 { dist * (wt / denom) } else if cnt > 0u64 { dist / cnt.to_f64() } else { 0.0 }
+                    col_w[c] = base + delta
+                } else if is_pct && stage >= 1u8 {
+                    col_w[c] = pct_w[c]
+                } else if is_fix && stage >= 2u8 {
+                    col_w[c] = fixed_w[c]
+                } else {
+                    col_w[c] = col_min[c]
                 }
             }
         }
@@ -8291,15 +8246,7 @@ priv fn layout_table_box_impl(
     let box_w = final_cw + eff_h_chrome
 
     if forced_outer_w is .None {
-        let leftover = std.f64.max(0.0, avail_w - box_w)
-        if ml_auto && mr_auto {
-            margin.left = leftover * 0.5
-            margin.right = leftover * 0.5
-        } else if ml_auto {
-            margin.left = std.f64.max(0.0, leftover - margin.right)
-        } else if mr_auto {
-            margin.right = std.f64.max(0.0, leftover - margin.left)
-        }
+        resolve_auto_h_margins(ml_auto, mr_auto, avail_w, box_w, mut margin)
     }
 
     let tbl_is_rtl = state.styled.pool.styles[sid.to_u64()].direction == Direction.Rtl
@@ -8375,6 +8322,7 @@ priv fn layout_table_box_impl(
         }
     }
 
+    let sections_start_idx = section_boxes.len()
     let empty_sides: Vec<BorderSide> = Vec.filled<BorderSide>(num_cols, BorderSide.none())
     let prev_nonempty_idx: Option<u64> = .None
     let si: u64 = 0
@@ -8423,6 +8371,17 @@ priv fn layout_table_box_impl(
         section_boxes.push(move sb)
         si = si + 1u64
     }
+    let sections_end_idx = section_boxes.len()
+
+    // CSS 2.1 §17.5.3: explicit height / min-height on <table> is a MINIMUM height;
+    // when taller than natural row height, distribute extra height across rows.
+    let pre_bot_ch = std.f64.max(0.0, cur_y - (eff_border_t + eff_pad.top))
+    let tbl_eff_bdr = EdgeValues { top: eff_border_t, right: eff_border_r, bottom: eff_border_b, left: eff_border_l }
+    let tbl_min_ch = resolve_block_final_ch(true, state.styled.pool.styles[sid.to_u64()], pre_bot_ch, final_cw, avail_h, eff_pad, tbl_eff_bdr, false)
+    let extra_tbl_h = tbl_min_ch - pre_bot_ch
+    if extra_tbl_h > 0.01 && sections_end_idx > sections_start_idx {
+        cur_y = cur_y + distribute_table_extra_height(mut state, mut section_boxes, sections_start_idx, sections_end_idx, extra_tbl_h)
+    }
 
     for ci in 0..caption_ids.len() {
         let cap_id = caption_ids[ci]
@@ -8437,7 +8396,7 @@ priv fn layout_table_box_impl(
     }
 
     let auto_ch = std.f64.max(0.0, cur_y - (eff_border_t + eff_pad.top))
-    let box_h = auto_ch + eff_v_chrome
+    let box_h = std.f64.max(auto_ch, tbl_min_ch) + eff_v_chrome
 
     let tbl_sid = if is_collapse {
         let ms = state.styled.pool.get(sid)
@@ -8459,6 +8418,79 @@ priv fn layout_table_box_impl(
     attach_node_metadata(mut state, mut b, node_id, href)
     attach_bg_image(mut state, mut b)
     b
+}
+
+priv fn distribute_table_extra_height(
+    mut state: LayoutState,
+    mut section_boxes: Vec<LayoutBox>,
+    start_idx: u64,
+    end_idx: u64,
+    extra_tbl_h: f64,
+) -> f64 {
+    let has_body = for sbi in start_idx..end_idx {
+        let sb = section_boxes[sbi]
+        if sb.kind == BoxKind.TableBodyGroup && sb.flags != BOX_FLAG_LAZY_TABLE && !sb.children.is_empty() {
+            break true
+        }
+    } else {
+        false
+    }
+    let n_elig: u64 = 0
+    let total_elig_h: f64 = 0.0
+    for sbi in start_idx..end_idx {
+        let sb = section_boxes[sbi]
+        if sb.flags != BOX_FLAG_LAZY_TABLE && (!has_body || sb.kind == BoxKind.TableBodyGroup) {
+            for r in sb.children {
+                n_elig = n_elig + 1u64
+                total_elig_h = total_elig_h + r.rect.h
+            }
+        }
+    }
+    if n_elig == 0u64 {
+        return 0.0
+    }
+    let sec_shift: f64 = 0.0
+    for sbi in start_idx..end_idx {
+        if sec_shift > 0.0 {
+            shift_box_tree(mut state, mut section_boxes[sbi], 0.0, sec_shift)
+        }
+        let elig = section_boxes[sbi].flags != BOX_FLAG_LAZY_TABLE
+            && (!has_body || section_boxes[sbi].kind == BoxKind.TableBodyGroup)
+        if !elig {
+            continue
+        }
+        let row_shift: f64 = 0.0
+        let nr = section_boxes[sbi].children.len()
+        for ri in 0..nr {
+            let old_row_y = section_boxes[sbi].children[ri].rect.y
+            if row_shift > 0.0 {
+                shift_box_tree(mut state, mut section_boxes[sbi].children[ri], 0.0, row_shift)
+            }
+            let rh = section_boxes[sbi].children[ri].rect.h
+            let add_h = if total_elig_h > 0.01 { extra_tbl_h * (rh / total_elig_h) } else { extra_tbl_h / n_elig.to_f64() }
+            if add_h <= 0.0 {
+                continue
+            }
+            section_boxes[sbi].children[ri].rect.h = rh + add_h
+            for cell in mut section_boxes[sbi].children[ri].children {
+                let cva = state.styled.pool.styles[cell.style_id.to_u64()].vertical_align
+                expand_cell_box_height(mut state, mut cell, cva, add_h)
+            }
+            let cur_row_y = old_row_y + row_shift
+            for pr in 0..ri {
+                for cell in mut section_boxes[sbi].children[pr].children {
+                    if cell.rect.y + cell.rect.h > cur_row_y + 0.5 {
+                        let cva = state.styled.pool.styles[cell.style_id.to_u64()].vertical_align
+                        expand_cell_box_height(mut state, mut cell, cva, add_h)
+                    }
+                }
+            }
+            row_shift = row_shift + add_h
+        }
+        section_boxes[sbi].rect.h = section_boxes[sbi].rect.h + row_shift
+        sec_shift = sec_shift + row_shift
+    }
+    sec_shift
 }
 
 priv fn parse_attr_pct_opt(dom: DomTree, node_id: u32, name: str) -> Option<f64> {
@@ -8813,6 +8845,45 @@ priv fn try_layout_plain_table_cell(
     .Some(make_layout_box(BoxKind.TableCell, Rect { x: cell_x, y: 0.0, w: span_w, h: fm.line_h + v_chrome }, cell_sid, eid, r_idx, 1u16, []))
 }
 
+priv fn table_node_clamped_border(state: LayoutState, node_id: u32, side: u8) -> BorderSide {
+    let sid = state.styled.node_style_id(node_id).to_u64()
+    let s = state.styled.pool.styles[sid]
+    let b = match side {
+        0u8 => s.border_top
+        1u8 => s.border_bottom
+        2u8 => s.border_left
+        _ => s.border_right
+    }
+    table_clamp_border_side(b)
+}
+
+priv fn table_rowspan_h_neighbor(
+    state: LayoutState,
+    rows: [TableRowInfo],
+    ri: u64,
+    target_col: u64,
+    is_left: bool,
+) -> BorderSide {
+    let out = BorderSide.none()
+    let check_start = if ri > 8u64 { ri - 8u64 } else { 0u64 }
+    let side = if is_left { 3u8 } else { 2u8 }
+    for ar in check_start..ri {
+        let a_cells = rows[ar].cells
+        for ai in 0..a_cells.len() {
+            let ac = a_cells[ai]
+            let hit = if is_left {
+                ac.col.to_u64() + ac.colspan.to_u64() == target_col
+            } else {
+                ac.col.to_u64() == target_col
+            }
+            if ar + ac.rowspan.to_u64() > ri && hit {
+                out = table_win_border(out, table_node_clamped_border(state, ac.node_id, side))
+            }
+        }
+    }
+    out
+}
+
 priv fn layout_table_row_cells(
     mut state: LayoutState,
     mut fonts: FontRegistry,
@@ -8892,22 +8963,12 @@ priv fn layout_table_row_cells(
                 }
             } else {
                 let above_b = BorderSide.none()
-                if !has_rowspan && cspan == 1u64 && ci < rows[ri - 1u64].cells.len() {
-                    let ac = rows[ri - 1u64].cells[ci]
-                    if ac.col.to_u64() == c0 && ac.colspan == 1u16 && ac.rowspan == 1u16 {
-                        let asid = state.styled.node_style_id(ac.node_id)
-                        above_b = table_clamp_border_side(state.styled.pool.styles[asid.to_u64()].border_bottom)
-                    } else {
-                        let a_cells = rows[ri - 1u64].cells
-                        for ai in 0..a_cells.len() {
-                            let ac2 = a_cells[ai]
-                            let ac0 = ac2.col.to_u64()
-                            if ac2.rowspan == 1u16 && ac0 < end_c && ac0 + ac2.colspan.to_u64() > c0 {
-                                let asid = state.styled.node_style_id(ac2.node_id)
-                                above_b = table_win_border(above_b, table_clamp_border_side(state.styled.pool.styles[asid.to_u64()].border_bottom))
-                            }
-                        }
-                    }
+                let fast_ok = !has_rowspan && cspan == 1u64 && ci < rows[ri - 1u64].cells.len()
+                    && rows[ri - 1u64].cells[ci].col.to_u64() == c0
+                    && rows[ri - 1u64].cells[ci].colspan == 1u16
+                    && rows[ri - 1u64].cells[ci].rowspan == 1u16
+                if fast_ok {
+                    above_b = table_node_clamped_border(state, rows[ri - 1u64].cells[ci].node_id, 1u8)
                 } else {
                     let check_start = if has_rowspan { (if ri > 8u64 { ri - 8u64 } else { 0u64 }) } else { ri - 1u64 }
                     for ar in check_start..ri {
@@ -8916,9 +8977,7 @@ priv fn layout_table_row_cells(
                             let ac = a_cells[ai]
                             let ac0 = ac.col.to_u64()
                             if ar + ac.rowspan.to_u64() == ri && ac0 < end_c && ac0 + ac.colspan.to_u64() > c0 {
-                                let asid = state.styled.node_style_id(ac.node_id)
-                                let abb = table_clamp_border_side(state.styled.pool.styles[asid.to_u64()].border_bottom)
-                                above_b = table_win_border(above_b, abb)
+                                above_b = table_win_border(above_b, table_node_clamped_border(state, ac.node_id, 1u8))
                             }
                         }
                     }
@@ -8932,16 +8991,13 @@ priv fn layout_table_row_cells(
                 let below_t = BorderSide.none()
                 let b_cells = rows[below_r].cells
                 if !has_rowspan && cspan == 1u64 && ci < b_cells.len() && b_cells[ci].col.to_u64() == c0 && b_cells[ci].colspan == 1u16 {
-                    let bsid = state.styled.node_style_id(b_cells[ci].node_id)
-                    below_t = table_clamp_border_side(state.styled.pool.styles[bsid.to_u64()].border_top)
+                    below_t = table_node_clamped_border(state, b_cells[ci].node_id, 0u8)
                 } else {
                     for bi in 0..b_cells.len() {
                         let bc = b_cells[bi]
                         let bc0 = bc.col.to_u64()
                         if bc0 < end_c && bc0 + bc.colspan.to_u64() > c0 {
-                            let bsid = state.styled.node_style_id(bc.node_id)
-                            let bbt = table_clamp_border_side(state.styled.pool.styles[bsid.to_u64()].border_top)
-                            below_t = table_win_border(below_t, bbt)
+                            below_t = table_win_border(below_t, table_node_clamped_border(state, bc.node_id, 0u8))
                         }
                     }
                 }
@@ -8963,23 +9019,12 @@ priv fn layout_table_row_cells(
                 win_left = table_win_border(cell_bl_side, tbl_bl)
                 paint_left = win_left.width > 0.0
             } else {
-                let left_r = BorderSide.none()
-                if ci > 0u64 && tr.cells[ci - 1u64].col.to_u64() + tr.cells[ci - 1u64].colspan.to_u64() == c0 {
-                    let lsid = state.styled.node_style_id(tr.cells[ci - 1u64].node_id)
-                    left_r = table_clamp_border_side(state.styled.pool.styles[lsid.to_u64()].border_right)
+                let left_r = if ci > 0u64 && tr.cells[ci - 1u64].col.to_u64() + tr.cells[ci - 1u64].colspan.to_u64() == c0 {
+                    table_node_clamped_border(state, tr.cells[ci - 1u64].node_id, 3u8)
                 } else if has_rowspan {
-                    let check_start = if ri > 8u64 { ri - 8u64 } else { 0u64 }
-                    for ar in check_start..ri {
-                        let a_cells = rows[ar].cells
-                        for ai in 0..a_cells.len() {
-                            let ac = a_cells[ai]
-                            if ar + ac.rowspan.to_u64() > ri && ac.col.to_u64() + ac.colspan.to_u64() == c0 {
-                                let asid = state.styled.node_style_id(ac.node_id)
-                                let abr = table_clamp_border_side(state.styled.pool.styles[asid.to_u64()].border_right)
-                                left_r = table_win_border(left_r, abr)
-                            }
-                        }
-                    }
+                    table_rowspan_h_neighbor(state, rows, ri, c0, true)
+                } else {
+                    BorderSide.none()
                 }
                 let (wl, pl) = resolve_collapse_side(cell_bl_side, left_r, true)
                 win_left = wl; paint_left = pl
@@ -8989,23 +9034,12 @@ priv fn layout_table_row_cells(
                 win_right = table_win_border(cell_br_side, tbl_br)
                 paint_right = win_right.width > 0.0
             } else {
-                let right_l = BorderSide.none()
-                if ci + 1u64 < nc && tr.cells[ci + 1u64].col.to_u64() == end_c {
-                    let rsid = state.styled.node_style_id(tr.cells[ci + 1u64].node_id)
-                    right_l = table_clamp_border_side(state.styled.pool.styles[rsid.to_u64()].border_left)
+                let right_l = if ci + 1u64 < nc && tr.cells[ci + 1u64].col.to_u64() == end_c {
+                    table_node_clamped_border(state, tr.cells[ci + 1u64].node_id, 2u8)
                 } else if has_rowspan {
-                    let check_start = if ri > 8u64 { ri - 8u64 } else { 0u64 }
-                    for ar in check_start..ri {
-                        let a_cells = rows[ar].cells
-                        for ai in 0..a_cells.len() {
-                            let ac = a_cells[ai]
-                            if ar + ac.rowspan.to_u64() > ri && ac.col.to_u64() == end_c {
-                                let asid = state.styled.node_style_id(ac.node_id)
-                                let abl = table_clamp_border_side(state.styled.pool.styles[asid.to_u64()].border_left)
-                                right_l = table_win_border(right_l, abl)
-                            }
-                        }
-                    }
+                    table_rowspan_h_neighbor(state, rows, ri, end_c, false)
+                } else {
+                    BorderSide.none()
                 }
                 let (wr, pr) = resolve_collapse_side(cell_br_side, right_l, false)
                 win_right = wr; paint_right = pr
@@ -9066,8 +9100,15 @@ priv fn layout_table_row_cells(
                         shift_box_tree(mut state, mut ch, dx_in, dy_in)
                     }
                 }
-                if state.styled.pool.styles[b_slow.style_id.to_u64()].height.is_auto() {
-                    b_slow.rect.h = std.f64.max(0.0, b_slow.rect.h - (cell_bt_full + cell_bb_full) + (half_wt + half_wb))
+                b_slow.rect.h = std.f64.max(0.0, b_slow.rect.h - (cell_bt_full + cell_bb_full) + (half_wt + half_wb))
+                let slow_st = state.styled.pool.styles[b_slow.style_id.to_u64()]
+                if slow_st.box_sizing == BoxSizing.BorderBox {
+                    let min_bb: f64 = 0.0
+                    if slow_st.height.resolve_opt(avail_h) is .Some(hh) { min_bb = std.f64.max(min_bb, hh) }
+                    if slow_st.min_height.resolve_opt(avail_h) is .Some(mh) { min_bb = std.f64.max(min_bb, mh) }
+                    if min_bb > b_slow.rect.h {
+                        expand_cell_box_height(mut state, mut b_slow, slow_st.vertical_align, min_bb - b_slow.rect.h)
+                    }
                 }
                 b_slow.edges_id = intern_edges_fast(
                     mut state,
@@ -9113,11 +9154,45 @@ priv fn layout_table_row_cells(
         cells_out.push(move cb)
     }
     let tr_sid = state.styled.node_style_id(tr.node_id)
-    let tr_height_len = state.styled.pool.styles[tr_sid.to_u64()].height
-    if tr_height_len.resolve_opt(avail_h) is .Some(tr_h) {
+    let tr_st = state.styled.pool.styles[tr_sid.to_u64()]
+    if tr_st.height.resolve_opt(avail_h) is .Some(tr_h) {
         cur_rh = std.f64.max(cur_rh, tr_h)
     }
+    if tr_st.min_height.resolve_opt(avail_h) is .Some(tr_mh) {
+        cur_rh = std.f64.max(cur_rh, tr_mh)
+    }
     (move cells_out, cur_rh)
+}
+
+priv fn place_aligned_table_cell(
+    mut state: LayoutState,
+    mut cbox: LayoutBox,
+    cell: TableCellInfo,
+    num_cols: u64,
+    col_x: [f64],
+    is_rtl: bool,
+    target_h: f64,
+    row_y: f64,
+) -> () {
+    let c0 = cell.col.to_u64()
+    let end_c = std.num.min(num_cols, c0 + cell.colspan.to_u64())
+    expand_cell_box_height(mut state, mut cbox, cell.vertical_align, std.f64.max(0.0, target_h - cbox.rect.h))
+    let x_idx = if is_rtl { (if end_c > 0u64 { end_c - 1u64 } else { 0u64 }) } else { c0 }
+    let cell_x = if x_idx < col_x.len() { col_x[x_idx] } else { 0.0 }
+    let dx_c = cell_x - cbox.rect.x
+    let dy_c = row_y - cbox.rect.y
+    if cbox.children.is_empty() && cbox.extra_id == BOX_EXTRA_NONE {
+        if dx_c != 0.0 || dy_c != 0.0 {
+            cbox.rect.x = cbox.rect.x + dx_c
+            cbox.rect.y = cbox.rect.y + dy_c
+            let rs = cbox.run_start.to_u64()
+            for r_i in 0..cbox.run_len.to_u64() {
+                state.runs.shift_run(rs + r_i, dx_c, dy_c)
+            }
+        }
+    } else {
+        shift_box_tree(mut state, mut cbox, dx_c, dy_c)
+    }
 }
 
 priv fn layout_table_single_row_placed(
@@ -9155,47 +9230,7 @@ priv fn layout_table_single_row_placed(
     )
     let tr_sid = state.styled.node_style_id(tr.node_id)
     for ci in 0..cells_out.len() {
-        let cell = tr.cells[ci]
-        let c0 = cell.col.to_u64()
-        let end_c = std.num.min(num_cols, c0 + cell.colspan.to_u64())
-        let extra_h = std.f64.max(0.0, cur_rh - cells_out[ci].rect.h)
-        if extra_h > 0.0 {
-            let v_shift = match cell.vertical_align {
-                VerticalAlign.Top => 0.0
-                VerticalAlign.Bottom => extra_h
-                _ => extra_h * 0.5
-            }
-            if v_shift > 0.0 {
-                for child in mut cells_out[ci].children {
-                    shift_box_tree(mut state, mut child, 0.0, v_shift)
-                }
-                let rs = cells_out[ci].run_start.to_u64()
-                for r_i in 0..cells_out[ci].run_len.to_u64() {
-                    state.runs.shift_run(rs + r_i, 0.0, v_shift)
-                }
-            }
-            cells_out[ci].rect.h = cur_rh
-        }
-        let x_idx = if is_rtl { (if end_c > 0u64 { end_c - 1u64 } else { 0u64 }) } else { c0 }
-        let cell_x = if x_idx < col_x.len() { col_x[x_idx] } else { 0.0 }
-        let dx_c = cell_x - cells_out[ci].rect.x
-        let dy_c = row_y - cells_out[ci].rect.y
-        if cells_out[ci].children.is_empty() && cells_out[ci].extra_id == BOX_EXTRA_NONE {
-            if dx_c != 0.0 || dy_c != 0.0 {
-                cells_out[ci].rect = Rect {
-                    x: cells_out[ci].rect.x + dx_c
-                    y: cells_out[ci].rect.y + dy_c
-                    w: cells_out[ci].rect.w
-                    h: cells_out[ci].rect.h
-                }
-                let rs = cells_out[ci].run_start.to_u64()
-                for r_i in 0..cells_out[ci].run_len.to_u64() {
-                    state.runs.shift_run(rs + r_i, dx_c, dy_c)
-                }
-            }
-        } else {
-            shift_box_tree(mut state, mut cells_out[ci], dx_c, dy_c)
-        }
+        place_aligned_table_cell(mut state, mut cells_out[ci], tr.cells[ci], num_cols, col_x, is_rtl, cur_rh, row_y)
     }
     let row_box = make_layout_box(
         BoxKind.TableRow,
@@ -9940,10 +9975,7 @@ priv fn layout_table_section(
         let rh = row_h[ri]
         for ci in 0..cells_in.len() {
             let cell = tr.cells[ci]
-            let c0 = cell.col.to_u64()
-            let end_c = std.num.min(num_cols, c0 + cell.colspan.to_u64())
-            let rspan = cell.rowspan.to_u64()
-            let end_r = std.num.min(n_rows, ri + rspan)
+            let end_r = std.num.min(n_rows, ri + cell.rowspan.to_u64())
             let target_h = 0.0
             for r in ri..end_r {
                 target_h = target_h + row_h[r]
@@ -9951,31 +9983,7 @@ priv fn layout_table_section(
             if end_r > ri + 1u64 {
                 target_h = target_h + spacing_v * (end_r - ri - 1u64).to_f64()
             }
-
-            let extra_h = std.f64.max(0.0, target_h - cells_in[ci].rect.h)
-            if extra_h > 0.0 {
-                let v_shift = match cell.vertical_align {
-                    VerticalAlign.Top => 0.0
-                    VerticalAlign.Bottom => extra_h
-                    _ => extra_h * 0.5
-                }
-                if v_shift > 0.0 {
-                    for child in mut cells_in[ci].children {
-                        shift_box_tree(mut state, mut child, 0.0, v_shift)
-                    }
-                    let rs = cells_in[ci].run_start.to_u64()
-                    for r_i in 0..cells_in[ci].run_len.to_u64() {
-                        state.runs.shift_run(rs + r_i, 0.0, v_shift)
-                    }
-                }
-                cells_in[ci].rect.h = target_h
-            }
-
-            let x_idx = if is_rtl { (if end_c > 0u64 { end_c - 1u64 } else { 0u64 }) } else { c0 }
-            let cell_x = if x_idx < col_x.len() { col_x[x_idx] } else { 0.0 }
-            let dx_c = cell_x - cells_in[ci].rect.x
-            let dy_c = cur_y - cells_in[ci].rect.y
-            shift_box_tree(mut state, mut cells_in[ci], dx_c, dy_c)
+            place_aligned_table_cell(mut state, mut cells_in[ci], cell, num_cols, col_x, is_rtl, target_h, cur_y)
         }
 
         let row_sid = state.styled.node_style_id(tr.node_id)

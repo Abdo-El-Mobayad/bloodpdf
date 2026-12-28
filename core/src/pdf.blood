@@ -974,6 +974,29 @@ priv fn emit_shading_dict_obj(mut w: PdfWriter, sh_type: u8, is_gray: bool, coor
     pdf_add_object(mut w, std.bytes.Bytes.into_vec(move sh))
 }
 
+priv fn emit_gradient_alpha_gs(
+    mut w: PdfWriter,
+    mut tr: PageResourceTracker,
+    stops: [GradientStop],
+    sh_type: u8,
+    coords: [f64],
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+) -> Option<u32> {
+    let alpha_info = summarize_stop_alphas(stops)
+    if alpha_info.all_opaque {
+        .None
+    } else if alpha_info.uniform {
+        .Some(get_or_add_gs(mut w, mut tr, alpha_info.alpha.to_f64() / 255.0, 1.0))
+    } else {
+        let alpha_fn_id = emit_gradient_function(mut w, stops, true)
+        let gsh_id = emit_shading_dict_obj(mut w, sh_type, true, coords, alpha_fn_id)
+        .Some(emit_smask_gs_for_gray_shading(mut w, mut tr, gsh_id, x0, y0, x1, y1))
+    }
+}
+
 priv fn emit_linear_gradient_shading(
     mut w: PdfWriter,
     mut tr: PageResourceTracker,
@@ -1017,18 +1040,9 @@ priv fn emit_linear_gradient_shading(
     let sh_idx = tr.shading_obj_ids.len().to_u32()
     tr.shading_obj_ids.push(sh_obj_id)
 
-    let alpha_info = summarize_stop_alphas(stops.view_of())
-    let gs_idx: Option<u32> = if alpha_info.all_opaque {
-        .None
-    } else if alpha_info.uniform {
-        .Some(get_or_add_gs(mut w, mut tr, alpha_info.alpha.to_f64() / 255.0, 1.0))
-    } else {
-        let alpha_fn_id = emit_gradient_function(mut w, stops.view_of(), true)
-        let gsh_id = emit_shading_dict_obj(mut w, 2u8, true, coords, alpha_fn_id)
-        .Some(emit_smask_gs_for_gray_shading(
-            mut w, mut tr, gsh_id, rect.x, pdf_bottom, rect.x + rect.w, pdf_bottom + rect.h,
-        ))
-    }
+    let gs_idx = emit_gradient_alpha_gs(
+        mut w, mut tr, stops.view_of(), 2u8, coords, rect.x, pdf_bottom, rect.x + rect.w, pdf_bottom + rect.h,
+    )
 
     .Some(ShadingResult { sh_idx, gs_idx })
 }
@@ -1083,20 +1097,11 @@ priv fn emit_radial_gradient_shading(
     tr.shading_obj_ids.push(sh_obj_id)
 
     let pdf_bottom = page_h - rect.y - rect.h
-    let alpha_info = summarize_stop_alphas(stops.view_of())
-    let gs_idx: Option<u32> = if alpha_info.all_opaque {
-        .None
-    } else if alpha_info.uniform {
-        .Some(get_or_add_gs(mut w, mut tr, alpha_info.alpha.to_f64() / 255.0, 1.0))
-    } else {
-        let alpha_fn_id = emit_gradient_function(mut w, stops.view_of(), true)
-        let gsh_id = emit_shading_dict_obj(mut w, 3u8, true, coords, alpha_fn_id)
-        let by0 = if needs_scale { cy_pdf + (pdf_bottom - cy_pdf) / sy } else { pdf_bottom }
-        let by1 = if needs_scale { cy_pdf + (pdf_bottom + rect.h - cy_pdf) / sy } else { pdf_bottom + rect.h }
-        .Some(emit_smask_gs_for_gray_shading(
-            mut w, mut tr, gsh_id, rect.x, std.f64.min(by0, by1), rect.x + rect.w, std.f64.max(by0, by1),
-        ))
-    }
+    let by0 = if needs_scale { cy_pdf + (pdf_bottom - cy_pdf) / sy } else { pdf_bottom }
+    let by1 = if needs_scale { cy_pdf + (pdf_bottom + rect.h - cy_pdf) / sy } else { pdf_bottom + rect.h }
+    let gs_idx = emit_gradient_alpha_gs(
+        mut w, mut tr, stops.view_of(), 3u8, coords, rect.x, std.f64.min(by0, by1), rect.x + rect.w, std.f64.max(by0, by1),
+    )
 
     .Some(RadialShadingResult { sh_idx, gs_idx, needs_scale, sy, cy_pdf })
 }
@@ -2724,17 +2729,14 @@ pub fn PageStreamEncoder.emit_pool_run_fast(
     true
 }
 
-pub fn PageStreamEncoder.append_commands(
+priv fn enc_emit_cmds_simple(
     mut enc: PageStreamEncoder,
     width: f64,
     height: f64,
     mut cmds: Vec<DrawCommand>,
     compress: bool,
+    end_text: bool,
 ) -> () {
-    if cmds.is_empty() {
-        return
-    }
-    enc_ensure_page_header(mut enc, height)
     let empty_fonts: Vec<PdfFontResource> = []
     let empty_u32: Vec<u32> = []
     emit_draw_commands_range(
@@ -2756,7 +2758,32 @@ pub fn PageStreamEncoder.append_commands(
         0u32,
         enc.tt_end_id,
     )
+    if end_text {
+        end_text_if_open(mut enc.stream_state, mut enc.raw_buf)
+    }
     cmds.truncate(0u64)
+}
+
+priv fn enc_copy_raw_bytes(v: [u8]) -> Vec<u8> {
+    let out = Vec.filled<u8>(v.len(), 0u8)
+    if !v.is_empty() {
+        let _ = std.slice.copy_bytes(mut out.view_of_mut(), v)
+    }
+    out
+}
+
+pub fn PageStreamEncoder.append_commands(
+    mut enc: PageStreamEncoder,
+    width: f64,
+    height: f64,
+    mut cmds: Vec<DrawCommand>,
+    compress: bool,
+) -> () {
+    if cmds.is_empty() {
+        return
+    }
+    enc_ensure_page_header(mut enc, height)
+    enc_emit_cmds_simple(mut enc, width, height, mut cmds, compress, false)
 }
 
 pub fn PageStreamEncoder.finish_into_sw(
@@ -2803,12 +2830,7 @@ priv fn finish_page_impl(
             zlib_compress_with_scratch(enc.raw_buf.view_of(), mut enc.deflate)
         }
     } else {
-        let v = enc.raw_buf.view_of()
-        let out = Vec.filled<u8>(v.len(), 0u8)
-        if !v.is_empty() {
-            let _ = std.slice.copy_bytes(mut out.view_of_mut(), v)
-        }
-        out
+        enc_copy_raw_bytes(enc.raw_buf.view_of())
     }
 
     let gs_alphas: Vec<(u16, u16)> = Vec.with_capacity<(u16, u16)>(enc.tr.gs_list.len())
@@ -2861,29 +2883,7 @@ pub fn PageStreamEncoder.append_overlay_and_close(
         enc.tr.gs_list.push(AlphaPair { ca_milli: page.gs_alphas[gi].0, cap_milli: page.gs_alphas[gi].1 })
     }
     if !cmds.is_empty() {
-        let empty_fonts: Vec<PdfFontResource> = []
-        let empty_u32: Vec<u32> = []
-        emit_draw_commands_range(
-            mut enc.dummy_writer,
-            mut enc.tr,
-            mut enc.raw_buf,
-            mut enc.stream_state,
-            cmds.view_of(),
-            0u64,
-            cmds.len(),
-            page.width,
-            page.height,
-            empty_fonts.view_of(),
-            empty_u32.view_of(),
-            empty_u32.view_of(),
-            empty_u32.view_of(),
-            empty_u32.view_of(),
-            page.stream_compressed,
-            0u32,
-            enc.tt_end_id,
-        )
-        end_text_if_open(mut enc.stream_state, mut enc.raw_buf)
-        cmds.truncate(0u64)
+        enc_emit_cmds_simple(mut enc, page.width, page.height, mut cmds, page.stream_compressed, true)
         let prev_gs = page.gs_alphas.len()
         for gi in prev_gs..enc.tr.gs_list.len() {
             page.gs_alphas.push((enc.tr.gs_list[gi].ca_milli, enc.tr.gs_list[gi].cap_milli))
@@ -2912,39 +2912,12 @@ pub fn PageStreamEncoder.encode_overlay_stream(
 ) -> Vec<u8> {
     enc.begin_page(fonts_reg)
     if !cmds.is_empty() {
-        let empty_fonts: Vec<PdfFontResource> = []
-        let empty_u32: Vec<u32> = []
-        emit_draw_commands_range(
-            mut enc.dummy_writer,
-            mut enc.tr,
-            mut enc.raw_buf,
-            mut enc.stream_state,
-            cmds.view_of(),
-            0u64,
-            cmds.len(),
-            width,
-            height,
-            empty_fonts.view_of(),
-            empty_u32.view_of(),
-            empty_u32.view_of(),
-            empty_u32.view_of(),
-            empty_u32.view_of(),
-            compress,
-            0u32,
-            enc.tt_end_id,
-        )
-        end_text_if_open(mut enc.stream_state, mut enc.raw_buf)
-        cmds.truncate(0u64)
+        enc_emit_cmds_simple(mut enc, width, height, mut cmds, compress, true)
     }
     if compress {
         zlib_compress_with_scratch(enc.raw_buf.view_of(), mut enc.deflate)
     } else {
-        let v = enc.raw_buf.view_of()
-        let out = Vec.filled<u8>(v.len(), 0u8)
-        if !v.is_empty() {
-            let _ = std.slice.copy_bytes(mut out.view_of_mut(), v)
-        }
-        out
+        enc_copy_raw_bytes(enc.raw_buf.view_of())
     }
 }
 

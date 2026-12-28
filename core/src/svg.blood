@@ -438,74 +438,56 @@ pub fn parse_svg_path_d(d: str) -> Vec<PathOp> {
             if cmd == 118 { cur_y += y } else { cur_y = y }
             ops.push(PathOp.LineTo { x: cur_x, y: cur_y })
             last_cmd = cmd
-        } else if cmd == 67 || cmd == 99 { // C / c
-            let .Some((x1, p1)) = svg_read_number(d, pos) else { break }
-            let .Some((y1, p2)) = svg_read_number(d, p1) else { break }
-            let .Some((x2, p3)) = svg_read_number(d, p2) else { break }
+        } else if cmd == 67 || cmd == 99 || cmd == 83 || cmd == 115 { // C / c / S / s
+            let is_rel = cmd == 99 || cmd == 115
+            let ax1 = 0.0
+            let ay1 = 0.0
+            if cmd == 67 || cmd == 99 {
+                let .Some((x1, p1)) = svg_read_number(d, pos) else { break }
+                let .Some((y1, p2)) = svg_read_number(d, p1) else { break }
+                pos = p2
+                ax1 = if is_rel { cur_x + x1 } else { x1 }
+                ay1 = if is_rel { cur_y + y1 } else { y1 }
+            } else {
+                let is_prev_cubic = last_cmd == 67 || last_cmd == 99 || last_cmd == 83 || last_cmd == 115
+                ax1 = if is_prev_cubic { 2.0 * cur_x - last_ctrl_x } else { cur_x }
+                ay1 = if is_prev_cubic { 2.0 * cur_y - last_ctrl_y } else { cur_y }
+            }
+            let .Some((x2, p3)) = svg_read_number(d, pos) else { break }
             let .Some((y2, p4)) = svg_read_number(d, p3) else { break }
             let .Some((x, p5)) = svg_read_number(d, p4) else { break }
             let .Some((y, p6)) = svg_read_number(d, p5) else { break }
             pos = p6
-            let ax1 = if cmd == 99 { cur_x + x1 } else { x1 }
-            let ay1 = if cmd == 99 { cur_y + y1 } else { y1 }
-            let ax2 = if cmd == 99 { cur_x + x2 } else { x2 }
-            let ay2 = if cmd == 99 { cur_y + y2 } else { y2 }
-            let ax = if cmd == 99 { cur_x + x } else { x }
-            let ay = if cmd == 99 { cur_y + y } else { y }
+            let ax2 = if is_rel { cur_x + x2 } else { x2 }
+            let ay2 = if is_rel { cur_y + y2 } else { y2 }
+            let ax = if is_rel { cur_x + x } else { x }
+            let ay = if is_rel { cur_y + y } else { y }
             ops.push(PathOp.CurveTo { x1: ax1, y1: ay1, x2: ax2, y2: ay2, x: ax, y: ay })
             last_ctrl_x = ax2
             last_ctrl_y = ay2
             cur_x = ax
             cur_y = ay
             last_cmd = cmd
-        } else if cmd == 83 || cmd == 115 { // S / s
-            let .Some((x2, p1)) = svg_read_number(d, pos) else { break }
-            let .Some((y2, p2)) = svg_read_number(d, p1) else { break }
-            let .Some((x, p3)) = svg_read_number(d, p2) else { break }
+        } else if cmd == 81 || cmd == 113 || cmd == 84 || cmd == 116 { // Q / q / T / t -> exact cubic Bezier
+            let is_rel = cmd == 113 || cmd == 116
+            let aqx = 0.0
+            let aqy = 0.0
+            if cmd == 81 || cmd == 113 {
+                let .Some((qx, p1)) = svg_read_number(d, pos) else { break }
+                let .Some((qy, p2)) = svg_read_number(d, p1) else { break }
+                pos = p2
+                aqx = if is_rel { cur_x + qx } else { qx }
+                aqy = if is_rel { cur_y + qy } else { qy }
+            } else {
+                let is_prev_quad = last_cmd == 81 || last_cmd == 113 || last_cmd == 84 || last_cmd == 116
+                aqx = if is_prev_quad { 2.0 * cur_x - last_ctrl_x } else { cur_x }
+                aqy = if is_prev_quad { 2.0 * cur_y - last_ctrl_y } else { cur_y }
+            }
+            let .Some((x, p3)) = svg_read_number(d, pos) else { break }
             let .Some((y, p4)) = svg_read_number(d, p3) else { break }
             pos = p4
-            let is_prev_cubic = last_cmd == 67 || last_cmd == 99 || last_cmd == 83 || last_cmd == 115
-            let ax1 = if is_prev_cubic { 2.0 * cur_x - last_ctrl_x } else { cur_x }
-            let ay1 = if is_prev_cubic { 2.0 * cur_y - last_ctrl_y } else { cur_y }
-            let ax2 = if cmd == 115 { cur_x + x2 } else { x2 }
-            let ay2 = if cmd == 115 { cur_y + y2 } else { y2 }
-            let ax = if cmd == 115 { cur_x + x } else { x }
-            let ay = if cmd == 115 { cur_y + y } else { y }
-            ops.push(PathOp.CurveTo { x1: ax1, y1: ay1, x2: ax2, y2: ay2, x: ax, y: ay })
-            last_ctrl_x = ax2
-            last_ctrl_y = ay2
-            cur_x = ax
-            cur_y = ay
-            last_cmd = cmd
-        } else if cmd == 81 || cmd == 113 { // Q / q -> exact cubic Bezier
-            let .Some((qx, p1)) = svg_read_number(d, pos) else { break }
-            let .Some((qy, p2)) = svg_read_number(d, p1) else { break }
-            let .Some((x, p3)) = svg_read_number(d, p2) else { break }
-            let .Some((y, p4)) = svg_read_number(d, p3) else { break }
-            pos = p4
-            let aqx = if cmd == 113 { cur_x + qx } else { qx }
-            let aqy = if cmd == 113 { cur_y + qy } else { qy }
-            let ax = if cmd == 113 { cur_x + x } else { x }
-            let ay = if cmd == 113 { cur_y + y } else { y }
-            let c1x = cur_x + (2.0 / 3.0) * (aqx - cur_x)
-            let c1y = cur_y + (2.0 / 3.0) * (aqy - cur_y)
-            let c2x = ax + (2.0 / 3.0) * (aqx - ax)
-            let c2y = ay + (2.0 / 3.0) * (aqy - ay)
-            ops.push(PathOp.CurveTo { x1: c1x, y1: c1y, x2: c2x, y2: c2y, x: ax, y: ay })
-            last_ctrl_x = aqx
-            last_ctrl_y = aqy
-            cur_x = ax
-            cur_y = ay
-            last_cmd = cmd
-        } else if cmd == 84 || cmd == 116 { // T / t -> smooth quadratic -> cubic Bezier
-            let .Some((x, p1)) = svg_read_number(d, pos) else { break }
-            let .Some((y, p2)) = svg_read_number(d, p1) else { break }
-            pos = p2
-            let is_prev_quad = last_cmd == 81 || last_cmd == 113 || last_cmd == 84 || last_cmd == 116
-            let aqx = if is_prev_quad { 2.0 * cur_x - last_ctrl_x } else { cur_x }
-            let aqy = if is_prev_quad { 2.0 * cur_y - last_ctrl_y } else { cur_y }
-            let ax = if cmd == 116 { cur_x + x } else { x }
-            let ay = if cmd == 116 { cur_y + y } else { y }
+            let ax = if is_rel { cur_x + x } else { x }
+            let ay = if is_rel { cur_y + y } else { y }
             let c1x = cur_x + (2.0 / 3.0) * (aqx - cur_x)
             let c1y = cur_y + (2.0 / 3.0) * (aqy - cur_y)
             let c2x = ax + (2.0 / 3.0) * (aqx - ax)

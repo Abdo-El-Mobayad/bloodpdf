@@ -122,48 +122,47 @@ priv fn css_strip_comments(input: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-// Splits `s` on `sep` at parenthesis/bracket depth 0, respecting quotes.
-priv fn css_split_top_level(s: str, sep: u8) -> Vec<str> {
-    let res: Vec<str> = []
+priv fn css_scan_balanced(s: str, start: u64, sep: u8, stop_ws: bool) -> u64 {
     let n = s.len()
-    let start: u64 = 0
-    let i: u64 = 0
+    let i = start
     let paren: i32 = 0
     let bracket: i32 = 0
     let in_quote: u8 = 0
     while i < n {
         let b = s.byte(i)
         if in_quote != 0 {
-            if b == '\\' && i + 1 < n {
-                i += 2
-                continue
-            }
-            if b == in_quote {
-                in_quote = 0
-            }
+            if b == '\\' && i + 1 < n { i += 2; continue }
+            if b == in_quote { in_quote = 0 }
             i += 1
             continue
         }
-        if b == '"' || b == '\'' {
-            in_quote = b
-        } else if b == '(' {
-            paren += 1
-        } else if b == ')' && paren > 0 {
-            paren -= 1
-        } else if b == '[' {
-            bracket += 1
-        } else if b == ']' && bracket > 0 {
-            bracket -= 1
-        } else if b == sep && paren == 0 && bracket == 0 {
-            res.push(css_slice(s, start, i).trim())
-            start = i + 1
-        }
+        if b == '"' || b == '\'' { in_quote = b }
+        else if b == '(' { paren += 1 }
+        else if b == ')' && paren > 0 { paren -= 1 }
+        else if b == '[' { bracket += 1 }
+        else if b == ']' && bracket > 0 { bracket -= 1 }
+        else if paren == 0 && bracket == 0 && (if stop_ws { css_is_space(b) } else { b == sep }) { break }
         i += 1
     }
-    if start <= n {
-        let tail = css_slice(s, start, n).trim()
-        if !tail.is_empty() || !res.is_empty() {
-            res.push(tail)
+    i
+}
+
+// Splits `s` on `sep` at parenthesis/bracket depth 0, respecting quotes.
+priv fn css_split_top_level(s: str, sep: u8) -> Vec<str> {
+    let res: Vec<str> = []
+    let n = s.len()
+    let start: u64 = 0
+    while start <= n {
+        let end = css_scan_balanced(s, start, sep, false)
+        if end < n {
+            res.push(css_slice(s, start, end).trim())
+            start = end + 1
+        } else {
+            let tail = css_slice(s, start, n).trim()
+            if !tail.is_empty() || !res.is_empty() {
+                res.push(tail)
+            }
+            break
         }
     }
     res
@@ -175,45 +174,11 @@ priv fn css_split_ws_tokens(s: str) -> Vec<str> {
     let n = s.len()
     let i: u64 = 0
     while i < n {
-        while i < n && css_is_space(s.byte(i)) {
-            i += 1
-        }
-        if i >= n {
-            break
-        }
-        let start = i
-        let paren: i32 = 0
-        let bracket: i32 = 0
-        let in_quote: u8 = 0
-        while i < n {
-            let b = s.byte(i)
-            if in_quote != 0 {
-                if b == '\\' && i + 1 < n {
-                    i += 2
-                    continue
-                }
-                if b == in_quote {
-                    in_quote = 0
-                }
-                i += 1
-                continue
-            }
-            if b == '"' || b == '\'' {
-                in_quote = b
-            } else if b == '(' {
-                paren += 1
-            } else if b == ')' && paren > 0 {
-                paren -= 1
-            } else if b == '[' {
-                bracket += 1
-            } else if b == ']' && bracket > 0 {
-                bracket -= 1
-            } else if css_is_space(b) && paren == 0 && bracket == 0 {
-                break
-            }
-            i += 1
-        }
-        res.push(css_slice(s, start, i))
+        while i < n && css_is_space(s.byte(i)) { i += 1 }
+        if i >= n { break }
+        let end = css_scan_balanced(s, i, 0u8, true)
+        res.push(css_slice(s, i, end))
+        i = end
     }
     res
 }
@@ -2324,6 +2289,27 @@ priv fn css_combine_nested_selector(parent_sel: str, child_sel: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+priv fn css_push_rules_for_selectors(
+    parent_selectors: [str],
+    decls: Vec<CssDeclaration>,
+    layer_id: u32,
+    mut rules: Vec<CssRule>,
+    mut next_order: u32,
+) {
+    if decls.is_empty() { return }
+    for sel in parent_selectors {
+        if !sel.is_empty() {
+            rules.push(CssRule {
+                selector: sel.clone()
+                declarations: decls.clone()
+                order: next_order
+                layer: layer_id
+            })
+            next_order += 1
+        }
+    }
+}
+
 priv fn css_parse_rule_body_with_nesting(
     parent_selectors: Vec<str>,
     decl_body: str,
@@ -2344,19 +2330,7 @@ priv fn css_parse_rule_body_with_nesting(
     // Fast path: if no '{' in body, it's purely plain declarations
     if !decl_body.contains("{") {
         let decls = parse_inline_declarations(decl_body)
-        if !decls.is_empty() {
-            for sel in parent_selectors {
-                if !sel.is_empty() {
-                    rules.push(CssRule {
-                        selector: sel.clone()
-                        declarations: decls.clone()
-                        order: next_order
-                        layer: layer_id
-                    })
-                    next_order += 1
-                }
-            }
-        }
+        css_push_rules_for_selectors(parent_selectors.view_of(), decls, layer_id, mut rules, mut next_order)
         return
     }
 
@@ -2425,19 +2399,7 @@ priv fn css_parse_rule_body_with_nesting(
     }
 
     let plain_decls = parse_inline_declarations(std.text.from_utf8_lossy(plain_buf.view_of()))
-    if !plain_decls.is_empty() {
-        for sel in parent_selectors {
-            if !sel.is_empty() {
-                rules.push(CssRule {
-                    selector: sel.clone()
-                    declarations: plain_decls.clone()
-                    order: next_order
-                    layer: layer_id
-                })
-                next_order += 1
-            }
-        }
-    }
+    css_push_rules_for_selectors(parent_selectors.view_of(), plain_decls, layer_id, mut rules, mut next_order)
 
     for ni in 0..nested_raw_sels.len() {
         let child_sels = css_split_top_level(nested_raw_sels[ni], ',')
@@ -2469,28 +2431,14 @@ priv fn css_parse_rule_body_with_nesting(
     }
 
     for ai in 0..nested_at_names.len() {
-        let an = nested_at_names[ai].clone()
-        let ap = nested_at_preludes[ai].clone()
-        let ab = nested_at_bodies[ai].clone()
-        if an == "@media" && css_media_matches_print_vp(ap, vw_pt, vh_pt) {
+        let an = nested_at_names[ai]
+        let ap = nested_at_preludes[ai]
+        let ok = (an == "@media" && css_media_matches_print_vp(ap, vw_pt, vh_pt))
+            || (an == "@supports" && css_eval_supports(ap))
+        if ok {
             css_parse_rule_body_with_nesting(
                 parent_selectors,
-                ab,
-                layer_id,
-                vw_pt,
-                vh_pt,
-                depth + 1,
-                mut rules,
-                mut page_rules,
-                mut font_faces,
-                mut next_order,
-                mut layer_map,
-                mut next_layer,
-            )
-        } else if an == "@supports" && css_eval_supports(ap) {
-            css_parse_rule_body_with_nesting(
-                parent_selectors,
-                ab,
+                nested_at_bodies[ai].clone(),
                 layer_id,
                 vw_pt,
                 vh_pt,
@@ -6553,16 +6501,13 @@ pub fn CssStyleSession.style_initial(mut s: CssStyleSession, tree: DomTree) {
     s.pool = move pool
 }
 
-pub fn CssStyleSession.style_batch_with_pool(
+priv fn css_prepare_session_batch(
     mut s: CssStyleSession,
     tree: DomTree,
     container_id: u32,
-    batch_node_start: u32,
     base_elem_index: u32,
-    mut pool: StylePool,
-) {
+) -> CssDomIndex {
     let n = tree.nodes.len()
-    let _ = batch_node_start
     if s.node_style.len() < n {
         s.node_style.reserve(n - s.node_style.len())
         while s.node_style.len() < n {
@@ -6571,7 +6516,7 @@ pub fn CssStyleSession.style_batch_with_pool(
     } else if s.node_style.len() > n {
         s.node_style.truncate(n)
     }
-    let dom = css_build_dom_index_selective_offset(
+    css_build_dom_index_selective_offset(
         tree,
         s.index.by_tag,
         container_id,
@@ -6581,16 +6526,32 @@ pub fn CssStyleSession.style_batch_with_pool(
         s.index.need_prev_elem,
         s.index.need_type_idx,
     )
-    // Find nearest ancestor defining custom properties for container_id
-    let cp_scope = DOM_NONE
-    let cur = container_id
+}
+
+priv fn css_find_cp_scope(s: CssStyleSession, tree: DomTree, start: u32) -> u32 {
+    let n = tree.nodes.len()
+    let cur = start
     while cur != DOM_NONE && cur.to_u64() < n {
         if s.node_props.idx.contains(cur) {
-            cp_scope = cur
-            break
+            return cur
         }
         cur = tree.nodes[cur.to_u64()].parent
     }
+    DOM_NONE
+}
+
+pub fn CssStyleSession.style_batch_with_pool(
+    mut s: CssStyleSession,
+    tree: DomTree,
+    container_id: u32,
+    batch_node_start: u32,
+    base_elem_index: u32,
+    mut pool: StylePool,
+) {
+    let _ = batch_node_start
+    let n = tree.nodes.len()
+    let dom = css_prepare_session_batch(mut s, tree, container_id, base_elem_index)
+    let cp_scope = css_find_cp_scope(s, tree, container_id)
     let work: Vec<CssWalkItem> = []
     let cidx = container_id.to_u64()
     if cidx < n {
@@ -6637,24 +6598,7 @@ pub fn CssStyleSession.style_trailing_with_pool(
     mut pool: StylePool,
 ) {
     let n = tree.nodes.len()
-    if s.node_style.len() < n {
-        s.node_style.reserve(n - s.node_style.len())
-        while s.node_style.len() < n {
-            s.node_style.push(0u32)
-        }
-    } else if s.node_style.len() > n {
-        s.node_style.truncate(n)
-    }
-    let dom = css_build_dom_index_selective_offset(
-        tree,
-        s.index.by_tag,
-        tbody_id,
-        base_elem_index,
-        s.index.need_elem_idx,
-        s.index.need_elem_cnt,
-        s.index.need_prev_elem,
-        s.index.need_type_idx,
-    )
+    let dom = css_prepare_session_batch(mut s, tree, tbody_id, base_elem_index)
     let work: Vec<CssWalkItem> = []
     let min_u = min_node_id.to_u64()
     // Collect top-level roots of newly added subtrees (node >= min_node_id whose parent < min_node_id)
@@ -6663,15 +6607,7 @@ pub fn CssStyleSession.style_trailing_with_pool(
         i -= 1
         let par = tree.nodes[i].parent
         if par != DOM_NONE && par.to_u64() < min_u {
-            let cp_scope = DOM_NONE
-            let cur = par
-            while cur != DOM_NONE && cur.to_u64() < n {
-                if s.node_props.idx.contains(cur) {
-                    cp_scope = cur
-                    break
-                }
-                cur = tree.nodes[cur.to_u64()].parent
-            }
+            let cp_scope = css_find_cp_scope(s, tree, par)
             work.push(CssWalkItem {
                 node_id: i.to_u32()
                 parent_id: par

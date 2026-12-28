@@ -1795,6 +1795,184 @@ async function main() {
       );
     });
 
+    await test('Regression [GH #13]: Table/row/cell explicit height acts as minimum (zero overlap) & CLI === Wasm SHA-256', async () => {
+      const gh13Html = `<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  @page { size: A4; margin: 20mm; }
+  body { margin: 0; font-family: "IBM Plex Sans", sans-serif; font-size: 10pt; line-height: 1.4; }
+</style></head><body>
+  <table style="border-collapse:collapse;width:400px">
+    <tr style="height:6pt">
+      <td style="border:1pt solid black;height:6pt">line one<br>line two<br>line three</td>
+      <td style="border:1pt solid black;height:6pt">B</td>
+    </tr>
+    <tr>
+      <td colspan="2" style="border:1pt solid black">This row should start below "line three".</td>
+    </tr>
+  </table>
+</body></html>`;
+
+      const fonts = bundledFonts.filter((f) => f.family === 'IBM Plex Sans' && f.style === 'normal');
+      const inPath = join(workDir, 'gh13.html');
+      const cliOut = join(workDir, 'gh13-cli.pdf');
+      writeFileSync(inPath, gh13Html, 'utf8');
+
+      const cliFontArgs = fonts.flatMap((f) => ['--font', `${f.family}=${f.path}`]);
+      const cliRes = runCli([inPath, ...cliFontArgs, '-o', cliOut, '--json'], { encoding: 'utf8' });
+      assert.equal(cliRes.status, 0, `GH #13 CLI failed: ${cliRes.stderr}`);
+      const cliMeta = JSON.parse(cliRes.stdout.trim());
+      const cliPdf = new Uint8Array(readFileSync(cliOut));
+
+      const eng = await createEngine(distWasmPath);
+      let wasmRes;
+      try {
+        for (const f of fonts) eng.registerFont({ family: f.family, weight: f.weight, style: f.style, data: f.data });
+        wasmRes = eng.renderDetailed(gh13Html);
+      } finally {
+        eng.dispose();
+      }
+      assertValidPdf(cliPdf, 'GH #13 CLI');
+      assertValidPdf(wasmRes.pdf, 'GH #13 Wasm');
+      assert.equal(sha256(cliPdf), sha256(wasmRes.pdf), 'GH #13 CLI !== Wasm SHA-256');
+      assert.equal(cliMeta.pages, 1);
+      assert.equal(wasmRes.pageCount, 1);
+
+      if (pdftotextAvailable) {
+        const ptt = spawnSync('pdftotext', ['-layout', cliOut, '-'], { encoding: 'utf8', timeout: 15_000 });
+        assert.equal(ptt.status, 0, `GH #13 pdftotext failed: ${ptt.stderr}`);
+        const lines = ptt.stdout.split(/\r?\n/);
+        const l1 = lines.findIndex((l) => l.includes('line one'));
+        const l2 = lines.findIndex((l) => l.includes('line two'));
+        const l3 = lines.findIndex((l) => l.includes('line three'));
+        const lNext = lines.findIndex((l) => l.includes('This row should start below "line three".'));
+        assert.ok(l1 >= 0 && l2 > l1 && l3 > l2 && lNext > l3, `GH #13 row overlap detected:\n${ptt.stdout}`);
+      }
+      console.log(`        (1p, CLI===Wasm sha256=${sha256(cliPdf).slice(0, 12)})`);
+    });
+
+    await test('Regression [GH #12]: Multi-page table row/cell fragmentation (3p 30-para, multi-col, thead) & CLI === Wasm SHA-256', async () => {
+      const makeParas = (n, prefix) =>
+        Array.from(
+          { length: n },
+          (_, i) =>
+            `<p style="margin:0 0 8pt 0"><b>${prefix}${i + 1}:</b> Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.</p>`
+        ).join('\n');
+
+      const cases = [
+        {
+          id: 'gh12-repro-a',
+          expectedPages: 3,
+          html: `<!doctype html><html><head><meta charset="utf-8"><style>
+            @page { size: A4; margin: 20mm; }
+            body { margin: 0; font-family: "IBM Plex Sans", sans-serif; font-size: 10pt; line-height: 1.4; }
+          </style></head><body>
+            <table style="border-collapse:collapse;width:100%">
+              <tr><td style="border:1pt solid black;padding:6pt">${makeParas(30, 'P')}</td></tr>
+            </table>
+          </body></html>`,
+        },
+        {
+          id: 'gh12-repro-b',
+          expectedPages: 3,
+          html: `<!doctype html><html><head><meta charset="utf-8"><style>
+            @page { size: A4; margin: 20mm; }
+            body { margin: 0; font-family: "IBM Plex Sans", sans-serif; font-size: 10pt; line-height: 1.4; }
+          </style></head><body>
+            <table style="border-collapse:collapse;width:100%">
+              <tr>
+                <td style="border:1pt solid black;padding:6pt;width:65%;vertical-align:top">${makeParas(30, 'C1-')}</td>
+                <td style="border:1pt solid black;padding:6pt;width:35%;vertical-align:top">${makeParas(2, 'C2-')}</td>
+              </tr>
+            </table>
+          </body></html>`,
+        },
+        {
+          id: 'gh12-repro-c',
+          expectedPages: 3,
+          html: `<!doctype html><html><head><meta charset="utf-8"><style>
+            @page { size: A4; margin: 20mm; }
+            body { margin: 0; font-family: "IBM Plex Sans", sans-serif; font-size: 10pt; line-height: 1.4; }
+          </style></head><body>
+            <table style="border-collapse:collapse;width:100%">
+              <thead><tr>
+                <th style="border:1pt solid black;padding:6pt;background-color:#dbeafe;text-align:left">Header Col 1</th>
+                <th style="border:1pt solid black;padding:6pt;background-color:#dbeafe;text-align:left">Header Col 2</th>
+              </tr></thead>
+              <tbody>
+                <tr>
+                  <td style="border:1pt solid black;padding:6pt;background-color:#fef3c7;width:65%;vertical-align:top">${makeParas(30, 'CC-')}</td>
+                  <td style="border:1pt solid black;padding:6pt;background-color:#dcfce7;width:35%;vertical-align:top">${makeParas(4, 'CR-')}</td>
+                </tr>
+                <tr>
+                  <td style="border:1pt solid black;padding:6pt">Row 2 Col 1</td>
+                  <td style="border:1pt solid black;padding:6pt">Row 2 Col 2</td>
+                </tr>
+              </tbody>
+            </table>
+          </body></html>`,
+        },
+      ];
+
+      const fonts = bundledFonts.filter((f) => f.family === 'IBM Plex Sans' && f.style === 'normal');
+      const cliFontArgs = fonts.flatMap((f) => ['--font', `${f.family}=${f.path}`]);
+      const eng = await createEngine(distWasmPath);
+      const hashes = [];
+      try {
+        for (const f of fonts) eng.registerFont({ family: f.family, weight: f.weight, style: f.style, data: f.data });
+
+        for (const c of cases) {
+          const inPath = join(workDir, `${c.id}.html`);
+          const cliOut = join(workDir, `${c.id}-cli.pdf`);
+          writeFileSync(inPath, c.html, 'utf8');
+
+          const cliRes = runCli([inPath, ...cliFontArgs, '-o', cliOut, '--json'], { encoding: 'utf8' });
+          assert.equal(cliRes.status, 0, `${c.id} CLI failed: ${cliRes.stderr}`);
+          const cliMeta = JSON.parse(cliRes.stdout.trim());
+          const cliPdf = new Uint8Array(readFileSync(cliOut));
+          const wasmRes = eng.renderDetailed(c.html);
+
+          assertValidPdf(cliPdf, `${c.id} CLI`);
+          assertValidPdf(wasmRes.pdf, `${c.id} Wasm`);
+          assert.equal(sha256(cliPdf), sha256(wasmRes.pdf), `${c.id} CLI !== Wasm SHA-256`);
+          assert.equal(cliMeta.pages, c.expectedPages, `${c.id} CLI expected ${c.expectedPages}p, got ${cliMeta.pages}p`);
+          assert.equal(wasmRes.pageCount, c.expectedPages, `${c.id} Wasm expected ${c.expectedPages}p, got ${wasmRes.pageCount}p`);
+          hashes.push(`${c.id}=${sha256(cliPdf).slice(0, 8)}`);
+
+          if (pdftotextAvailable) {
+            const ptt = spawnSync('pdftotext', ['-enc', 'UTF-8', cliOut, '-'], { encoding: 'utf8', timeout: 15_000 });
+            assert.equal(ptt.status, 0, `${c.id} pdftotext failed: ${ptt.stderr}`);
+            const pages = ptt.stdout.split('\f').slice(0, -1);
+            assert.equal(pages.length, c.expectedPages, `${c.id} extracted ${pages.length} pages, expected ${c.expectedPages}`);
+            const joined = pages.join('\n');
+
+            if (c.id === 'gh12-repro-a') {
+              let prev = -1;
+              for (let i = 1; i <= 30; i++) {
+                const pos = joined.indexOf(`P${i}:`, prev + 1);
+                assert.ok(pos > prev, `gh12-repro-a missing/out-of-order P${i}:`);
+                prev = pos;
+              }
+            } else if (c.id === 'gh12-repro-b') {
+              for (let i = 1; i <= 30; i++) assert.ok(joined.includes(`C1-${i}:`), `gh12-repro-b missing C1-${i}:`);
+              assert.ok(pages[0].includes('C2-1:') && pages[0].includes('C2-2:'), 'gh12-repro-b p1 missing C2-1..2');
+              assert.ok(!pages[1].includes('C2-1:') && !pages[2].includes('C2-1:'), 'gh12-repro-b duplicated C2 on later pages');
+            } else if (c.id === 'gh12-repro-c') {
+              for (let i = 1; i <= 30; i++) assert.ok(joined.includes(`CC-${i}:`), `gh12-repro-c missing CC-${i}:`);
+              for (let p = 0; p < 3; p++) {
+                assert.ok(pages[p].includes('Header Col 1') && pages[p].includes('Header Col 2'), `gh12-repro-c p${p + 1} missing <thead>`);
+              }
+              assert.ok(pages[0].includes('CR-1:') && pages[0].includes('CR-4:'), 'gh12-repro-c p1 missing CR-1..4');
+              assert.ok(!pages[1].includes('CR-1:') && !pages[2].includes('CR-1:'), 'gh12-repro-c duplicated CR on continuation pages');
+              assert.ok(pages[2].includes('Row 2 Col 1') && pages[2].includes('Row 2 Col 2'), 'gh12-repro-c p3 missing Row 2');
+            }
+          }
+        }
+      } finally {
+        eng.dispose();
+      }
+      console.log(`        (3/3 cases 3p CLI===Wasm: ${hashes.join(', ')})`);
+    });
+
     // ========================================================================
     // PART 3: Security & Repository Hygiene Checks
     // ========================================================================

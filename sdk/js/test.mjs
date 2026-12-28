@@ -2019,6 +2019,272 @@ async function main() {
     }
   });
 
+  // --------------------------------------------------------------------------
+  // 12. GH #13: Table/Row/Cell explicit `height` acts as MINIMUM (CSS 2.1 §17.5.3)
+  // --------------------------------------------------------------------------
+  await test('GH #13: explicit height:6pt on tr/td/th/table/rowspan expands to fit content with zero row overlap', async () => {
+    const html = `<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  @page { size: A4; margin: 20mm; }
+  body { margin: 0; font-family: "IBM Plex Sans", sans-serif; font-size: 10pt; line-height: 1.4; }
+</style></head><body>
+  <table style="border-collapse:collapse;width:400px">
+    <tr style="height:6pt">
+      <td style="border:1pt solid black;height:6pt">line one<br>line two<br>line three</td>
+      <td style="border:1pt solid black;height:6pt">B</td>
+    </tr>
+    <tr>
+      <td colspan="2" style="border:1pt solid black">This row should start below "line three".</td>
+    </tr>
+  </table>
+  <table style="border-collapse:collapse;width:300px;height:10pt;margin-top:12pt">
+    <tr style="height:6pt">
+      <th style="border:1pt solid black;height:6pt;vertical-align:top">TH1<br>TH2<br>TH3</th>
+      <td rowspan="2" style="border:1pt solid black;height:6pt">RS1<br>RS2<br>RS3<br>RS4</td>
+    </tr>
+    <tr style="height:6pt">
+      <td style="border:1pt solid black;height:6pt">R2C1</td>
+    </tr>
+    <tr>
+      <td colspan="2" style="border:1pt solid black">After rowspan row</td>
+    </tr>
+  </table>
+</body></html>`;
+
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular });
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 700, style: 'normal', data: plexSansBold });
+
+      const res = engine.renderDetailed(html);
+      assertValidPdf(res.pdf, 'GH #13');
+      assert.equal(res.pageCount, 1, `GH #13 expected 1 page, got ${res.pageCount}`);
+
+      // Verify layout geometry directly from PDF content stream:
+      // Track absolute text Y across `1 0 0 1 x y Tm` and relative `dx dy Td` inside `BT ... ET`.
+      const extractTextYs = (stream) => {
+        const ys = [];
+        let curY = 0;
+        const opRe = /1 0 0 1 ([-\d.]+) ([-\d.]+) Tm|([-\d.]+) ([-\d.]+) Td/g;
+        let m;
+        while ((m = opRe.exec(stream)) !== null) {
+          if (m[2] !== undefined) {
+            curY = Number(m[2]);
+            ys.push(curY);
+          } else {
+            curY += Number(m[4]);
+            ys.push(curY);
+          }
+        }
+        return ys;
+      };
+      const streams = extractPageContentStreams(res.pdf);
+      assert.equal(streams.length, 1);
+      const yPositions = extractTextYs(streams[0]);
+      assert.ok(yPositions.length >= 5, `GH #13 expected >= 5 positioned text runs, found ${yPositions.length}`);
+
+      // First 3 lines of Row 1 Col 1 ("line one", "line two", "line three") must have >= 12pt vertical step
+      const uniqueRow1Ys = [...new Set(yPositions.slice(0, 4).map((y) => Math.round(y * 10) / 10))].sort((a, b) => b - a);
+      assert.ok(uniqueRow1Ys.length >= 3, `GH #13 expected 3 distinct Y baselines in Row 1, got ${JSON.stringify(uniqueRow1Ys)}`);
+      const row1Span = uniqueRow1Ys[0] - uniqueRow1Ys[uniqueRow1Ys.length - 1];
+      assert.ok(row1Span > 20, `GH #13 Row 1 text vertical span ${row1Span}pt must exceed 6pt height`);
+
+      // Next row ("This row should start below \"line three\".") must sit strictly below "line three" (>= 10pt lower)
+      const lineThreeY = uniqueRow1Ys[uniqueRow1Ys.length - 1];
+      const belowRowY = yPositions.find((y) => y < lineThreeY - 10);
+      assert.ok(
+        belowRowY !== undefined,
+        `GH #13 next row must start strictly below line three (lineThreeY=${lineThreeY}, allYs=${JSON.stringify(yPositions.slice(0, 10))})`
+      );
+
+      // Verify clean extraction and logical ordering via pdftotext (default + -layout)
+      const hasPtt = (() => {
+        const r = spawnSync('pdftotext', ['-v'], { encoding: 'utf8', timeout: 5000 });
+        return !r.error && (r.status === 0 || (r.stderr && r.stderr.includes('pdftotext')));
+      })();
+      if (hasPtt) {
+        const tmp = mkdtempSync(join(tmpdir(), 'bloodpdf-gh13-sdk-'));
+        try {
+          const pdfPath = join(tmp, 'gh13.pdf');
+          writeFileSync(pdfPath, res.pdf);
+          const ptt = spawnSync('pdftotext', ['-layout', pdfPath, '-'], { encoding: 'utf8', timeout: 15_000 });
+          assert.equal(ptt.status, 0, `GH #13 pdftotext failed: ${ptt.stderr}`);
+          const out = ptt.stdout;
+          const idx1 = out.indexOf('line one');
+          const idx2 = out.indexOf('line two');
+          const idx3 = out.indexOf('line three');
+          const idxNext = out.indexOf('This row should start below "line three".');
+          assert.ok(idx1 >= 0 && idx2 > idx1 && idx3 > idx2 && idxNext > idx3, `GH #13 text order broken:\n${out}`);
+          for (const tok of ['TH1', 'TH2', 'TH3', 'RS1', 'RS4', 'R2C1', 'After rowspan row']) {
+            assert.ok(out.includes(tok), `GH #13 missing token ${JSON.stringify(tok)} in:\n${out}`);
+          }
+          // "line three" and "This row should start below" must be on distinct lines (no overlap!)
+          const lines = out.split(/\r?\n/);
+          const line3Idx = lines.findIndex((l) => l.includes('line three'));
+          const nextRowIdx = lines.findIndex((l) => l.includes('This row should start below'));
+          assert.ok(line3Idx >= 0 && nextRowIdx > line3Idx, `GH #13 Row 2 overlapped line three:\n${out}`);
+        } finally {
+          rmSync(tmp, { recursive: true, force: true });
+        }
+      }
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // 13. GH #12: Multi-page table row / cell fragmentation
+  // --------------------------------------------------------------------------
+  await test('GH #12: 30-paragraph bordered td splits cleanly across 3 pages + multi-column non-duplication + thead repetition', async () => {
+    const makeParas = (n, prefix) =>
+      Array.from(
+        { length: n },
+        (_, i) =>
+          `<p style="margin:0 0 8pt 0"><b>${prefix}${i + 1}:</b> Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.</p>`
+      ).join('\n');
+
+    const reproA = `<!doctype html><html><head><meta charset="utf-8"><style>
+      @page { size: A4; margin: 20mm; }
+      body { margin: 0; font-family: "IBM Plex Sans", sans-serif; font-size: 10pt; line-height: 1.4; }
+    </style></head><body>
+      <table style="border-collapse:collapse;width:100%">
+        <tr><td style="border:1pt solid black;padding:6pt">${makeParas(30, 'P')}</td></tr>
+      </table>
+    </body></html>`;
+
+    const reproB = `<!doctype html><html><head><meta charset="utf-8"><style>
+      @page { size: A4; margin: 20mm; }
+      body { margin: 0; font-family: "IBM Plex Sans", sans-serif; font-size: 10pt; line-height: 1.4; }
+    </style></head><body>
+      <table style="border-collapse:collapse;width:100%">
+        <tr>
+          <td style="border:1pt solid black;padding:6pt;width:65%;vertical-align:top">${makeParas(30, 'C1-')}</td>
+          <td style="border:1pt solid black;padding:6pt;width:35%;vertical-align:top">${makeParas(2, 'SIBLING-')}</td>
+        </tr>
+      </table>
+    </body></html>`;
+
+    const reproC = `<!doctype html><html><head><meta charset="utf-8"><style>
+      @page { size: A4; margin: 20mm; }
+      body { margin: 0; font-family: "IBM Plex Sans", sans-serif; font-size: 10pt; line-height: 1.4; }
+    </style></head><body>
+      <table style="border-collapse:collapse;width:100%">
+        <thead><tr>
+          <th style="border:1pt solid black;padding:6pt;background-color:#dbeafe;text-align:left">HDR-COL-1</th>
+          <th style="border:1pt solid black;padding:6pt;background-color:#dbeafe;text-align:left">HDR-COL-2</th>
+        </tr></thead>
+        <tbody>
+          <tr>
+            <td style="border:1pt solid black;padding:6pt;background-color:#fef3c7;width:65%;vertical-align:top">${makeParas(30, 'CC-')}</td>
+            <td style="border:1pt solid black;padding:6pt;background-color:#dcfce7;width:35%;vertical-align:top">${makeParas(4, 'CR-')}</td>
+          </tr>
+          <tr>
+            <td style="border:1pt solid black;padding:6pt">FINAL-ROW-COL1</td>
+            <td style="border:1pt solid black;padding:6pt">FINAL-ROW-COL2</td>
+          </tr>
+        </tbody>
+      </table>
+    </body></html>`;
+
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular });
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 700, style: 'normal', data: plexSansBold });
+
+      const resA = engine.renderDetailed(reproA);
+      const resB = engine.renderDetailed(reproB);
+      const resC = engine.renderDetailed(reproC);
+
+      assertValidPdf(resA.pdf, 'GH #12 Repro A');
+      assertValidPdf(resB.pdf, 'GH #12 Repro B');
+      assertValidPdf(resC.pdf, 'GH #12 Repro C');
+
+      assert.equal(resA.pageCount, 3, `GH #12 Repro A expected 3 pages, got ${resA.pageCount}`);
+      assert.equal(resB.pageCount, 3, `GH #12 Repro B expected 3 pages, got ${resB.pageCount}`);
+      assert.equal(resC.pageCount, 3, `GH #12 Repro C expected 3 pages, got ${resC.pageCount}`);
+
+      // Zero off-page clipping: every text Y in Repro A must fall strictly inside A4 20mm margins [54pt .. 788pt]
+      const streamsA = extractPageContentStreams(resA.pdf);
+      assert.equal(streamsA.length, 3);
+      for (let p = 0; p < streamsA.length; p++) {
+        const opRe = /1 0 0 1 ([-\d.]+) ([-\d.]+) Tm|([-\d.]+) ([-\d.]+) Td/g;
+        let m;
+        let curY = 0;
+        let count = 0;
+        while ((m = opRe.exec(streamsA[p])) !== null) {
+          curY = m[2] !== undefined ? Number(m[2]) : curY + Number(m[4]);
+          assert.ok(
+            curY >= 54 && curY <= 788,
+            `GH #12 Repro A page ${p + 1}: off-page text Y=${curY} outside A4 20mm margin box [54..788]`
+          );
+          count++;
+        }
+        assert.ok(count > 0, `GH #12 Repro A page ${p + 1} has no text`);
+      }
+
+      const hasPtt = (() => {
+        const r = spawnSync('pdftotext', ['-v'], { encoding: 'utf8', timeout: 5000 });
+        return !r.error && (r.status === 0 || (r.stderr && r.stderr.includes('pdftotext')));
+      })();
+      if (hasPtt) {
+        const tmp = mkdtempSync(join(tmpdir(), 'bloodpdf-gh12-sdk-'));
+        try {
+          const extractPages = (pdfBytes, name) => {
+            const p = join(tmp, `${name}.pdf`);
+            writeFileSync(p, pdfBytes);
+            const r = spawnSync('pdftotext', ['-enc', 'UTF-8', p, '-'], { encoding: 'utf8', timeout: 15_000 });
+            assert.equal(r.status, 0, `pdftotext ${name} failed: ${r.stderr}`);
+            return r.stdout.split('\f').slice(0, -1);
+          };
+
+          // Repro A: all 30 paragraphs extractable across pages 1..3 in order
+          const pagesA = extractPages(resA.pdf, 'repro-a');
+          assert.equal(pagesA.length, 3, `Repro A expected 3 extracted pages, got ${pagesA.length}`);
+          const allA = pagesA.join('\n');
+          let lastIdx = -1;
+          for (let i = 1; i <= 30; i++) {
+            const tok = `P${i}:`;
+            const idx = allA.indexOf(tok, lastIdx + 1);
+            assert.ok(idx > lastIdx, `GH #12 Repro A missing or out-of-order paragraph ${tok}`);
+            lastIdx = idx;
+          }
+          assert.ok(pagesA[0].includes('P1:'), 'Repro A page 1 missing P1:');
+          assert.ok(pagesA[1].includes('P15:'), 'Repro A page 2 missing P15:');
+          assert.ok(pagesA[2].includes('P30:'), 'Repro A page 3 missing P30:');
+
+          // Repro B: short sibling column appears ONLY on page 1 (zero duplication on pages 2-3!)
+          const pagesB = extractPages(resB.pdf, 'repro-b');
+          assert.equal(pagesB.length, 3);
+          assert.ok(pagesB[0].includes('SIBLING-1:') && pagesB[0].includes('SIBLING-2:'), 'Repro B page 1 missing sibling cells');
+          assert.ok(!pagesB[1].includes('SIBLING-1:') && !pagesB[1].includes('SIBLING-2:'), 'Repro B page 2 duplicated short sibling!');
+          assert.ok(!pagesB[2].includes('SIBLING-1:') && !pagesB[2].includes('SIBLING-2:'), 'Repro B page 3 duplicated short sibling!');
+          const allB = pagesB.join('\n');
+          for (let i = 1; i <= 30; i++) {
+            assert.ok(allB.includes(`C1-${i}:`), `GH #12 Repro B missing C1-${i}:`);
+          }
+
+          // Repro C: <thead> repeats on every continuation page, all 30 CC- & 4 CR- paragraphs present once, final row on page 3
+          const pagesC = extractPages(resC.pdf, 'repro-c');
+          assert.equal(pagesC.length, 3);
+          for (let p = 0; p < 3; p++) {
+            assert.ok(pagesC[p].includes('HDR-COL-1') && pagesC[p].includes('HDR-COL-2'), `Repro C page ${p + 1} missing repeated <thead>`);
+          }
+          assert.ok(pagesC[0].includes('CR-1:') && pagesC[0].includes('CR-4:'), 'Repro C page 1 missing CR-1..4');
+          assert.ok(!pagesC[1].includes('CR-1:') && !pagesC[2].includes('CR-1:'), 'Repro C duplicated CR-1 on continuation pages');
+          assert.ok(pagesC[2].includes('FINAL-ROW-COL1') && pagesC[2].includes('FINAL-ROW-COL2'), 'Repro C page 3 missing final row');
+          const allC = pagesC.join('\n');
+          for (let i = 1; i <= 30; i++) {
+            assert.ok(allC.includes(`CC-${i}:`), `GH #12 Repro C missing CC-${i}:`);
+          }
+        } finally {
+          rmSync(tmp, { recursive: true, force: true });
+        }
+      }
+    } finally {
+      engine.dispose();
+    }
+  });
+
   console.log(`\nbloodpdf SDK tests PASSED (${passed}/${passed})`);
 }
 
