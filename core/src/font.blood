@@ -2045,7 +2045,9 @@ priv struct FontOutTable {
 // Build valid subset cmap table (Format 4 BMP + optional Format 12 non-BMP)
 priv fn font_build_subset_cmap(entries: [GlyphUnicodeEntry]) -> Vec<u8> {
     let pairs: Vec<GlyphUnicodeEntry> = Vec.with_capacity<GlyphUnicodeEntry>(entries.len())
-    for i in 0..entries.len() { pairs.push(entries[i]) }
+    for i in 0..entries.len() {
+        if entries[i].codepoint <= 0x10FFFFu32 { pairs.push(entries[i]) }
+    }
     pairs.sort_by { a, c => a.codepoint.cmp(c.codepoint) }
 
     // Deduplicate by codepoint & count BMP prefix
@@ -2522,6 +2524,9 @@ pub fn build_to_unicode_cmap(entries: [GlyphUnicodeEntry]) -> str {
                     else if e.codepoint <= 0xFEFA { 0x0625u16 }
                     else { 0x0627u16 }
                 font_push_hex4(mut out, alef_u16)
+            } else if (e.codepoint & LIGA_PAIR_FLAG) != 0u32 {
+                font_push_hex4(mut out, ((e.codepoint >> 15) & 0x7FFFu32).to_u16())
+                font_push_hex4(mut out, (e.codepoint & 0x7FFFu32).to_u16())
             } else if e.codepoint == 0xE578 {
                 // Armenian 'ու' ligature -> lossless UTF-16BE <05780582>
                 font_push_hex4(mut out, 0x0578u16)
@@ -3267,11 +3272,16 @@ pub fn FontRegistry.measure_kerning(
     reg.measure_pair_adjust(font_id, left_cp, right_cp, font_size, false)
 }
 
+// A two-letter ligature with no Unicode codepoint of its own carries both letters above the
+// Unicode range, so /ToUnicode can write them back and copied text keeps every letter.
+priv const LIGA_PAIR_FLAG: u32 = 0x8000_0000u32
+
 priv fn font_liga_to_unicode_cp(cp1: u32, cp2: u32) -> u32 {
     if cp1 == 102u32 && cp2 == 105u32 { 0xFB01u32 }      // fi
     else if cp1 == 102u32 && cp2 == 108u32 { 0xFB02u32 } // fl
     else if cp1 == 102u32 && cp2 == 102u32 { 0xFB00u32 } // ff
     else if cp1 == 0x0578u32 && cp2 == 0x0582u32 { 0xE578u32 } // Armenian ու
+    else if cp1 < 0x8000u32 && cp2 < 0x8000u32 { LIGA_PAIR_FLAG | (cp1 << 15) | cp2 } // any other pair (ti, tt, ft, ...)
     else { cp1 }
 }
 
