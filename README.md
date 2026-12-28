@@ -6,6 +6,11 @@
 [![Wasm Imports](https://img.shields.io/badge/Wasm%20Host%20Imports-0-10b981?style=for-the-badge)](#security-model-caps---ssrf-impossible)
 [![License: MIT](https://img.shields.io/badge/License-MIT-0f172a?style=for-the-badge)](LICENSE)
 
+[![npm](https://img.shields.io/npm/v/bloodpdf?style=for-the-badge&logo=npm&color=cb3837)](https://www.npmjs.com/package/bloodpdf)
+[![PyPI](https://img.shields.io/pypi/v/bloodpdf?style=for-the-badge&logo=pypi&logoColor=white&color=3775a9)](https://pypi.org/project/bloodpdf/)
+[![NuGet](https://img.shields.io/nuget/v/BloodPdf?style=for-the-badge&logo=nuget&color=004880)](https://www.nuget.org/packages/BloodPdf)
+[![Homebrew](https://img.shields.io/badge/Homebrew-ilyasakin%2Ftap%2Fbloodpdf-fbb040?style=for-the-badge&logo=homebrew&logoColor=white)](https://github.com/ilyasakin/homebrew-tap)
+
 > **Try it live in your browser:** **[ilyasakin.dev/bloodpdf](https://ilyasakin.dev/bloodpdf/)** · **[bloodpdf.bloodpkgs.org](https://bloodpdf.bloodpkgs.org/)** — Interactive zero-dependency HTML/CSS-to-PDF studio powered by `bloodpdf.wasm` (0 Wasm host imports) with live editing, **11 global production presets** (enterprise SaaS invoice, multi-page financial report, media lab, product catalog, telemetry sheet, resume, technical spec, boarding pass, multilingual UTF-8, and 50/100-page stress tests), and instant PDF 1.7 preview.
 
 # bloodpdf v1.0.0
