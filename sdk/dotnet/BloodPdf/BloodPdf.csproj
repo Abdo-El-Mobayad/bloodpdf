@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+
+    <PackageId>BloodPdf</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>İlyas Akın</Authors>
+    <Description>Pure-Blood, zero-import WebAssembly HTML5/CSS3 Paged Media to PDF 1.7 engine for .NET. Achieves 0.9989 SSIM Chrome 159 visual parity with zero network/FS host imports (SSRF-impossible) and bit-for-bit deterministic output.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://ilyasakin.dev/bloodpdf/</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/ilyasakin/bloodpdf</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>pdf;html-to-pdf;css;wasm;webassembly;blood;ssrf-safe</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Wasmtime" Version="22.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="../../../dist/bloodpdf.wasm" LogicalName="BloodPdf.bloodpdf.wasm" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>

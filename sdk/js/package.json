@@ -2,6 +2,17 @@
   "name": "bloodpdf",
   "version": "1.0.0",
   "description": "Zero-dependency ESM + TypeScript SDK for bloodpdf — a pure-Blood, zero-import HTML/CSS-to-PDF engine compiled to WebAssembly.",
+  "author": "İlyas Akın <ashnwor@gmail.com>",
+  "homepage": "https://ilyasakin.dev/bloodpdf/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ilyasakin/bloodpdf.git",
+    "directory": "sdk/js"
+  },
+  "bugs": "https://github.com/ilyasakin/bloodpdf/issues",
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "main": "./index.mjs",
   "types": "./index.d.ts",

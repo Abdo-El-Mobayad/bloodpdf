@@ -1,0 +1,301 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using BloodPdf;
+using Xunit;
+
+namespace BloodPdf.Tests;
+
+public sealed class BloodPdfEngineTests
+{
+    private static string RepoRoot
+    {
+        get
+        {
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir is not null)
+            {
+                if (File.Exists(Path.Combine(dir.FullName, "workspace.blood")))
+                    return dir.FullName;
+                dir = dir.Parent;
+            }
+            throw new InvalidOperationException("Could not locate bloodpdf repository root.");
+        }
+    }
+
+    private static string FontPath(string fileName) =>
+        Path.Combine(RepoRoot, "web", "fonts", fileName);
+
+    private static string CliPath =>
+        Path.Combine(RepoRoot, "dist", "bloodpdf");
+
+    private static string Sha256Hex(byte[] data) =>
+        Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+
+    private static void AssertValidPdf17(byte[] pdf)
+    {
+        Assert.NotEmpty(pdf);
+        var head = Encoding.ASCII.GetString(pdf, 0, Math.Min(16, pdf.Length));
+        Assert.StartsWith("%PDF-1.7", head, StringComparison.Ordinal);
+        var tail = Encoding.ASCII.GetString(pdf, Math.Max(0, pdf.Length - 64), Math.Min(64, pdf.Length));
+        Assert.Contains("%%EOF", tail, StringComparison.Ordinal);
+        var fullLatin1 = Encoding.Latin1.GetString(pdf);
+        Assert.Contains("xref\n", fullLatin1, StringComparison.Ordinal);
+        Assert.Contains("startxref\n", fullLatin1, StringComparison.Ordinal);
+    }
+
+    private static byte[] RenderViaNativeCli(string html, params string[] extraArgs)
+    {
+        Assert.True(File.Exists(CliPath), $"Native CLI not found at {CliPath}");
+        var psi = new ProcessStartInfo
+        {
+            FileName = CliPath,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        psi.ArgumentList.Add("--stdin");
+        psi.ArgumentList.Add("-o");
+        psi.ArgumentList.Add("-");
+        foreach (var arg in extraArgs)
+            psi.ArgumentList.Add(arg);
+
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start bloodpdf CLI.");
+        var stdoutTask = Task.Run(() =>
+        {
+            using var ms = new MemoryStream();
+            proc.StandardOutput.BaseStream.CopyTo(ms);
+            return ms.ToArray();
+        });
+        var stderrTask = proc.StandardError.ReadToEndAsync();
+
+        var inputBytes = Encoding.UTF8.GetBytes(html);
+        proc.StandardInput.BaseStream.Write(inputBytes, 0, inputBytes.Length);
+        proc.StandardInput.BaseStream.Close();
+
+        proc.WaitForExit(15_000);
+        var pdfBytes = stdoutTask.GetAwaiter().GetResult();
+        var stderr = stderrTask.GetAwaiter().GetResult();
+        Assert.True(proc.ExitCode == 0, $"Native CLI exited with {proc.ExitCode}: {stderr}");
+        return pdfBytes;
+    }
+
+    [Fact]
+    public void EngineLoadsEmbeddedZeroImportWasm()
+    {
+        using var engine = new BloodPdfEngine();
+        Assert.Equal(1, engine.AbiVersion);
+        Assert.Equal(0, engine.HostImportCount);
+        Assert.True(engine.WasmBytesLength > 500_000);
+    }
+
+    [Fact]
+    public void RendersSimpleHtmlToValidPdf17()
+    {
+        using var engine = new BloodPdfEngine();
+        var res = engine.RenderDetailed(
+            "<h1>Hello from BloodPdf .NET</h1><p>Zero-import WebAssembly PDF 1.7 engine.</p>",
+            new RenderOptions
+            {
+                Css = "h1 { color: #b91c1c; }",
+                PageSize = PageSize.A4,
+                Margin = "15mm",
+            });
+
+        AssertValidPdf17(res.Pdf);
+        Assert.Equal(1, res.PageCount);
+        Assert.Equal(res.Pdf.Length, res.Bytes);
+        Assert.True(res.RenderMs >= 0);
+
+        // Determinism check across repeated renders
+        var second = engine.Render(
+            "<h1>Hello from BloodPdf .NET</h1><p>Zero-import WebAssembly PDF 1.7 engine.</p>",
+            new RenderOptions
+            {
+                Css = "h1 { color: #b91c1c; }",
+                PageSize = PageSize.A4,
+                Margin = "15mm",
+            });
+        Assert.Equal(Sha256Hex(res.Pdf), Sha256Hex(second));
+    }
+
+    [Fact]
+    public void RegistersIbmPlexFontsAndRendersUtf8TurkishAndCurrencies()
+    {
+        using var engine = new BloodPdfEngine();
+        var regularCount = engine.RegisterFont(
+            "IBM Plex Sans",
+            File.ReadAllBytes(FontPath("IBMPlexSans-Regular.ttf")),
+            weight: 400,
+            italic: false);
+        var boldCount = engine.RegisterFont(
+            "IBM Plex Sans",
+            File.ReadAllBytes(FontPath("IBMPlexSans-Bold.ttf")),
+            weight: 700,
+            italic: false);
+        var italicCount = engine.RegisterFont(
+            "IBM Plex Sans",
+            File.ReadAllBytes(FontPath("IBMPlexSans-Italic.ttf")),
+            weight: 400,
+            italic: true);
+
+        Assert.Equal(1, regularCount);
+        Assert.Equal(2, boldCount);
+        Assert.Equal(3, italicCount);
+
+        const string html = """
+            <!doctype html>
+            <html>
+            <head>
+              <meta charset="utf-8">
+              <style>
+                body { font-family: 'IBM Plex Sans', sans-serif; font-size: 12pt; }
+                h1 { font-weight: 700; }
+                em { font-style: italic; }
+              </style>
+            </head>
+            <body>
+              <h1>Türkçe UTF-8 Fatura: ğüşiöçĞÜŞİÖÇ</h1>
+              <p>Tutar: €3.180,00 / $3,450.00 / ₺114.600,00</p>
+              <p><em>İtalik açıklama satırı — Şehir: İstanbul</em></p>
+            </body>
+            </html>
+            """;
+
+        var res = engine.RenderDetailed(html, new RenderOptions { PageSize = PageSize.A4, Margin = "15mm" });
+        AssertValidPdf17(res.Pdf);
+        Assert.Equal(1, res.PageCount);
+
+        var pdfLatin1 = Encoding.Latin1.GetString(res.Pdf);
+        Assert.Contains("/Subtype /Type0", pdfLatin1, StringComparison.Ordinal);
+        Assert.Contains("/ToUnicode", pdfLatin1, StringComparison.Ordinal);
+
+        engine.ClearFonts();
+        engine.Reset();
+        var fallback = engine.Render("<p>After reset</p>");
+        AssertValidPdf17(fallback);
+    }
+
+    [Fact]
+    public void RendersMultiPageTableWithRepeatingThead()
+    {
+        using var engine = new BloodPdfEngine();
+        var rows = new StringBuilder();
+        for (var i = 1; i <= 90; i++)
+        {
+            rows.Append($"<tr><td>Row {i:D3}</td><td>Region {(i % 4) + 1}</td><td>${i * 125}.00</td></tr>");
+        }
+
+        var html = $$"""
+            <!doctype html>
+            <html>
+            <head>
+              <style>
+                table { width: 100%; border-collapse: collapse; font-size: 10pt; }
+                th, td { border: 1px solid #cbd5e1; padding: 6pt 8pt; text-align: left; }
+                thead th { background: #0f172a; color: #ffffff; }
+              </style>
+            </head>
+            <body>
+              <h1>Multi-Page Ledger</h1>
+              <table>
+                <thead><tr><th>Item</th><th>Region</th><th>Amount</th></tr></thead>
+                <tbody>{{rows}}</tbody>
+              </table>
+            </body>
+            </html>
+            """;
+
+        var res = engine.RenderDetailed(html, new RenderOptions { PageSize = PageSize.A4, Margin = "15mm" });
+        AssertValidPdf17(res.Pdf);
+        Assert.True(res.PageCount >= 3, $"Expected >= 3 pages, got {res.PageCount}");
+    }
+
+    [Fact]
+    public void MatchesNativeCliOutputBitForBitSha256()
+    {
+        const string html = """
+            <!doctype html>
+            <html>
+            <head>
+              <meta charset="utf-8">
+              <style>
+                body { font-family: 'IBM Plex Sans', sans-serif; color: #0f172a; }
+                h1 { font-size: 18pt; font-weight: 700; margin-bottom: 8pt; }
+                .grid { display: flex; justify-content: space-between; border-bottom: 1px solid #cbd5e1; padding-bottom: 8pt; }
+                table { width: 100%; border-collapse: collapse; margin-top: 12pt; }
+                th, td { border: 1px solid #cbd5e1; padding: 5pt 7pt; }
+              </style>
+            </head>
+            <body>
+              <div class="grid">
+                <h1>BloodPdf Determinism Check</h1>
+                <span>ğüşiöçĞÜŞİÖÇ · € · $ · ₺</span>
+              </div>
+              <table>
+                <thead><tr><th>SKU</th><th>Description</th><th>Total</th></tr></thead>
+                <tbody>
+                  <tr><td>BP-01</td><td>Zero-Import Wasm Core</td><td>$1,200.00</td></tr>
+                  <tr><td>BP-02</td><td>UTF-8 TrueType Subsetter (€ / ₺)</td><td>€890.00</td></tr>
+                </tbody>
+              </table>
+            </body>
+            </html>
+            """;
+
+        var regularPath = FontPath("IBMPlexSans-Regular.ttf");
+        var boldPath = FontPath("IBMPlexSans-Bold.ttf");
+
+        using var engine = new BloodPdfEngine();
+        engine.RegisterFont("IBM Plex Sans", File.ReadAllBytes(regularPath), weight: 400, italic: false);
+        engine.RegisterFont("IBM Plex Sans", File.ReadAllBytes(boldPath), weight: 700, italic: false);
+
+        var sdkPdf = engine.Render(html, new RenderOptions
+        {
+            PageSize = PageSize.A4,
+            Margin = "15mm",
+        });
+
+        var cliPdf = RenderViaNativeCli(
+            html,
+            "--page-size", "A4",
+            "--margin", "15mm",
+            "--font", $"IBM Plex Sans={regularPath}",
+            "--font", $"IBM Plex Sans={boldPath}");
+
+        AssertValidPdf17(sdkPdf);
+        AssertValidPdf17(cliPdf);
+        Assert.Equal(cliPdf.Length, sdkPdf.Length);
+        Assert.Equal(Sha256Hex(cliPdf), Sha256Hex(sdkPdf));
+    }
+
+    [Fact]
+    public void PageSizeAndLandscapeOptionsEmitExpectedMediaBox()
+    {
+        using var engine = new BloodPdfEngine();
+        var pdf = engine.Render(
+            "<p>Landscape Letter</p>",
+            new RenderOptions
+            {
+                PageSize = PageSize.Letter,
+                Landscape = true,
+                Margin = new PageMargin(36, 54),
+            });
+
+        AssertValidPdf17(pdf);
+        var text = Encoding.Latin1.GetString(pdf);
+        Assert.Contains("/MediaBox [0 0 792 612]", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DisposedEngineThrowsObjectDisposedException()
+    {
+        var engine = new BloodPdfEngine();
+        engine.Dispose();
+        engine.Dispose(); // idempotent
+
+        Assert.Throws<ObjectDisposedException>(() => engine.Render("<p>test</p>"));
+    }
+}
