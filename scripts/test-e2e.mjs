@@ -789,7 +789,7 @@ async function main() {
     // PART 1: Native CLI (`dist/bloodpdf`) tests
     // ========================================================================
     await test('CLI: --version & -V print exact version matching package.json', async () => {
-      const expectedVersion = JSON.parse(readFileSync(join(ROOT, 'sdk/js/package.json'), 'utf8')).version;
+      const expectedVersion = JSON.parse(readFileSync(join(repoRoot, 'sdk/js/package.json'), 'utf8')).version;
       for (const flag of ['--version', '-V']) {
         const res = runCli([flag], { encoding: 'utf8' });
         assert.equal(res.status, 0, `${flag} exited with ${res.status}: ${res.stderr}`);
