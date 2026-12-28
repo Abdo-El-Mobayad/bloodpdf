@@ -85,7 +85,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             return 2
         }
 
-        // Read HTML input
+        // Read HTML input (zero-copy Vec<u8> -> str via Bytes.into_str_lossy)
         let html_str = if opts.use_stdin {
             let raw = try {
                 std.sys.Stdio.read_all_bytes(64 * 1024 * 1024)?
@@ -95,7 +95,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                     return 1
                 }
             }
-            std.text.from_utf8_lossy(raw.view_of())
+            raw.into_str_lossy()
         } else {
             let .Some(in_path) = opts.input_path else {
                 return 2
@@ -108,32 +108,32 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                     return 1
                 }
             }
-            std.text.from_utf8_lossy(raw.view_of())
+            std.bytes.Bytes.from_vec(move raw).into_str_lossy()
         }
 
-        // Read optional external CSS files
-        let css_buf = std.bytes.Bytes.new()
-        for css_path in opts.css_paths {
-            let css_bytes = try {
-                std.sys.Fs.read(css_path)?
-            } catch {
-                std.sys.IoError { path, .. } => {
-                    std.sys.Stdio.eprintln("bloodpdf: error: failed to read CSS '$path'")
-                    return 1
-                }
-            }
-            if css_buf.len() > 0 {
-                css_buf.push_byte('\n')
-            }
-            css_buf.push_bytes(css_bytes.view_of())
-        }
-        let extra_css = if css_buf.len() > 0 {
-            std.text.from_utf8_lossy(css_buf.view_of())
-        } else {
+        // Read optional external CSS files (scoped so raw css_buf converts in-place)
+        let extra_css = if opts.css_paths.is_empty() {
             ""
+        } else {
+            let css_buf = std.bytes.Bytes.new()
+            for css_path in opts.css_paths {
+                let css_bytes = try {
+                    std.sys.Fs.read(css_path)?
+                } catch {
+                    std.sys.IoError { path, .. } => {
+                        std.sys.Stdio.eprintln("bloodpdf: error: failed to read CSS '$path'")
+                        return 1
+                    }
+                }
+                if css_buf.len() > 0 {
+                    css_buf.push_byte('\n')
+                }
+                css_buf.push_bytes(css_bytes.view_of())
+            }
+            css_buf.into_str_lossy()
         }
 
-        // Load custom TTF fonts
+        // Load custom TTF fonts (moving byte buffers with zero redundant copies)
         let fonts: Vec<bloodpdf.FontInput> = []
         for fs in opts.font_specs {
             let ttf_bytes = try {
@@ -152,24 +152,24 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                 family: fs.family.clone()
                 weight: fs.weight
                 style: fs.style
-                data: ttf_bytes
+                data: move ttf_bytes
             })
         }
 
-        // Assemble RenderOptions
+        // Assemble RenderOptions (moving HTML, CSS, and font buffers into render)
         let render_opts = bloodpdf.RenderOptions.default()
         render_opts.page_width = opts.page_width
         render_opts.page_height = opts.page_height
         render_opts.landscape = opts.landscape
-        render_opts.extra_css = extra_css
-        render_opts.fonts = fonts
+        render_opts.extra_css = move extra_css
+        render_opts.fonts = move fonts
         if opts.margin_top is .Some(v) { render_opts.margin_top = v }
         if opts.margin_right is .Some(v) { render_opts.margin_right = v }
         if opts.margin_bottom is .Some(v) { render_opts.margin_bottom = v }
         if opts.margin_left is .Some(v) { render_opts.margin_left = v }
 
         let t0 = std.sys.Clock.now()
-        let result = bloodpdf.render_html_to_pdf(html_str, render_opts)
+        let result = bloodpdf.render_html_to_pdf_owned(move html_str, move render_opts)
         let elapsed_ns: u64 = std.sys.Clock.now() - t0
 
         let pdf_len = result.pdf_bytes.len()

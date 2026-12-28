@@ -83,6 +83,17 @@ if [ "$SKIP_WASM" -eq 0 ]; then
     BLOOD_WASM_LD="$ROOT/scripts/wasm-ld" blood build bloodpdf.wasm \
       --target wasm32-unknown-unknown --emit cdylib --release --opt z --lto full \
       -o dist/bloodpdf.wasm
+    if command -v wasm-opt >/dev/null 2>&1; then
+      echo "Optimizing Wasm size with wasm-opt -Oz ..."
+      wasm-opt -Oz \
+        --enable-bulk-memory \
+        --enable-sign-ext \
+        --enable-nontrapping-float-to-int \
+        --enable-mutable-globals \
+        --enable-simd \
+        dist/bloodpdf.wasm -o dist/bloodpdf.wasm.opt
+      mv dist/bloodpdf.wasm.opt dist/bloodpdf.wasm
+    fi
   else
     echo "Building zero-import Wasm -> dist/bloodpdf.wasm"
     BLOOD_WASM_LD="$ROOT/scripts/wasm-ld" blood build bloodpdf.wasm \

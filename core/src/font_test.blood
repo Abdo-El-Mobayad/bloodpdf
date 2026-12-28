@@ -608,10 +608,10 @@ test "truetype short loca 2048 upem os2 post and truncated hmtx" {
     assert parsed.metrics.stem_v == 135
 
     // Trailing glyphs (gid >= 3) inherit last advance width (gid 2) while having individual LSBs
-    assert parsed.advance_widths[3] == parsed.advance_widths[2]
-    assert parsed.advance_widths[7] == parsed.advance_widths[2]
-    assert parsed.lsbs[5] == 25
-    assert parsed.lsbs[7] == 35
+    assert ttf_raw_advance_width(parsed, 3) == ttf_raw_advance_width(parsed, 2)
+    assert ttf_raw_advance_width(parsed, 7) == ttf_raw_advance_width(parsed, 2)
+    assert ttf_raw_lsb(parsed, 5) == 25
+    assert ttf_raw_lsb(parsed, 7) == 35
 
     // Advance & kerning scaled from 2048 upem to 1000-unit space
     assert ttf_glyph_advance_1000(parsed, 1) == 600
@@ -1296,37 +1296,79 @@ test "font registry normal_line_height_pt underline metrics and gpos pairpos ker
     assert std.f64.abs(reg.underline_position_pt(0, 10.0) - 1.0) < 0.01
     assert std.f64.abs(reg.underline_thickness_pt(0, 10.0) - 0.65) < 0.01
 
-    // Build synthetic minimal GPOS PairPos Format 1 + Format 2 subtables and verify lookup
-    let sub1_pairs = Map.new<u32, i16>()
-    sub1_pairs.insert((10u32 << 16) | 20u32, -45)
-    let sub1 = GposKernSubtable {
-        is_fmt2: false
-        pairs: sub1_pairs
-        cov: GposCoverage { glyphs: [], ranges: [] }
-        class1: GposClassDef { fmt1_start: 0, fmt1_classes: [], fmt2_ranges: [] }
-        class2: GposClassDef { fmt1_start: 0, fmt1_classes: [], fmt2_ranges: [] }
-        class1_count: 0
-        class2_count: 0
-        values: []
-    }
-    let sub2 = GposKernSubtable {
-        is_fmt2: true
-        pairs: Map.new<u32, i16>()
-        cov: GposCoverage { glyphs: [10, 11], ranges: [] }
-        class1: GposClassDef { fmt1_start: 10, fmt1_classes: [1, 1], fmt2_ranges: [] }
-        class2: GposClassDef { fmt1_start: 0, fmt1_classes: [], fmt2_ranges: [GposRange { start: 20, end: 25, value: 1 }] }
-        class1_count: 2
-        class2_count: 2
-        values: [0, 0, 0, -30]
-    }
-    let lookups: Vec<GposKernLookup> = [GposKernLookup { subtables: [sub1, sub2] }]
+    // Build synthetic minimal binary GPOS PairPos Format 1 + Format 2 subtables and verify lookup
+    let gpos_buf = std.bytes.Bytes.new()
+    // Subtable 1 (Format 1 at offset 0):
+    //   0: posFormat=1, 2: covOff=12, 4: vf1=4 (XAdvance), 6: vf2=0, 8: pairSetCount=1, 10: pairSetOff[0]=18
+    //   12: Coverage Fmt1: fmt=1, count=1, glyph[0]=10 (6 bytes -> ends at 18)
+    //   18: PairSet[0]: count=1, secondGlyph=20, xAdv=-45 (6 bytes -> ends at 24)
+    gpos_buf.push_u16_be(1u16)
+    gpos_buf.push_u16_be(12u16)
+    gpos_buf.push_u16_be(4u16)
+    gpos_buf.push_u16_be(0u16)
+    gpos_buf.push_u16_be(1u16)
+    gpos_buf.push_u16_be(18u16)
+    gpos_buf.push_u16_be(1u16)
+    gpos_buf.push_u16_be(1u16)
+    gpos_buf.push_u16_be(10u16)
+    gpos_buf.push_u16_be(1u16)
+    gpos_buf.push_u16_be(20u16)
+    gpos_buf.push_u16_be((65536u32 - 45u32).to_u16())
+
+    // Subtable 2 (Format 2 at offset 24):
+    //   24: posFormat=2, 26: covOff=24, 28: vf1=4, 30: vf2=0, 32: cd1Off=32, 34: cd2Off=42, 36: c1=2, 38: c2=2
+    //   40: values[4] = [0, 0, 0, -30] (8 bytes -> ends at 48)
+    //   48 (rel 24): Coverage Fmt1: fmt=1, count=2, glyphs=[10, 11] (8 bytes -> ends at 56)
+    //   56 (rel 32): ClassDef1 Fmt1: fmt=1, start=10, count=2, classes=[1, 1] (10 bytes -> ends at 66)
+    //   66 (rel 42): ClassDef2 Fmt2: fmt=2, count=1, range=(20, 25, 1) (10 bytes -> ends at 76)
+    gpos_buf.push_u16_be(2u16)
+    gpos_buf.push_u16_be(24u16)
+    gpos_buf.push_u16_be(4u16)
+    gpos_buf.push_u16_be(0u16)
+    gpos_buf.push_u16_be(32u16)
+    gpos_buf.push_u16_be(42u16)
+    gpos_buf.push_u16_be(2u16)
+    gpos_buf.push_u16_be(2u16)
+    gpos_buf.push_u16_be(0u16)
+    gpos_buf.push_u16_be(0u16)
+    gpos_buf.push_u16_be(0u16)
+    gpos_buf.push_u16_be((65536u32 - 30u32).to_u16())
+    gpos_buf.push_u16_be(1u16)
+    gpos_buf.push_u16_be(2u16)
+    gpos_buf.push_u16_be(10u16)
+    gpos_buf.push_u16_be(11u16)
+    gpos_buf.push_u16_be(1u16)
+    gpos_buf.push_u16_be(10u16)
+    gpos_buf.push_u16_be(2u16)
+    gpos_buf.push_u16_be(1u16)
+    gpos_buf.push_u16_be(1u16)
+    gpos_buf.push_u16_be(2u16)
+    gpos_buf.push_u16_be(1u16)
+    gpos_buf.push_u16_be(20u16)
+    gpos_buf.push_u16_be(25u16)
+    gpos_buf.push_u16_be(1u16)
+
+    let gpos_bytes = gpos_buf.into_vec()
+    let gpos_end = gpos_bytes.len().to_u32()
+    let subs: Vec<GposSubtableRef> = [
+        GposSubtableRef {
+            lookup_idx: 0u16, pos_fmt: 1u16, sub_off: 0u32, cov_off: 12u32,
+            cd1_off: 0u32, cd2_off: 0u32, c1_count: 1u16, c2_count: 0u16,
+            rec_stride: 4u16, xadv1_off: 0u16, gpos_end
+        },
+        GposSubtableRef {
+            lookup_idx: 0u16, pos_fmt: 2u16, sub_off: 24u32, cov_off: 48u32,
+            cd1_off: 56u32, cd2_off: 66u32, c1_count: 2u16, c2_count: 2u16,
+            rec_stride: 2u16, xadv1_off: 0u16, gpos_end
+        },
+    ]
 
     // Explicit Fmt1 match (-45) overrides Fmt2 class match (-30) in same lookup
-    assert gpos_lookup_kern_units(lookups.view_of(), 10, 20) == -45
+    assert gpos_lookup_kern_units(gpos_bytes.view_of(), subs.view_of(), 10, 20) == -45
     // Non-Fmt1 pair falls through to Fmt2 class match (-30)
-    assert gpos_lookup_kern_units(lookups.view_of(), 11, 22) == -30
+    assert gpos_lookup_kern_units(gpos_bytes.view_of(), subs.view_of(), 11, 22) == -30
     // Uncovered glyph returns 0
-    assert gpos_lookup_kern_units(lookups.view_of(), 50, 22) == 0
+    assert gpos_lookup_kern_units(gpos_bytes.view_of(), subs.view_of(), 50, 22) == 0
 
     // Verify Blink integer-px quantization on a TTF with hhea 1025/-275/0 (IBM Plex metrics)
     let plex_ttf = font_test_build_custom_ttf("PlexLike", "PlexLike-Reg", 1000, false, 400, false, false, 8)
@@ -1386,4 +1428,291 @@ test "blink trailing letter-spacing additivity and ligature ToUnicode expansion"
     assert cmap.contains("<0005> <00660069>")
     assert cmap.contains("<0006> <0066006C>")
     assert cmap.contains("<0007> <00660066>")
+}
+
+test "font registry register_ttf_owned and reset_render_state" {
+    let reg = FontRegistry.new()
+    let data = font_test_build_synthetic_ttf()
+    let fid = try {
+        reg.register_ttf_owned(FontInput {
+            family: "OwnedFont", weight: 400, style: FontStyle.Normal, data: move data
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+    assert fid == 14
+
+    // Register a per-render @font-face and shape runs with both fonts
+    let ff_data = font_test_build_synthetic_ttf()
+    let ff_rules: Vec<FontFaceRule> = [FontFaceRule {
+        family: "TempFace", weight: 400, style: FontStyle.Normal, src_data_uri: "", src_bytes: move ff_data
+    }]
+    let warns = reg.register_font_faces(ff_rules)
+    assert warns.is_empty()
+    assert reg.resolve(["TempFace"], 400, FontStyle.Normal) == 15
+
+    let _ = reg.shape_run(fid, "AB", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    let _ = reg.shape_run(15, "A", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    let res1 = reg.finalize_resources()
+    assert res1.len() == 2
+
+    // Reset clears per-render @font-face & subset state, keeping persistent OwnedFont parsed
+    reg.reset_render_state()
+    assert reg.resolve(["OwnedFont"], 400, FontStyle.Normal) == 14
+    assert reg.resolve(["TempFace"], 400, FontStyle.Normal) == 14 // falls back to OwnedFont since TempFace dropped
+    let _ = reg.shape_run(fid, "A", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    let res2 = reg.finalize_resources()
+    assert res2.len() == 1
+    assert res2[0].widths.len() == 2 // .notdef + 'A' only
+}
+
+// Build minimal synthetic Arabic TTF with GSUB (init/medi/fina + rlig IgnoreMarks) and GPOS (mark Type 4 + mkmk Type 6)
+// GIDs: 0=.notdef, 1=ب(0628), 2=ل(0644), 3=ا(0627), 4=Fatha(064E,w=0), 5=Shadda(0651,w=0),
+//       6=ب_init, 7=ل_medi, 8=ا_fina, 9=لا_fina(ligature of ل_medi + ا_fina)
+priv fn font_test_build_arabic_ot_ttf() -> Vec<u8> {
+    let upem: u16 = 1000
+    let num_glyphs: u16 = 10
+    let advs: [u16; 10] = [500, 600, 400, 300, 0, 0, 520, 360, 280, 620]
+
+    // head (54 bytes)
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(0x0001_0000u32)
+    head.push_u32_be(0x0001_0000u32)
+    head.push_u32_be(0u32)
+    head.push_u32_be(0x5F0F_3CF5u32)
+    head.push_u16_be(0u16)
+    head.push_u16_be(upem)
+    for _ in 0..16 { head.push_byte(0) }
+    head.push_u16_be(0u16); head.push_u16_be(0u16); head.push_u16_be(1000u16); head.push_u16_be(1000u16)
+    head.push_u16_be(0u16); head.push_u16_be(8u16); head.push_u16_be(2u16)
+    head.push_u16_be(1u16) // indexToLocFormat = 1 (long)
+    head.push_u16_be(0u16)
+
+    // hhea (36 bytes)
+    let hhea = std.bytes.Bytes.new()
+    hhea.push_u32_be(0x0001_0000u32)
+    hhea.push_u16_be(800u16); hhea.push_u16_be(65336u16); hhea.push_u16_be(0u16)
+    hhea.push_u16_be(700u16); hhea.push_u16_be(0u16); hhea.push_u16_be(0u16); hhea.push_u16_be(700u16)
+    hhea.push_u16_be(1u16); hhea.push_u16_be(0u16); hhea.push_u16_be(0u16)
+    for _ in 0..5 { hhea.push_u16_be(0u16) }
+    hhea.push_u16_be(num_glyphs)
+
+    // maxp (6 bytes)
+    let maxp = std.bytes.Bytes.new()
+    maxp.push_u32_be(0x0000_5000u32)
+    maxp.push_u16_be(num_glyphs)
+
+    // hmtx
+    let hmtx = std.bytes.Bytes.new()
+    for i in 0u64..10u64 {
+        hmtx.push_u16_be(advs[i])
+        hmtx.push_u16_be(0u16)
+    }
+
+    // loca + glyf (empty glyphs)
+    let loca = std.bytes.Bytes.new()
+    for _ in 0u64..11u64 { loca.push_u32_be(0u32) }
+    let glyf = std.bytes.Bytes.new()
+    glyf.push_u32_be(0u32)
+
+    // cmap: Format 4 mapping 0627->3, 0628->1, 0644->2, 064E->4, 0651->5
+    let entries: Vec<GlyphUnicodeEntry> = [
+        GlyphUnicodeEntry { gid: 3, codepoint: 0x0627 },
+        GlyphUnicodeEntry { gid: 1, codepoint: 0x0628 },
+        GlyphUnicodeEntry { gid: 2, codepoint: 0x0644 },
+        GlyphUnicodeEntry { gid: 4, codepoint: 0x064E },
+        GlyphUnicodeEntry { gid: 5, codepoint: 0x0651 },
+    ]
+    let cmap_bytes = font_build_subset_cmap(entries.view_of())
+
+    // GSUB: 4 features (init->L0, medi->L1, fina->L2, rlig->L3)
+    // Layout: Header(10), ScriptList(4), FeatureList(2+4*6+4*6=50), LookupList
+    let gsub = std.bytes.Bytes.new()
+    gsub.push_u32_be(0x0001_0000u32)
+    gsub.push_u16_be(10u16) // ScriptList at 10
+    gsub.push_u16_be(14u16) // FeatureList at 14
+    gsub.push_u16_be(64u16) // LookupList at 64
+    // ScriptList (4 bytes at 10..14)
+    gsub.push_u16_be(0u16); gsub.push_u16_be(0u16)
+    // FeatureList at 14: count=4, 4 records (24B) -> offset 26..50 are 4 Feature tables (6B each)
+    gsub.push_u16_be(4u16)
+    gsub.push_u32_be(font_tag(105, 110, 105, 116)); gsub.push_u16_be(26u16) // init -> +26
+    gsub.push_u32_be(font_tag(109, 101, 100, 105)); gsub.push_u16_be(32u16) // medi -> +32
+    gsub.push_u32_be(font_tag(102, 105, 110, 97));  gsub.push_u16_be(38u16) // fina -> +38
+    gsub.push_u32_be(font_tag(114, 108, 105, 103)); gsub.push_u16_be(44u16) // rlig -> +44
+    // 4 Feature tables (6B each): params=0, count=1, lookup_idx=0..3
+    for li in 0u16..4u16 {
+        gsub.push_u16_be(0u16); gsub.push_u16_be(1u16); gsub.push_u16_be(li)
+    }
+    // LookupList at 64: count=4, offsets(8B) -> L0@10, L1@32, L2@54, L3@76 (each SingleSubst lookup = 22B)
+    gsub.push_u16_be(4u16)
+    gsub.push_u16_be(10u16); gsub.push_u16_be(32u16); gsub.push_u16_be(54u16); gsub.push_u16_be(76u16)
+    // L0 (init): SingleSubst Fmt2: GID 1 -> 6 (22B: hdr 8B + sub 8B + cov 6B)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(0u16); gsub.push_u16_be(1u16); gsub.push_u16_be(8u16)
+    gsub.push_u16_be(2u16); gsub.push_u16_be(8u16); gsub.push_u16_be(1u16); gsub.push_u16_be(6u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(1u16); gsub.push_u16_be(1u16)
+    // L1 (medi): SingleSubst Fmt2: GID 2 -> 7
+    gsub.push_u16_be(1u16); gsub.push_u16_be(0u16); gsub.push_u16_be(1u16); gsub.push_u16_be(8u16)
+    gsub.push_u16_be(2u16); gsub.push_u16_be(8u16); gsub.push_u16_be(1u16); gsub.push_u16_be(7u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(1u16); gsub.push_u16_be(2u16)
+    // L2 (fina): SingleSubst Fmt2: GID 3 -> 8
+    gsub.push_u16_be(1u16); gsub.push_u16_be(0u16); gsub.push_u16_be(1u16); gsub.push_u16_be(8u16)
+    gsub.push_u16_be(2u16); gsub.push_u16_be(8u16); gsub.push_u16_be(1u16); gsub.push_u16_be(8u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(1u16); gsub.push_u16_be(3u16)
+    // L3 (rlig, flag=0x0008 IgnoreMarks): LigatureSubst Fmt1: GID 7 + GID 8 -> GID 9
+    // hdr(8B) + sub(8B: fmt=1, cov@8, setCnt=1, set@14) + cov(6B: fmt=1, cnt=1, g=7) + ligSet(4B: cnt=1, lig@4) + lig(6B: ligGid=9, compCnt=2, comp2=8)
+    gsub.push_u16_be(4u16); gsub.push_u16_be(8u16); gsub.push_u16_be(1u16); gsub.push_u16_be(8u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(8u16); gsub.push_u16_be(1u16); gsub.push_u16_be(14u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(1u16); gsub.push_u16_be(7u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(4u16)
+    gsub.push_u16_be(9u16); gsub.push_u16_be(2u16); gsub.push_u16_be(8u16)
+
+    // GPOS: 2 features (mark->L0 Type4, mkmk->L1 Type6)
+    // Header(10), ScriptList(4), FeatureList(2+2*6+2*6=26) -> LookupList at 40
+    let gpos = std.bytes.Bytes.new()
+    gpos.push_u32_be(0x0001_0000u32)
+    gpos.push_u16_be(10u16); gpos.push_u16_be(14u16); gpos.push_u16_be(40u16)
+    gpos.push_u16_be(0u16); gpos.push_u16_be(0u16)
+    gpos.push_u16_be(2u16)
+    gpos.push_u32_be(font_tag(109, 97, 114, 107)); gpos.push_u16_be(14u16) // mark -> L0
+    gpos.push_u32_be(font_tag(109, 107, 109, 107)); gpos.push_u16_be(20u16) // mkmk -> L1
+    gpos.push_u16_be(0u16); gpos.push_u16_be(1u16); gpos.push_u16_be(0u16)
+    gpos.push_u16_be(0u16); gpos.push_u16_be(1u16); gpos.push_u16_be(1u16)
+    // LookupList at 40: count=2, L0@6, L1@66 (L0 size = 8 + 12 + 8 + 6 + 16 + 10 = 60B)
+    gpos.push_u16_be(2u16); gpos.push_u16_be(6u16); gpos.push_u16_be(66u16)
+    // L0 (Type 4 MarkBasePos): Mark {4,5} anchor (50, 100), Base {6} anchor (260, 500) -> dx=+210, dy=+400
+    gpos.push_u16_be(4u16); gpos.push_u16_be(0u16); gpos.push_u16_be(1u16); gpos.push_u16_be(8u16)
+    // Subtable (12B): fmt=1, markCov@12, baseCov@20, classCnt=1, markArr@26, baseArr@42
+    gpos.push_u16_be(1u16); gpos.push_u16_be(12u16); gpos.push_u16_be(20u16)
+    gpos.push_u16_be(1u16); gpos.push_u16_be(26u16); gpos.push_u16_be(42u16)
+    // markCov (8B at +12): fmt=1, cnt=2, gids 4, 5
+    gpos.push_u16_be(1u16); gpos.push_u16_be(2u16); gpos.push_u16_be(4u16); gpos.push_u16_be(5u16)
+    // baseCov (6B at +20): fmt=1, cnt=1, gid 6
+    gpos.push_u16_be(1u16); gpos.push_u16_be(1u16); gpos.push_u16_be(6u16)
+    // markArr (16B at +26): cnt=2, rec0(cls=0, anch@10), rec1(cls=0, anch@10), anchor(fmt=1, x=50, y=100)
+    gpos.push_u16_be(2u16)
+    gpos.push_u16_be(0u16); gpos.push_u16_be(10u16)
+    gpos.push_u16_be(0u16); gpos.push_u16_be(10u16)
+    gpos.push_u16_be(1u16); gpos.push_u16_be(50u16); gpos.push_u16_be(100u16)
+    // baseArr (10B at +42): cnt=1, anch@4, anchor(fmt=1, x=260, y=500)
+    gpos.push_u16_be(1u16); gpos.push_u16_be(4u16)
+    gpos.push_u16_be(1u16); gpos.push_u16_be(260u16); gpos.push_u16_be(500u16)
+    // L1 (Type 6 MarkMarkPos): Mark1 {4 Fatha} anchor (50, 100) attaches to Mark2 {5 Shadda} anchor (50, 280) -> +180 y!
+    gpos.push_u16_be(6u16); gpos.push_u16_be(0u16); gpos.push_u16_be(1u16); gpos.push_u16_be(8u16)
+    // Subtable (12B): fmt=1, m1Cov@12, m2Cov@18, classCnt=1, m1Arr@24, m2Arr@36
+    gpos.push_u16_be(1u16); gpos.push_u16_be(12u16); gpos.push_u16_be(18u16)
+    gpos.push_u16_be(1u16); gpos.push_u16_be(24u16); gpos.push_u16_be(36u16)
+    // m1Cov (6B): gid 4
+    gpos.push_u16_be(1u16); gpos.push_u16_be(1u16); gpos.push_u16_be(4u16)
+    // m2Cov (6B): gid 5
+    gpos.push_u16_be(1u16); gpos.push_u16_be(1u16); gpos.push_u16_be(5u16)
+    // m1Arr (12B): cnt=1, rec0(cls=0, anch@6), anchor(fmt=1, x=50, y=100)
+    gpos.push_u16_be(1u16); gpos.push_u16_be(0u16); gpos.push_u16_be(6u16)
+    gpos.push_u16_be(1u16); gpos.push_u16_be(50u16); gpos.push_u16_be(100u16)
+    // m2Arr (10B): cnt=1, anch@4, anchor(fmt=1, x=50, y=280)
+    gpos.push_u16_be(1u16); gpos.push_u16_be(4u16)
+    gpos.push_u16_be(1u16); gpos.push_u16_be(50u16); gpos.push_u16_be(280u16)
+
+    let tables: Vec<FontOutTable> = [
+        FontOutTable { tag: font_tag(71, 80, 79, 83), data: gpos.into_vec() },
+        FontOutTable { tag: font_tag(71, 83, 85, 66), data: gsub.into_vec() },
+        FontOutTable { tag: font_tag(99, 109, 97, 112), data: cmap_bytes },
+        FontOutTable { tag: font_tag(103, 108, 121, 102), data: glyf.into_vec() },
+        FontOutTable { tag: font_tag(104, 101, 97, 100), data: head.into_vec() },
+        FontOutTable { tag: font_tag(104, 104, 101, 97), data: hhea.into_vec() },
+        FontOutTable { tag: font_tag(104, 109, 116, 120), data: hmtx.into_vec() },
+        FontOutTable { tag: font_tag(108, 111, 99, 97), data: loca.into_vec() },
+        FontOutTable { tag: font_tag(109, 97, 120, 112), data: maxp.into_vec() },
+    ]
+    font_assemble_sfnt(mut tables)
+}
+
+test "arabic gsub contextual shaping rlig ignore-marks gpos mark and mkmk" {
+    assert !font_needs_complex_shaping("Hello World 2026 Türkçe Ελληνικά Привет 日本語")
+    assert font_needs_complex_shaping("بِسْمِ اللَّهِ")
+    assert font_needs_complex_shaping("שָׁלוֹם")
+    assert font_needs_complex_shaping("ภาษาไทยที่")
+
+    let raw = font_test_build_arabic_ot_ttf()
+    let ttf = try { parse_truetype(raw)? } catch { PdfError { .. } => { assert false; return } }
+    assert ttf.gsub_arabic_singles.len() == 3
+    assert ttf.gsub_arabic_ligas.len() == 1
+    assert ttf.gpos_mark_refs.len() == 2
+
+    // Logical: "بَّلَا" (Beh + Shadda + Fatha + Lam + Fatha + Alef)
+    // Contextual forms: ب->6(init), ل->7(medi), ا->8(fina)
+    // rlig (IgnoreMarks): 7(ل_medi) + [4(Fatha)] + 8(ا_fina) -> 9(لا_fina) + 4(Fatha)!
+    // GPOS mark: Shadda(5) on ب_init(6) -> x_off=210, y_off=400
+    // GPOS mkmk: Fatha(4) on Shadda(5) -> x_off=210, y_off=580!
+    // Visual RTL clusters: [لا_fina(9), Fatha(4)] LEFT, [ب_init(6), Shadda(5), Fatha(4)] RIGHT!
+    let word = "بَّلَا"
+    let shaped = font_shape_complex_ttf(ttf, word, true)
+    assert shaped.len() == 5
+    assert shaped[0].orig_gid == 9 // لا_fina leftmost
+    assert shaped[1].orig_gid == 4 && shaped[1].is_mark
+    assert shaped[2].orig_gid == 6 // ب_init rightmost
+    assert shaped[3].orig_gid == 5 && shaped[3].has_gpos
+    assert std.f64.abs(shaped[3].x_off_1000 - 210.0) < 0.01
+    assert std.f64.abs(shaped[3].y_off_1000 - 400.0) < 0.01
+    assert shaped[4].orig_gid == 4 && shaped[4].has_gpos
+    assert std.f64.abs(shaped[4].x_off_1000 - 210.0) < 0.01
+    assert std.f64.abs(shaped[4].y_off_1000 - 580.0) < 0.01
+
+    // shape_run & shape_run_into MUST preserve logical UTF-8 text while emitting visual GIDs & TJ kerns!
+    let reg = FontRegistry.new()
+    let fid = try {
+        reg.register_ttf_owned(FontInput {
+            family: "ArabicOT", weight: 400, style: FontStyle.Normal, data: move raw
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+
+    // Expected width at 10pt: adv(لا_fina=620) + adv(ب_init=520) = 1140 / 1000 * 10 = 11.4pt (marks add 0 width!)
+    let w = reg.measure_text(fid, word, 10.0, 0.0)
+    assert std.f64.abs(w - 11.4) < 0.02
+
+    let run = reg.shape_run(fid, word, 10.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert run.text == word
+    assert !run.actual_text // Matching Chrome 1:1 (#196): Poppler runs UAX #9 once on visual runs via /ToUnicode!
+    assert run.gids.len() == 5
+    assert run.kerns.len() == 5
+    assert run.y_offsets.len() == 5
+    assert std.f64.abs(run.y_offsets[3].to_f64() - 400.0) < 0.05
+    assert std.f64.abs(run.y_offsets[4].to_f64() - 580.0) < 0.05
+    // After ب_init (idx 2, adv=520), kern moves cursor to x_off=210 -> kern[2] = -310;
+    // after Shadda (idx 3) kern[3] = 0; after Fatha (idx 4) restores cursor to 520 -> kern[4] = +310!
+    assert std.f64.abs(run.kerns[2] - (-310.0)) < 0.01
+    assert std.f64.abs(run.kerns[4] - 310.0) < 0.01
+
+    // Verify Lam-Alef /ToUnicode multi-codepoint expansion (0xFEF5..0xFEFC -> base Lam + Alef)
+    let lam_cmap = build_to_unicode_cmap([
+        GlyphUnicodeEntry { gid: 9, codepoint: 0xFEFCu32 },
+        GlyphUnicodeEntry { gid: 10, codepoint: 0xFEFAu32 },
+    ])
+    assert lam_cmap.contains("<0009> <06440627>")
+    assert lam_cmap.contains("<000A> <06440625>")
+
+    // Verify chunked TextRunPool: plain TTF skips text_bytes when !retain_all_text
+    let pool = TextRunPool.new()
+    let lat_id = try {
+        reg.register_ttf_owned(FontInput {
+            family: "LatPool", weight: 400, style: FontStyle.Normal, data: font_test_build_synthetic_ttf()
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let r0 = reg.shape_run_into(mut pool, lat_id, "AV", 10.0, Color.black(), 10.0, 20.0, 0.0, 0.0, true)
+    assert pool.text_bytes.is_empty() // 0 B text_bytes for plain TTF!
+    assert pool.run_text_at(r0.to_u64()) == ""
+    let r1 = reg.shape_run_into(mut pool, fid, word, 10.0, Color.black(), 30.0, 40.0, 0.0, 0.0, true)
+    let r2 = pool.clone_run_at_x(r1.to_u64(), 77.5)
+    let m2 = pool.materialize(r2.to_u64())
+    assert std.f64.abs(m2.x - 77.5) < 0.01
+    assert !m2.actual_text && m2.y_offsets.len() == 5
+    pool.shift_run(r2.to_u64(), 2.5, 10.0)
+    assert std.f64.abs(pool.run_y(r2.to_u64()) - 50.0) < 0.01
+    let mk = pool.mark()
+    let r3 = reg.shape_run_into(mut pool, fid, word, 10.0, Color.black(), 5.0, 6.0, 0.0, 0.0, true)
+    assert r3 == 3u32 && pool.len() == 4u64
+    pool.rewind(mk)
+    assert pool.len() == 3u64
+    let r3_again = reg.shape_run_into(mut pool, lat_id, "AV", 10.0, Color.black(), 1.0, 2.0, 0.0, 0.0, true)
+    assert r3_again == 3u32 && pool.len() == 4u64
+    pool.truncate(2u64)
+    assert pool.len() == 2u64
 }

@@ -30,9 +30,9 @@ pub fn crc32(data: [u8]) -> u32 {
     crc32_update(0u32, data)
 }
 
-pub fn adler32(data: [u8]) -> u32 {
-    let s1: u32 = 1
-    let s2: u32 = 0
+pub fn adler32_update(s1_in: u32, s2_in: u32, data: [u8]) -> (u32, u32) {
+    let s1 = s1_in
+    let s2 = s2_in
     let mod_base: u32 = 65521
     let i: u64 = 0
     let n = data.len()
@@ -47,6 +47,11 @@ pub fn adler32(data: [u8]) -> u32 {
         s1 = s1 % mod_base
         s2 = s2 % mod_base
     }
+    (s1, s2)
+}
+
+pub fn adler32(data: [u8]) -> u32 {
+    let (s1, s2) = adler32_update(1u32, 0u32, data)
     (s2 << 16) | s1
 }
 
@@ -383,59 +388,55 @@ pub fn zlib_decompress(src: [u8]) -> Vec<u8> fails { PdfError } {
 // RFC 1951 Raw DEFLATE Compressor (LZ77 Hash Chains + Fixed Huffman / Stored)
 // ============================================================================
 
-priv struct LsbWriter {
-    buf: Vec<u8>
+@derive(Copy)
+priv struct LsbBitWriter {
     bit_buf: u32
     bits: u32
 }
 
-priv fn lsb_writer_new(cap: u64) -> LsbWriter {
-    LsbWriter { buf: Vec.with_capacity<u8>(cap), bit_buf: 0, bits: 0 }
-}
-
-priv fn lsb_write(mut w: LsbWriter, val: u32, nbits: u32) -> () {
+priv fn lsb_write_buf(mut w: LsbBitWriter, mut buf: Vec<u8>, val: u32, nbits: u32) -> () {
     w.bit_buf = w.bit_buf | (val << w.bits)
     w.bits += nbits
     while w.bits >= 8 {
-        w.buf.push((w.bit_buf & 0xFF).to_u8())
+        buf.push((w.bit_buf & 0xFF).to_u8())
         w.bit_buf = w.bit_buf >> 8
         w.bits -= 8
     }
 }
 
-priv fn lsb_flush(mut w: LsbWriter) -> () {
+priv fn lsb_flush_buf(mut w: LsbBitWriter, mut buf: Vec<u8>) -> () {
     if w.bits > 0 {
-        w.buf.push((w.bit_buf & 0xFF).to_u8())
+        buf.push((w.bit_buf & 0xFF).to_u8())
         w.bit_buf = 0
         w.bits = 0
     }
 }
 
 // Emit a fixed-Huffman literal/length symbol (0..285)
-priv fn write_fixed_litlen(mut w: LsbWriter, sym: u32) -> () {
+priv fn write_fixed_litlen_buf(mut w: LsbBitWriter, mut buf: Vec<u8>, sym: u32) -> () {
     if sym <= 143 {
         let code = 0x30u32 + sym
-        lsb_write(mut w, reverse_bits(code, 8), 8)
+        lsb_write_buf(mut w, mut buf, reverse_bits(code, 8), 8)
     } else if sym <= 255 {
         let code = 0x190u32 + (sym - 144)
-        lsb_write(mut w, reverse_bits(code, 9), 9)
+        lsb_write_buf(mut w, mut buf, reverse_bits(code, 9), 9)
     } else if sym <= 279 {
         let code = sym - 256
-        lsb_write(mut w, reverse_bits(code, 7), 7)
+        lsb_write_buf(mut w, mut buf, reverse_bits(code, 7), 7)
     } else {
         let code = 0xC0u32 + (sym - 280)
-        lsb_write(mut w, reverse_bits(code, 8), 8)
+        lsb_write_buf(mut w, mut buf, reverse_bits(code, 8), 8)
     }
 }
 
 // Emit a fixed-Huffman distance symbol (0..29, 5-bit reversed)
-priv fn write_fixed_dist(mut w: LsbWriter, sym: u32) -> () {
-    lsb_write(mut w, reverse_bits(sym, 5), 5)
+priv fn write_fixed_dist_buf(mut w: LsbBitWriter, mut buf: Vec<u8>, sym: u32) -> () {
+    lsb_write_buf(mut w, mut buf, reverse_bits(sym, 5), 5)
 }
 
-priv fn encode_length(mut w: LsbWriter, length: u32) -> () {
+priv fn encode_length_buf(mut w: LsbBitWriter, mut buf: Vec<u8>, length: u32) -> () {
     if length == 258 {
-        write_fixed_litlen(mut w, 285)
+        write_fixed_litlen_buf(mut w, mut buf, 285)
         return
     }
     let idx: u32 = 0
@@ -444,27 +445,27 @@ priv fn encode_length(mut w: LsbWriter, length: u32) -> () {
         let extra = deflate_len_extra(idx)
         let span = 1u32 << extra
         if length < base + span {
-            write_fixed_litlen(mut w, 257 + idx)
+            write_fixed_litlen_buf(mut w, mut buf, 257 + idx)
             if extra > 0 {
-                lsb_write(mut w, length - base, extra)
+                lsb_write_buf(mut w, mut buf, length - base, extra)
             }
             return
         }
         idx += 1
     }
-    write_fixed_litlen(mut w, 285)
+    write_fixed_litlen_buf(mut w, mut buf, 285)
 }
 
-priv fn encode_distance(mut w: LsbWriter, dist: u32) -> () {
+priv fn encode_distance_buf(mut w: LsbBitWriter, mut buf: Vec<u8>, dist: u32) -> () {
     let idx: u32 = 0
     while idx < 30 {
         let base = deflate_dist_base(idx)
         let extra = deflate_dist_extra(idx)
         let span = 1u32 << extra
         if dist < base + span {
-            write_fixed_dist(mut w, idx)
+            write_fixed_dist_buf(mut w, mut buf, idx)
             if extra > 0 {
-                lsb_write(mut w, dist - base, extra)
+                lsb_write_buf(mut w, mut buf, dist - base, extra)
             }
             return
         }
@@ -478,7 +479,23 @@ priv const HASH_MASK: u32 = 8191
 priv const WINDOW_SIZE: u64 = 32768
 priv const WINDOW_MASK: u64 = 32767
 priv const MAX_CHAIN: u32 = 16
-priv const NO_POS: u32 = 0xFFFF_FFFF
+priv const NO_POS_U16: u16 = 0xFFFFu16
+priv const DEFLATE_CHUNK_MAX: u64 = 64000
+
+// Reusable LZ77 hash-chain + output scratch buffers (u16 tables = 80 KB total vs 160 KB u32!).
+pub struct DeflateScratch {
+    head: Vec<u16>
+    prev: Vec<u16>
+    work: Vec<u8>
+}
+
+pub fn DeflateScratch.new() -> DeflateScratch {
+    DeflateScratch {
+        head: []
+        prev: []
+        work: []
+    }
+}
 
 @overflow(wrap)
 priv fn lz_hash3(b0: u8, b1: u8, b2: u8) -> u64 {
@@ -487,8 +504,7 @@ priv fn lz_hash3(b0: u8, b1: u8, b2: u8) -> u64 {
     (h & HASH_MASK).to_u64()
 }
 
-priv fn deflate_stored(src: [u8]) -> Vec<u8> {
-    let out: Vec<u8> = Vec.with_capacity<u8>(src.len() + 16)
+priv fn deflate_stored_into(src: [u8], mut out: Vec<u8>) -> () {
     let pos: u64 = 0
     let n = src.len()
     if n == 0 {
@@ -497,7 +513,7 @@ priv fn deflate_stored(src: [u8]) -> Vec<u8> {
         out.push(0x00)
         out.push(0xFF)
         out.push(0xFF)
-        return out
+        return
     }
     while pos < n {
         let rem = n - pos
@@ -515,26 +531,30 @@ priv fn deflate_stored(src: [u8]) -> Vec<u8> {
         }
         pos += blk
     }
-    out
 }
 
-pub fn deflate_raw(src: [u8]) -> Vec<u8> {
-    let n = src.len()
-    if n == 0 {
-        // Minimal empty fixed-Huffman block: BFINAL=1, BTYPE=01, EOB(256)=0000000 -> 0x03, 0x00
-        return [0x03u8, 0x00u8]
-    }
-    if n < 8 {
-        return deflate_stored(src)
-    }
+priv fn deflate_block_u16(
+    chunk: [u8],
+    is_final: bool,
+    mut w: LsbBitWriter,
+    mut scratch: DeflateScratch,
+    mut out: Vec<u8>,
+) -> () {
+    let n = chunk.len()
+    // BFINAL (1 bit), BTYPE=01 (Fixed Huffman, 2 bits)
+    lsb_write_buf(mut w, mut out, if is_final { 1u32 } else { 0u32 }, 1)
+    lsb_write_buf(mut w, mut out, 1u32, 2)
 
-    let w = lsb_writer_new(n / 2 + 32)
-    // BFINAL=1 (1 bit), BTYPE=01 (Fixed Huffman, 2 bits)
-    lsb_write(mut w, 1u32, 1)
-    lsb_write(mut w, 1u32, 2)
-
-    let head = Vec.filled<u32>(HASH_SIZE, NO_POS)
-    let prev = Vec.filled<u32>(WINDOW_SIZE, NO_POS)
+    if scratch.head.len() != HASH_SIZE {
+        scratch.head = Vec.filled<u16>(HASH_SIZE, NO_POS_U16)
+    } else {
+        for i in 0..HASH_SIZE {
+            scratch.head[i] = NO_POS_U16
+        }
+    }
+    if scratch.prev.len() != WINDOW_SIZE {
+        scratch.prev = Vec.filled<u16>(WINDOW_SIZE, NO_POS_U16)
+    }
 
     let pos: u64 = 0
     while pos < n {
@@ -542,29 +562,28 @@ pub fn deflate_raw(src: [u8]) -> Vec<u8> {
         let best_dist: u32 = 0
 
         if pos + 3 <= n {
-            let h = lz_hash3(src[pos], src[pos + 1], src[pos + 2])
-            let cand = head[h]
-            prev[pos & WINDOW_MASK] = cand
-            head[h] = pos.to_u32()
+            let h = lz_hash3(chunk[pos], chunk[pos + 1], chunk[pos + 2])
+            let cand = scratch.head[h]
+            scratch.prev[pos & WINDOW_MASK] = cand
+            scratch.head[h] = pos.to_u16()
 
             let max_len_u64 = if n - pos < 258 { n - pos } else { 258u64 }
             let max_len = max_len_u64.to_u32()
             let cur = cand
             let steps: u32 = 0
 
-            while cur != NO_POS && steps < MAX_CHAIN {
+            while cur != NO_POS_U16 && steps < MAX_CHAIN {
                 let cur_u64 = cur.to_u64()
                 if pos <= cur_u64 || pos - cur_u64 >= WINDOW_SIZE {
                     break
                 }
-                // Quick check of first 3 bytes and current best end byte
-                if src[cur_u64] == src[pos]
-                    && src[cur_u64 + 1] == src[pos + 1]
-                    && src[cur_u64 + 2] == src[pos + 2]
-                    && (best_len < 3 || src[cur_u64 + best_len.to_u64()] == src[pos + best_len.to_u64()])
+                if chunk[cur_u64] == chunk[pos]
+                    && chunk[cur_u64 + 1] == chunk[pos + 1]
+                    && chunk[cur_u64 + 2] == chunk[pos + 2]
+                    && (best_len < 3 || chunk[cur_u64 + best_len.to_u64()] == chunk[pos + best_len.to_u64()])
                 {
                     let mlen: u32 = 3
-                    while mlen < max_len && src[cur_u64 + mlen.to_u64()] == src[pos + mlen.to_u64()] {
+                    while mlen < max_len && chunk[cur_u64 + mlen.to_u64()] == chunk[pos + mlen.to_u64()] {
                         mlen += 1
                     }
                     if mlen > best_len {
@@ -575,7 +594,7 @@ pub fn deflate_raw(src: [u8]) -> Vec<u8> {
                         }
                     }
                 }
-                let next_c = prev[cur_u64 & WINDOW_MASK]
+                let next_c = scratch.prev[cur_u64 & WINDOW_MASK]
                 if next_c >= cur {
                     break
                 }
@@ -585,50 +604,179 @@ pub fn deflate_raw(src: [u8]) -> Vec<u8> {
         }
 
         if best_len >= 3 {
-            encode_length(mut w, best_len)
-            encode_distance(mut w, best_dist)
-            // Insert intermediate positions into hash chain for stronger compression
+            encode_length_buf(mut w, mut out, best_len)
+            encode_distance_buf(mut w, mut out, best_dist)
             let adv = best_len.to_u64()
             let k: u64 = 1
             while k < adv && pos + k + 3 <= n {
                 let p = pos + k
-                let hk = lz_hash3(src[p], src[p + 1], src[p + 2])
-                prev[p & WINDOW_MASK] = head[hk]
-                head[hk] = p.to_u32()
+                let hk = lz_hash3(chunk[p], chunk[p + 1], chunk[p + 2])
+                scratch.prev[p & WINDOW_MASK] = scratch.head[hk]
+                scratch.head[hk] = p.to_u16()
                 k += 1
             }
             pos += adv
         } else {
-            write_fixed_litlen(mut w, src[pos].to_u32())
+            write_fixed_litlen_buf(mut w, mut out, chunk[pos].to_u32())
             pos += 1
         }
     }
 
     // End-of-block symbol (256)
-    write_fixed_litlen(mut w, 256)
-    lsb_flush(mut w)
+    write_fixed_litlen_buf(mut w, mut out, 256)
+}
+
+priv fn deflate_raw_into(src: [u8], mut scratch: DeflateScratch, mut out: Vec<u8>) -> () {
+    let n = src.len()
+    if n == 0 {
+        // Minimal empty fixed-Huffman block: BFINAL=1, BTYPE=01, EOB(256)=0000000 -> 0x03, 0x00
+        out.push(0x03u8)
+        out.push(0x00u8)
+        return
+    }
+    if n < 8 {
+        deflate_stored_into(src, mut out)
+        return
+    }
+
+    let start_len = out.len()
+    let w = LsbBitWriter { bit_buf: 0, bits: 0 }
+    let base: u64 = 0
+    while base < n {
+        let end = if base + DEFLATE_CHUNK_MAX < n { base + DEFLATE_CHUNK_MAX } else { n }
+        deflate_block_u16(src[base..end], end >= n, mut w, mut scratch, mut out)
+        base = end
+    }
+    lsb_flush_buf(mut w, mut out)
 
     // Fall back to stored blocks if incompressible data expanded
+    let raw_len = out.len() - start_len
     let stored_size = n + ((n / 65535) + 1) * 5
-    if w.buf.len() > stored_size {
-        return deflate_stored(src)
+    if raw_len > stored_size {
+        out.truncate(start_len)
+        deflate_stored_into(src, mut out)
     }
-    w.buf
+}
+
+pub fn deflate_raw(src: [u8]) -> Vec<u8> {
+    let scratch = DeflateScratch.new()
+    let out: Vec<u8> = Vec.with_capacity<u8>(src.len() / 2 + 32)
+    deflate_raw_into(src, mut scratch, mut out)
+    out
+}
+
+pub fn zlib_compress_with_scratch(src: [u8], mut scratch: DeflateScratch) -> Vec<u8> {
+    scratch.work.truncate(0u64)
+    // Zlib header: CMF = 0x78 (Deflate, 32K window), FLG = 0x9C (default level, valid FCHECK)
+    scratch.work.push(0x78u8)
+    scratch.work.push(0x9Cu8)
+    let work_buf = std.mem.take(mut scratch.work)
+    deflate_raw_into(src, mut scratch, mut work_buf)
+    let checksum = adler32(src)
+    work_buf.push(((checksum >> 24) & 0xFF).to_u8())
+    work_buf.push(((checksum >> 16) & 0xFF).to_u8())
+    work_buf.push(((checksum >> 8) & 0xFF).to_u8())
+    work_buf.push((checksum & 0xFF).to_u8())
+    let exact_len = work_buf.len()
+    let out = Vec.filled<u8>(exact_len, 0u8)
+    if exact_len > 0u64 {
+        let _ = std.slice.copy_bytes(mut out.view_of_mut(), work_buf.view_of())
+    }
+    scratch.work = move work_buf
+    out
+}
+
+@derive(Copy)
+pub struct PartialZlibState {
+    pub active: bool
+    pub bit_buf: u32
+    pub bits: u32
+    pub adler_s1: u32
+    pub adler_s2: u32
+}
+
+pub fn PartialZlibState.none() -> PartialZlibState {
+    PartialZlibState { active: false, bit_buf: 0u32, bits: 0u32, adler_s1: 1u32, adler_s2: 0u32 }
+}
+
+// Compress `src` as non-final DEFLATE block(s) (BFINAL=0) so a small tail (e.g. @page margin boxes)
+// can later be appended directly into the SAME single PDF /Contents stream with zero decompression!
+pub fn zlib_compress_open(src: [u8], mut scratch: DeflateScratch) -> (Vec<u8>, PartialZlibState) {
+    scratch.work.truncate(0u64)
+    scratch.work.push(0x78u8)
+    scratch.work.push(0x9Cu8)
+    let work_buf = std.mem.take(mut scratch.work)
+    let w = LsbBitWriter { bit_buf: 0u32, bits: 0u32 }
+    let n = src.len()
+    if n >= 8u64 {
+        let base: u64 = 0
+        while base < n {
+            let end = if base + DEFLATE_CHUNK_MAX < n { base + DEFLATE_CHUNK_MAX } else { n }
+            deflate_block_u16(src[base..end], false, mut w, mut scratch, mut work_buf)
+            base = end
+        }
+    } else if n > 0u64 {
+        work_buf.push(0x00u8) // BFINAL=0, BTYPE=00
+        let len16 = n.to_u32()
+        let nlen16 = len16 ^ 0xFFFFu32
+        work_buf.push((len16 & 0xFF).to_u8())
+        work_buf.push(((len16 >> 8) & 0xFF).to_u8())
+        work_buf.push((nlen16 & 0xFF).to_u8())
+        work_buf.push(((nlen16 >> 8) & 0xFF).to_u8())
+        for i in 0..n {
+            work_buf.push(src[i])
+        }
+    }
+    let (s1, s2) = adler32_update(1u32, 0u32, src)
+    let exact_len = work_buf.len()
+    let out = Vec.filled<u8>(exact_len, 0u8)
+    if exact_len > 0u64 {
+        let _ = std.slice.copy_bytes(mut out.view_of_mut(), work_buf.view_of())
+    }
+    scratch.work = move work_buf
+    (out, PartialZlibState { active: true, bit_buf: w.bit_buf, bits: w.bits, adler_s1: s1, adler_s2: s2 })
+}
+
+// Append `tail` as final stored DEFLATE block(s) (BFINAL=1, BTYPE=00, O(tail) with 0 scratch) + Adler-32 trailer.
+pub fn zlib_compress_finish_append(mut stream: Vec<u8>, state: PartialZlibState, tail: [u8]) -> () {
+    let w = LsbBitWriter { bit_buf: state.bit_buf, bits: state.bits }
+    let n = tail.len()
+    if n == 0u64 {
+        // Minimal empty final fixed-Huffman block: BFINAL=1, BTYPE=01, EOB(256)
+        lsb_write_buf(mut w, mut stream, 1u32, 1)
+        lsb_write_buf(mut w, mut stream, 1u32, 2)
+        write_fixed_litlen_buf(mut w, mut stream, 256)
+        lsb_flush_buf(mut w, mut stream)
+    } else {
+        let pos: u64 = 0
+        while pos < n {
+            let rem = n - pos
+            let blk = if rem > 65535u64 { 65535u64 } else { rem }
+            let is_fin: u32 = if pos + blk >= n { 1u32 } else { 0u32 }
+            lsb_write_buf(mut w, mut stream, is_fin, 1)
+            lsb_write_buf(mut w, mut stream, 0u32, 2) // BTYPE=00 stored
+            lsb_flush_buf(mut w, mut stream)
+            let len16 = blk.to_u32()
+            let nlen16 = len16 ^ 0xFFFFu32
+            stream.push((len16 & 0xFF).to_u8())
+            stream.push(((len16 >> 8) & 0xFF).to_u8())
+            stream.push((nlen16 & 0xFF).to_u8())
+            stream.push(((nlen16 >> 8) & 0xFF).to_u8())
+            for i in 0..blk {
+                stream.push(tail[pos + i])
+            }
+            pos += blk
+        }
+    }
+    let (s1, s2) = adler32_update(state.adler_s1, state.adler_s2, tail)
+    let checksum = (s2 << 16) | s1
+    stream.push(((checksum >> 24) & 0xFF).to_u8())
+    stream.push(((checksum >> 16) & 0xFF).to_u8())
+    stream.push(((checksum >> 8) & 0xFF).to_u8())
+    stream.push((checksum & 0xFF).to_u8())
 }
 
 pub fn zlib_compress(src: [u8]) -> Vec<u8> {
-    let raw = deflate_raw(src)
-    let out: Vec<u8> = Vec.with_capacity<u8>(raw.len() + 6)
-    // Zlib header: CMF = 0x78 (Deflate, 32K window), FLG = 0x9C (default level, valid FCHECK)
-    out.push(0x78u8)
-    out.push(0x9Cu8)
-    for i in 0..raw.len() {
-        out.push(raw[i])
-    }
-    let checksum = adler32(src)
-    out.push(((checksum >> 24) & 0xFF).to_u8())
-    out.push(((checksum >> 16) & 0xFF).to_u8())
-    out.push(((checksum >> 8) & 0xFF).to_u8())
-    out.push((checksum & 0xFF).to_u8())
-    out
+    let scratch = DeflateScratch.new()
+    zlib_compress_with_scratch(src, mut scratch)
 }

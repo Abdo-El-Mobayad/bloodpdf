@@ -13,14 +13,14 @@
  *       - Strict PDF 1.7 structural + exact byte-offset `xref` table validation
  *       - Expected page counts, `/Outlines`, `/Annots`, `/ToUnicode` CMaps
  *       - Clean UTF-8 `pdftotext` extraction (Turkish `ğüşiöçĞÜŞİÖÇ`, `₺`, `€`, 0 `U+FFFD`) when `pdftotext` is on PATH
- *  3. Security & repo hygiene invariants (`caps: []`, 0 `unsafe`/`std.Unsafe`, `toolchain: "0.0.23"`,
+ *  3. Security & repo hygiene invariants (`caps: []`, 0 `unsafe`/`std.Unsafe`, `toolchain: "0.0.25"`,
  *     0 Wasm host imports, 0 tracked `.wasm`/`.pdf` binaries in git)
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { platform, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { deflateSync, inflateSync } from 'node:zlib';
@@ -743,6 +743,25 @@ function getBundledFonts() {
   });
 }
 
+function getScriptFonts() {
+  const specs = [
+    { family: 'Noto Sans Arabic', weight: 400, style: 'normal', file: 'NotoSansArabic-Regular.ttf' },
+    { family: 'Noto Sans Arabic', weight: 700, style: 'normal', file: 'NotoSansArabic-Bold.ttf' },
+    { family: 'Noto Sans Hebrew', weight: 400, style: 'normal', file: 'NotoSansHebrew-Regular.ttf' },
+    { family: 'Noto Sans Hebrew', weight: 700, style: 'normal', file: 'NotoSansHebrew-Bold.ttf' },
+    { family: 'Noto Sans Devanagari', weight: 400, style: 'normal', file: 'NotoSansDevanagari-Regular.ttf' },
+    { family: 'Noto Sans Thai', weight: 400, style: 'normal', file: 'NotoSansThai-Regular.ttf' },
+    { family: 'Noto Sans Georgian', weight: 400, style: 'normal', file: 'NotoSansGeorgian-Regular.ttf' },
+    { family: 'Noto Sans Armenian', weight: 400, style: 'normal', file: 'NotoSansArmenian-Regular.ttf' },
+    { family: 'Noto Sans CJK Subset', weight: 400, style: 'normal', file: 'NotoSansCJK-Subset.ttf' },
+  ];
+  return specs.map((s) => {
+    const fullPath = join(fontsDir, s.file);
+    assert.ok(existsSync(fullPath), `Missing script font: ${fullPath}`);
+    return { ...s, path: fullPath, data: new Uint8Array(readFileSync(fullPath)) };
+  });
+}
+
 let passed = 0;
 async function test(name, fn) {
   await fn();
@@ -759,6 +778,7 @@ async function main() {
   const { createEngine } = await import(sdkIndexUrl);
   const { PRESETS } = await import(presetsUrl);
   const bundledFonts = getBundledFonts();
+  const scriptFonts = getScriptFonts();
   const pdftotextAvailable = hasPdftotext();
   console.log(`  INFO  pdftotext on PATH: ${pdftotextAvailable ? 'yes (full UTF-8 extraction enabled)' : 'no (skipping pdftotext checks)'}\n`);
 
@@ -949,7 +969,7 @@ async function main() {
     });
 
     // ========================================================================
-    // PART 2: All 6 Presets — Native CLI === Wasm SDK Byte-for-Byte Match
+    // PART 2: All 13 Presets — Native CLI === Wasm SDK Byte-for-Byte Match
     // ========================================================================
     const expectedPresetRules = {
       invoice: { minPages: 1, maxPages: 1, outlines: false, annots: false },
@@ -963,9 +983,11 @@ async function main() {
       multilingual: { minPages: 1, maxPages: 1, outlines: false, annots: false },
       stress50: { minPages: 50, maxPages: 120, outlines: false, annots: false },
       stress100: { minPages: 100, maxPages: 160, outlines: false, annots: false },
+      'rtl-arabic': { minPages: 1, maxPages: 2, outlines: false, annots: false, extraFonts: true },
+      'world-scripts': { minPages: 1, maxPages: 2, outlines: false, annots: false, extraFonts: true },
     };
 
-    assert.equal(PRESETS.length, 11, `Expected 11 presets in web/presets.js, found ${PRESETS.length}`);
+    assert.equal(PRESETS.length, 13, `Expected 13 presets in web/presets.js, found ${PRESETS.length}`);
 
     const wasmEngine = await createEngine(distWasmPath);
     try {
@@ -979,6 +1001,8 @@ async function main() {
       }
 
       const cliFontArgs = bundledFonts.flatMap((f) => ['--font', `${f.family}=${f.path}`]);
+      const allScriptFonts = [...bundledFonts, ...scriptFonts];
+      const allScriptCliFontArgs = allScriptFonts.flatMap((f) => ['--font', `${f.family}=${f.path}`]);
 
       for (const preset of PRESETS) {
         const rule = expectedPresetRules[preset.id];
@@ -990,10 +1014,12 @@ async function main() {
           const cliPdfPath = join(workDir, `preset-${preset.id}-cli.pdf`);
           writeFileSync(inPath, html, 'utf8');
 
+          const activeCliFontArgs = rule.extraFonts ? allScriptCliFontArgs : cliFontArgs;
+
           // 1. Render via Native CLI
           const cliArgs = [
             inPath,
-            ...cliFontArgs,
+            ...activeCliFontArgs,
             '--page-size',
             preset.pageSize || 'A4',
             ...(preset.landscape ? ['--landscape'] : []),
@@ -1007,10 +1033,21 @@ async function main() {
           const cliPdf = new Uint8Array(readFileSync(cliPdfPath));
 
           // 2. Render via Wasm SDK
-          const wasmRes = wasmEngine.renderDetailed(html, {
+          const wasmOpts = {
             pageSize: preset.pageSize || 'A4',
             landscape: Boolean(preset.landscape),
-          });
+            ...(rule.extraFonts
+              ? {
+                  fonts: allScriptFonts.map((f) => ({
+                    family: f.family,
+                    weight: f.weight,
+                    style: f.style,
+                    data: f.data,
+                  })),
+                }
+              : {}),
+          };
+          const wasmRes = wasmEngine.renderDetailed(html, wasmOpts);
           const wasmPdf = wasmRes.pdf;
 
           // 3. STRICT 100% cross-platform byte-for-byte SHA-256 match!
@@ -1106,6 +1143,22 @@ async function main() {
                 assert.ok(
                   extracted.includes(token),
                   `Preset spec: pdftotext missing expected UTF-8 token ${JSON.stringify(token)}`
+                );
+              }
+            }
+            if (preset.id === 'rtl-arabic') {
+              for (const token of ['الحمد لله رب العالمين', 'فاتورة', 'INV-2026-0842']) {
+                assert.ok(
+                  extracted.includes(token),
+                  `Preset rtl-arabic: pdftotext missing expected logical-order token ${JSON.stringify(token)}`
+                );
+              }
+            }
+            if (preset.id === 'world-scripts') {
+              for (const token of ['العربية', 'עברית', 'Ελληνικά', 'Русский', '日本語', '한국어']) {
+                assert.ok(
+                  extracted.includes(token),
+                  `Preset world-scripts: pdftotext missing expected script token ${JSON.stringify(token)}`
                 );
               }
             }
@@ -1441,6 +1494,81 @@ async function main() {
     });
 
     // ========================================================================
+    // PART 2D: Peak Memory Gate (<= 10 MiB) on 51-Page `preset-stress50`
+    // ========================================================================
+    await test('Memory Gate [preset-stress50]: Peak Native CLI RSS <= 10 MiB & Wasm linear memory <= 10 MiB', async () => {
+      const BUDGET_BYTES = 10 * 1024 * 1024; // 10,485,760 bytes (10 MiB)
+      const stress50 = PRESETS.find((p) => p.id === 'stress50');
+      assert.ok(stress50, 'Missing stress50 preset');
+
+      const inPath = join(workDir, 'mem-gate-stress50.html');
+      const outPath = join(workDir, 'mem-gate-stress50.pdf');
+      writeFileSync(inPath, stress50.html, 'utf8');
+
+      // 1. Wasm Peak Linear Memory (fresh instance + all 5 IBM Plex TTFs + stress50 render)
+      const memEngine = await createEngine(distWasmPath);
+      let wasmPeakBytes = 0;
+      try {
+        for (const f of bundledFonts) {
+          memEngine.registerFont({ family: f.family, weight: f.weight, style: f.style, data: f.data });
+        }
+        const res = memEngine.renderDetailed(stress50.html, {
+          pageSize: stress50.pageSize || 'A4',
+          landscape: Boolean(stress50.landscape),
+        });
+        assert.ok(res.pageCount >= 50, `stress50 expected >= 50 pages, got ${res.pageCount}`);
+        wasmPeakBytes = memEngine._e.memory.buffer.byteLength;
+      } finally {
+        memEngine.dispose();
+      }
+      assert.ok(
+        wasmPeakBytes <= BUDGET_BYTES,
+        `Wasm peak linear memory ${(wasmPeakBytes / 1048576).toFixed(2)} MiB (${wasmPeakBytes} B) exceeds 10.00 MiB budget (${BUDGET_BYTES} B)`
+      );
+
+      // 2. Native CLI Peak RSS (via `/usr/bin/time -l` on macOS or `/usr/bin/time -v` on Linux)
+      const isMac = platform() === 'darwin';
+      const cliFontArgs = bundledFonts.flatMap((f) => ['--font', `${f.family}=${f.path}`]);
+      const timeBin = existsSync('/usr/bin/time') ? '/usr/bin/time' : null;
+      let cliRssBytes = null;
+      if (timeBin && (isMac || platform() === 'linux')) {
+        const timeArgs = [
+          isMac ? '-l' : '-v',
+          nativeBin,
+          inPath,
+          ...cliFontArgs,
+          '-o',
+          outPath,
+          '--json',
+        ];
+        const r = spawnSync(timeBin, timeArgs, {
+          cwd: repoRoot,
+          encoding: 'utf8',
+          timeout: 60_000,
+          maxBuffer: 16 * 1024 * 1024,
+        });
+        assert.equal(r.status, 0, `Memory-gate CLI run failed: ${r.stderr}`);
+        if (isMac) {
+          const m = /(\d+)\s+maximum resident set size/.exec(r.stderr);
+          if (m) cliRssBytes = Number(m[1]);
+        } else {
+          const m = /Maximum resident set size \(kbytes\):\s*(\d+)/.exec(r.stderr);
+          if (m) cliRssBytes = Number(m[1]) * 1024;
+        }
+        assert.ok(cliRssBytes && cliRssBytes > 0, `Could not parse Native CLI Peak RSS from /usr/bin/time output`);
+        assert.ok(
+          cliRssBytes <= BUDGET_BYTES,
+          `Native CLI peak RSS ${(cliRssBytes / 1048576).toFixed(2)} MiB (${cliRssBytes} B) exceeds 10.00 MiB budget (${BUDGET_BYTES} B)`
+        );
+      }
+
+      const rssLabel = cliRssBytes ? `${(cliRssBytes / 1048576).toFixed(2)} MiB` : 'n/a';
+      console.log(
+        `        (Native CLI RSS=${rssLabel} <= 10.00 MiB, Wasm=${(wasmPeakBytes / 1048576).toFixed(2)} MiB <= 10.00 MiB)`
+      );
+    });
+
+    // ========================================================================
     // PART 3: Security & Repository Hygiene Checks
     // ========================================================================
     await test('Security: caps: [] declared in core/package.blood & wasm/package.blood', async () => {
@@ -1472,15 +1600,21 @@ async function main() {
       scanDir(join(repoRoot, 'wasm'));
     });
 
-    await test('Hygiene: workspace.blood pins toolchain "0.0.23"', async () => {
+    await test('Hygiene: workspace.blood pins toolchain "0.0.25"', async () => {
       const ws = readFileSync(join(repoRoot, 'workspace.blood'), 'utf8');
-      assert.ok(/toolchain\s*:\s*"0\.0\.23"/.test(ws), 'workspace.blood must pin toolchain: "0.0.23"');
+      assert.ok(/toolchain\s*:\s*"0\.0\.25"/.test(ws), 'workspace.blood must pin toolchain: "0.0.25"');
     });
 
-    await test('Security: dist/bloodpdf.wasm (and sdk/js/bloodpdf.wasm) have 0 Wasm host imports', async () => {
+    await test('Security: dist/bloodpdf.wasm (and sdk/js/bloodpdf.wasm) have 0 Wasm host imports & < 1,000,000 B raw size', async () => {
+      const MAX_WASM_RAW_BYTES = 1_000_000;
       const paths = [distWasmPath];
       if (existsSync(sdkWasmPath)) paths.push(sdkWasmPath);
       for (const p of paths) {
+        const rawBytes = statSync(p).size;
+        assert.ok(
+          rawBytes < MAX_WASM_RAW_BYTES,
+          `${p} raw size ${rawBytes} B exceeds strict < 1,000,000 B (< 1 MB) budget`
+        );
         const mod = new WebAssembly.Module(readFileSync(p));
         const imports = WebAssembly.Module.imports(mod);
         assert.equal(imports.length, 0, `${p} must have 0 Wasm host imports, found ${imports.length}`);

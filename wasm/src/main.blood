@@ -1,7 +1,9 @@
 namespace bloodpdf.wasm
 
 priv struct WasmEngine {
-    fonts: Vec<bloodpdf.FontInput>
+    fonts: bloodpdf.FontRegistry
+    font_count: i32
+    font_warnings: Vec<str>
     last_pdf: Vec<u8>
     last_page_count: u32
     last_warnings: str
@@ -10,25 +12,14 @@ priv struct WasmEngine {
 
 priv fn WasmEngine.new() -> WasmEngine {
     WasmEngine {
-        fonts: []
+        fonts: bloodpdf.FontRegistry.new()
+        font_count: 0
+        font_warnings: []
         last_pdf: []
         last_page_count: 0
         last_warnings: ""
         last_error: ""
     }
-}
-
-priv fn clone_fonts(fonts: Vec<bloodpdf.FontInput>) -> Vec<bloodpdf.FontInput> {
-    let out: Vec<bloodpdf.FontInput> = []
-    for f in fonts {
-        out.push(bloodpdf.FontInput {
-            family: f.family.clone()
-            weight: f.weight
-            style: f.style
-            data: f.data.clone()
-        })
-    }
-    out
 }
 
 priv fn copy_slice_out(src: [u8], mut out: [u8]) -> i32 {
@@ -88,7 +79,9 @@ pub fn bloodpdf_reset(handle: u64) -> i32 {
     let .Some(eng) = std.hot.try_box_take<WasmEngine>(handle) else {
         return -2
     }
-    eng.fonts = []
+    eng.fonts = bloodpdf.FontRegistry.new()
+    eng.font_count = 0
+    eng.font_warnings = []
     eng.last_pdf = []
     eng.last_page_count = 0
     eng.last_warnings = ""
@@ -106,12 +99,15 @@ pub fn bloodpdf_clear_fonts(handle: u64) -> i32 {
     let .Some(eng) = std.hot.try_box_take<WasmEngine>(handle) else {
         return -2
     }
-    eng.fonts = []
+    eng.fonts = bloodpdf.FontRegistry.new()
+    eng.font_count = 0
+    eng.font_warnings = []
     std.hot.box_put(handle, move eng)
     0
 }
 
 /// Registers a custom TrueType font on the engine handle for UTF-8 rendering.
+/// Parses & stores the font once in the persistent FontRegistry (zero per-render copies).
 /// Returns total registered font count (> 0) on success, or < 0 on error.
 @export("bloodpdf_register_font")
 pub fn bloodpdf_register_font(
@@ -152,14 +148,24 @@ pub fn bloodpdf_register_font(
             }
             let font_bytes = Vec.filled<u8>(ttf_data.len(), 0)
             let _ = std.slice.copy_bytes(mut font_bytes.view_of_mut(), ttf_data)
-            eng.fonts.push(bloodpdf.FontInput {
+            let fi = bloodpdf.FontInput {
                 family: fam_trimmed.clone()
                 weight: w
                 style: st
-                data: font_bytes
-            })
+                data: move font_bytes
+            }
+            let err_msg = try {
+                let _ = eng.fonts.register_ttf_owned(move fi)?
+                ""
+            } catch {
+                bloodpdf.PdfError { message } => message
+            }
+            if !err_msg.is_empty() {
+                eng.font_warnings.push("font '${fam_trimmed}': $err_msg")
+            }
+            eng.font_count += 1
             eng.last_error = ""
-            eng.fonts.len().to_i32()
+            eng.font_count
         }
     }
 
@@ -193,11 +199,12 @@ pub fn bloodpdf_render(
         return -2
     }
 
-    // Release previous PDF buffer before starting a new render to keep peak heap low.
+    // Release previous PDF buffer and reset per-render font usage state before starting.
     eng.last_pdf = []
     eng.last_page_count = 0
     eng.last_warnings = ""
     eng.last_error = ""
+    eng.fonts.reset_render_state()
 
     let html_str = std.text.from_utf8_lossy(html)
     let css_str = if css.len() > 0 {
@@ -224,14 +231,22 @@ pub fn bloodpdf_render(
         opts.margin_left = margin_left_pt
     }
     opts.landscape = landscape != 0
-    opts.extra_css = css_str
-    opts.fonts = clone_fonts(eng.fonts)
+    opts.extra_css = move css_str
 
-    let res = bloodpdf.render_html_to_pdf(html_str, opts)
-    eng.last_pdf = res.pdf_bytes
+    let res = bloodpdf.render_html_to_pdf_with_registry(move html_str, move opts, mut eng.fonts)
+    eng.fonts.reset_render_state()
+
+    eng.last_pdf = move res.pdf_bytes
     eng.last_page_count = res.page_count
-    if res.warnings.len() > 0 {
-        eng.last_warnings = std.text.join(res.warnings, "\n")
+    if eng.font_warnings.len() > 0 || res.warnings.len() > 0 {
+        let all_warnings: Vec<str> = []
+        for w in eng.font_warnings {
+            all_warnings.push(w.clone())
+        }
+        for w in move res.warnings {
+            all_warnings.push(move w)
+        }
+        eng.last_warnings = std.text.join(all_warnings, "\n")
     }
 
     let rc: i32 = if eng.last_pdf.len() == 0 {

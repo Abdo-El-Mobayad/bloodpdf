@@ -1643,3 +1643,63 @@ test "pdf isolated opacity transparency group and skpdf page-space ctm" {
     assert bytes_contains_ascii(bytes.view_of(), "/Group << /Type /Group /S /Transparency /I true >>")
     assert bytes_contains_ascii(bytes.view_of(), "/Fm0 Do\n")
 }
+
+test "pdf actualtext utf16be span and gpos vertical mark Ts rise" {
+    let run = TextRun {
+        font_id: 14u32
+        font_size: 12.0
+        color: Color.black()
+        x: 40.0
+        y: 60.0
+        text: "مرحبا"
+        gids: [1u16, 2u16, 3u16]
+        kerns: [0.0, -250.0, 250.0]
+        width: 30.0
+        letter_spacing: 0.0
+        word_spacing: 0.0
+        snap_y: true
+        actual_text: true
+        y_offsets: [0.0f32, 250.0f32, 0.0f32]
+    }
+    let tt_font = PdfFontResource {
+        id: 14u32
+        name: "TestArabic"
+        is_truetype: true
+        std14_name: ""
+        metrics: FontMetrics.default_sans()
+        ttf_bytes: [0u8, 1u8, 0u8, 0u8]
+        widths: [
+            GlyphWidthEntry { gid: 1u16, width: 500u16 }
+            GlyphWidthEntry { gid: 2u16, width: 0u16 }
+            GlyphWidthEntry { gid: 3u16, width: 500u16 }
+        ]
+        to_unicode_entries: [
+            GlyphUnicodeEntry { gid: 1u16, codepoint: 0x0645u32 }
+            GlyphUnicodeEntry { gid: 2u16, codepoint: 0x064Eu32 }
+            GlyphUnicodeEntry { gid: 3u16, codepoint: 0x0631u32 }
+        ]
+        to_unicode_cmap: ""
+    }
+    let page = PageDisplayList {
+        width: 300.0
+        height: 200.0
+        commands: [DrawCommand.DrawText { run: move run }]
+        links: []
+    }
+    let doc = PdfDocument {
+        meta: DocumentMeta.default()
+        pages: [move page]
+        fonts: [move tt_font]
+        images: []
+        outlines: []
+        compress: false
+    }
+    let bytes = write_pdf(doc)?
+    let _ = verify_all_xref_offsets(bytes.view_of())
+    // Logical UTF-16BE BOM ActualText for "مرحبا" (0645 0631 062D 0628 0627)
+    assert bytes_contains_ascii(bytes.view_of(), "/Span << /ActualText <FEFF06450631062D06280627> >> BDC\n")
+    assert bytes_contains_ascii(bytes.view_of(), "EMC\n")
+    // GPOS mark y_off = 250/1000 * 12pt = 3pt Ts rise, then restored to 0 Ts
+    assert bytes_contains_ascii(bytes.view_of(), "3 Ts\n")
+    assert bytes_contains_ascii(bytes.view_of(), "0 Ts\n")
+}

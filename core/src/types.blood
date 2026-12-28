@@ -270,6 +270,8 @@ pub fn Matrix2D.apply(m: Matrix2D, p: Point) -> Point {
 // DOM Types (Arena-Indexed HTML5 / Inline SVG Tree)
 // ============================================================================
 
+pub const DOM_NONE: u32 = 0xFFFF_FFFFu32
+
 @derive(Copy, Eq, Show)
 pub enum NodeKind {
     Document
@@ -283,15 +285,23 @@ pub struct Attr {
     pub value: str
 }
 
+@derive(Copy, Eq, Show)
+pub struct DomAttr {
+    pub name_id: u32
+    pub val_start: u32
+    pub val_len: u32
+}
+
+@derive(Copy)
 pub struct DomNode {
-    pub id: u32
+    pub parent: u32
+    pub first_child: u32
+    pub next_sibling: u32
+    pub data_start: u32
+    pub data_len: u32
+    pub tag_id: u16
     pub kind: NodeKind
-    pub tag: str
     pub is_svg: bool
-    pub text: str
-    pub attrs: Vec<Attr>
-    pub parent: Option<u32>
-    pub children: Vec<u32>
 }
 
 pub struct DocumentMeta {
@@ -315,26 +325,174 @@ pub fn DocumentMeta.default() -> DocumentMeta {
 pub struct DomTree {
     pub nodes: Vec<DomNode>
     pub root: u32
+    pub attrs: Vec<DomAttr>
+    pub text_buf: str
+    pub tag_pool: Vec<str>
     pub styles: Vec<str>
     pub meta: DocumentMeta
 }
 
-pub fn DomNode.get_attr(node: DomNode, name: str) -> Option<str> {
-    for attr in node.attrs {
-        if attr.name == name {
-            return .Some(attr.value.clone())
+pub fn DomTree.node_tag(tree: DomTree, node_id: u32) -> str {
+    let idx = node_id.to_u64()
+    if idx >= tree.nodes.len() {
+        return ""
+    }
+    let tid = tree.nodes[idx].tag_id.to_u64()
+    if tid < tree.tag_pool.len() {
+        tree.tag_pool[tid].clone()
+    } else {
+        ""
+    }
+}
+
+pub fn DomTree.node_tag_is(tree: DomTree, node_id: u32, name: str) -> bool {
+    let idx = node_id.to_u64()
+    if idx >= tree.nodes.len() {
+        return false
+    }
+    let tid = tree.nodes[idx].tag_id.to_u64()
+    tid < tree.tag_pool.len() && tree.tag_pool[tid] == name
+}
+
+pub fn DomTree.node_text(tree: DomTree, node_id: u32) -> str {
+    let idx = node_id.to_u64()
+    if idx >= tree.nodes.len() {
+        return ""
+    }
+    let n = tree.nodes[idx]
+    if (n.kind != NodeKind.Text && n.kind != NodeKind.Comment) || n.data_len == 0 {
+        return ""
+    }
+    let s = n.data_start.to_u64()
+    let e = s + n.data_len.to_u64()
+    if e <= tree.text_buf.len() {
+        let v: view str = tree.text_buf[s..e]
+        v.to_owned()
+    } else {
+        ""
+    }
+}
+
+pub fn DomTree.node_has_text(tree: DomTree, node_id: u32) -> bool {
+    let idx = node_id.to_u64()
+    idx < tree.nodes.len()
+        && (tree.nodes[idx].kind == NodeKind.Text || tree.nodes[idx].kind == NodeKind.Comment)
+        && tree.nodes[idx].data_len > 0
+}
+
+pub fn DomTree.attr_name(tree: DomTree, attr_idx: u64) -> str {
+    if attr_idx >= tree.attrs.len() {
+        return ""
+    }
+    let nid = tree.attrs[attr_idx].name_id.to_u64()
+    if nid < tree.tag_pool.len() {
+        tree.tag_pool[nid].clone()
+    } else {
+        ""
+    }
+}
+
+pub fn DomTree.attr_value(tree: DomTree, attr_idx: u64) -> str {
+    if attr_idx >= tree.attrs.len() {
+        return ""
+    }
+    let a = tree.attrs[attr_idx]
+    if a.val_len == 0 {
+        return ""
+    }
+    let vs = a.val_start.to_u64()
+    let ve = vs + a.val_len.to_u64()
+    if ve <= tree.text_buf.len() {
+        let v: view str = tree.text_buf[vs..ve]
+        v.to_owned()
+    } else {
+        ""
+    }
+}
+
+pub fn DomTree.node_get_attr(tree: DomTree, node_id: u32, name: str) -> Option<str> {
+    let idx = node_id.to_u64()
+    if idx >= tree.nodes.len() || tree.nodes[idx].kind != NodeKind.Element {
+        return .None
+    }
+    let start = tree.nodes[idx].data_start.to_u64()
+    let end = start + tree.nodes[idx].data_len.to_u64()
+    let i = start
+    while i < end && i < tree.attrs.len() {
+        let a = tree.attrs[i]
+        let nid = a.name_id.to_u64()
+        if nid < tree.tag_pool.len() && tree.tag_pool[nid] == name {
+            if a.val_len == 0 {
+                return .Some("")
+            }
+            let vs = a.val_start.to_u64()
+            let ve = vs + a.val_len.to_u64()
+            if ve <= tree.text_buf.len() {
+                let v: view str = tree.text_buf[vs..ve]
+                return .Some(v.to_owned())
+            }
+            return .Some("")
         }
+        i += 1
     }
     .None
 }
 
-pub fn DomNode.has_attr(node: DomNode, name: str) -> bool {
-    for attr in node.attrs {
-        if attr.name == name {
+pub fn DomTree.node_has_attr(tree: DomTree, node_id: u32, name: str) -> bool {
+    let idx = node_id.to_u64()
+    if idx >= tree.nodes.len() || tree.nodes[idx].kind != NodeKind.Element {
+        return false
+    }
+    let start = tree.nodes[idx].data_start.to_u64()
+    let end = start + tree.nodes[idx].data_len.to_u64()
+    let i = start
+    while i < end && i < tree.attrs.len() {
+        let nid = tree.attrs[i].name_id.to_u64()
+        if nid < tree.tag_pool.len() && tree.tag_pool[nid] == name {
             return true
         }
+        i += 1
     }
     false
+}
+
+pub fn DomTree.node_parent(tree: DomTree, node_id: u32) -> Option<u32> {
+    let idx = node_id.to_u64()
+    if idx >= tree.nodes.len() {
+        return .None
+    }
+    let p = tree.nodes[idx].parent
+    if p == DOM_NONE { .None } else { .Some(p) }
+}
+
+pub fn DomTree.first_child(tree: DomTree, node_id: u32) -> u32 {
+    let idx = node_id.to_u64()
+    if idx < tree.nodes.len() { tree.nodes[idx].first_child } else { DOM_NONE }
+}
+
+pub fn DomTree.next_sibling(tree: DomTree, node_id: u32) -> u32 {
+    let idx = node_id.to_u64()
+    if idx < tree.nodes.len() { tree.nodes[idx].next_sibling } else { DOM_NONE }
+}
+
+pub fn DomTree.child_count(tree: DomTree, node_id: u32) -> u64 {
+    let c: u64 = 0
+    let cur = tree.first_child(node_id)
+    while cur != DOM_NONE {
+        c += 1
+        cur = tree.nodes[cur.to_u64()].next_sibling
+    }
+    c
+}
+
+pub fn DomTree.node_children(tree: DomTree, node_id: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let cur = tree.first_child(node_id)
+    while cur != DOM_NONE {
+        out.push(cur)
+        cur = tree.nodes[cur.to_u64()].next_sibling
+    }
+    out
 }
 
 // ============================================================================
@@ -1118,7 +1276,6 @@ pub struct ComputedStyle {
 
     pub content: Vec<ContentToken>
     pub has_content: bool
-    pub custom_props: Map<str, str>
 
     // Wave 2 HTML5 + CSS3 conformance fields
     pub float: FloatKind
@@ -1207,7 +1364,7 @@ pub fn ComputedStyle.default() -> ComputedStyle {
         transforms: []
 
         color: Color.black()
-        font_family: ["sans-serif"]
+        font_family: []
         font_size: 12.0
         font_weight: 400
         font_style: FontStyle.Normal
@@ -1260,7 +1417,6 @@ pub fn ComputedStyle.default() -> ComputedStyle {
 
         content: []
         has_content: false
-        custom_props: Map.new<str, str>()
 
         float: FloatKind.None
         clear: ClearKind.None
@@ -1311,6 +1467,482 @@ pub fn ComputedStyle.resolved_line_height(s: ComputedStyle) -> f64 {
     } else {
         s.line_height
     }
+}
+
+// ============================================================================
+// StylePool — Structural Deduplication of ComputedStyle (u32 Style IDs)
+// ============================================================================
+
+pub const STYLE_NONE: u32 = 0xFFFF_FFFFu32
+
+@overflow(wrap)
+priv fn fnv_mix_u64(h: u64, v: u64) -> u64 {
+    (h ^ v) * 0x100000001B3u64
+}
+
+@overflow(wrap)
+priv fn fnv_mix_f64(h: u64, v: f64) -> u64 {
+    let clamped = if std.f64.is_nan(v) || std.f64.is_infinite(v) { 0.0 } else { std.f64.clamp(v, -1.0e9, 1.0e9) }
+    let q = (clamped * 1024.0).to_i64().to_u64()
+    fnv_mix_u64(h, q)
+}
+
+@overflow(wrap)
+priv fn fnv_mix_color(h: u64, c: Color) -> u64 {
+    let packed = (c.r.to_u64() << 24) | (c.g.to_u64() << 16) | (c.b.to_u64() << 8) | c.a.to_u64()
+    fnv_mix_u64(h, packed)
+}
+
+priv fn fnv_mix_len(h: u64, l: Length) -> u64 {
+    let k: u64 = match l.kind {
+        LengthKind.Auto => 0
+        LengthKind.Pt => 1
+        LengthKind.Percent => 2
+        LengthKind.Calc => 3
+        LengthKind.None => 4
+    }
+    let h1 = fnv_mix_u64(h, k)
+    let h2 = fnv_mix_f64(h1, l.value)
+    fnv_mix_f64(h2, l.pct)
+}
+
+@overflow(wrap)
+priv fn fnv_mix_str(h: u64, s: str) -> u64 {
+    let out = fnv_mix_u64(h, s.len())
+    let limit = if s.len() < 32 { s.len() } else { 32 }
+    for i in 0..limit {
+        out = fnv_mix_u64(out, s.byte(i).to_u64())
+    }
+    out
+}
+
+priv fn len_eq(a: Length, b: Length) -> bool {
+    a.kind == b.kind && a.value == b.value && a.pct == b.pct
+}
+
+priv fn border_side_eq(a: BorderSide, b: BorderSide) -> bool {
+    a.width == b.width && a.style == b.style && a.color == b.color
+}
+
+priv fn outline_side_eq(a: OutlineSide, b: OutlineSide) -> bool {
+    a.width == b.width && a.style == b.style && a.color == b.color
+}
+
+priv fn corner_radii_eq(a: CornerRadii, b: CornerRadii) -> bool {
+    a.tl == b.tl && a.tr == b.tr && a.br == b.br && a.bl == b.bl
+        && a.tl_y == b.tl_y && a.tr_y == b.tr_y && a.br_y == b.br_y && a.bl_y == b.bl_y
+        && a.pct_mask == b.pct_mask
+}
+
+priv fn stops_eq(a: [GradientStop], b: [GradientStop]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].offset != b[i].offset || a[i].color != b[i].color {
+            return false
+        }
+    }
+    true
+}
+
+priv fn opt_lin_grad_eq(a: Option<LinearGradient>, b: Option<LinearGradient>) -> bool {
+    match a {
+        .None => b.is_none()
+        .Some(ga) => match b {
+            .None => false
+            .Some(gb) => ga.angle_deg == gb.angle_deg
+                && ga.repeating == gb.repeating
+                && ga.corner_dir == gb.corner_dir
+                && stops_eq(ga.stops.view_of(), gb.stops.view_of())
+        }
+    }
+}
+
+priv fn opt_rad_grad_eq(a: Option<RadialGradient>, b: Option<RadialGradient>) -> bool {
+    match a {
+        .None => b.is_none()
+        .Some(ga) => match b {
+            .None => false
+            .Some(gb) => ga.cx == gb.cx && ga.cy == gb.cy && ga.rx == gb.rx && ga.ry == gb.ry
+                && ga.fx == gb.fx && ga.fy == gb.fy && ga.r0 == gb.r0
+                && ga.is_pct == gb.is_pct && ga.repeating == gb.repeating
+                && stops_eq(ga.stops.view_of(), gb.stops.view_of())
+        }
+    }
+}
+
+priv fn shadows_eq(a: [BoxShadow], b: [BoxShadow]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].offset_x != b[i].offset_x || a[i].offset_y != b[i].offset_y
+            || a[i].blur != b[i].blur || a[i].spread != b[i].spread
+            || a[i].color != b[i].color || a[i].inset != b[i].inset
+        {
+            return false
+        }
+    }
+    true
+}
+
+priv fn transform_op_eq(a: TransformOp, b: TransformOp) -> bool {
+    match a {
+        TransformOp.Translate { x, y, x_pct, y_pct } => match b {
+            TransformOp.Translate { x: bx, y: by, x_pct: bxp, y_pct: byp } =>
+                x == bx && y == by && x_pct == bxp && y_pct == byp
+            _ => false
+        }
+        TransformOp.Scale { x, y } => match b {
+            TransformOp.Scale { x: bx, y: by } => x == bx && y == by
+            _ => false
+        }
+        TransformOp.Rotate { deg } => match b {
+            TransformOp.Rotate { deg: bd } => deg == bd
+            _ => false
+        }
+        TransformOp.SkewX { deg } => match b {
+            TransformOp.SkewX { deg: bd } => deg == bd
+            _ => false
+        }
+        TransformOp.SkewY { deg } => match b {
+            TransformOp.SkewY { deg: bd } => deg == bd
+            _ => false
+        }
+        TransformOp.Matrix { m } => match b {
+            TransformOp.Matrix { m: bm } =>
+                m.a == bm.a && m.b == bm.b && m.c == bm.c && m.d == bm.d && m.e == bm.e && m.f == bm.f
+            _ => false
+        }
+    }
+}
+
+priv fn transforms_eq(a: [TransformOp], b: [TransformOp]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if !transform_op_eq(a[i], b[i]) { return false }
+    }
+    true
+}
+
+priv fn str_vec_eq(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn grid_tracks_eq(a: [GridTrackSize], b: [GridTrackSize]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].kind != b[i].kind || a[i].value != b[i].value
+            || a[i].min_pt != b[i].min_pt || a[i].max_val != b[i].max_val
+            || a[i].max_is_fr != b[i].max_is_fr
+            || a[i].repeat_auto_fill != b[i].repeat_auto_fill
+            || a[i].repeat_auto_fit != b[i].repeat_auto_fit
+            || a[i].min_is_pct != b[i].min_is_pct || a[i].max_is_pct != b[i].max_is_pct
+        {
+            return false
+        }
+    }
+    true
+}
+
+priv fn content_tok_eq(a: ContentToken, b: ContentToken) -> bool {
+    match a {
+        ContentToken.Text { value } => match b {
+            ContentToken.Text { value: bv } => value == bv
+            _ => false
+        }
+        ContentToken.CounterPage => match b { ContentToken.CounterPage => true, _ => false }
+        ContentToken.CounterPages => match b { ContentToken.CounterPages => true, _ => false }
+        ContentToken.Attr { name } => match b {
+            ContentToken.Attr { name: bn } => name == bn
+            _ => false
+        }
+        ContentToken.StringRef { name, policy } => match b {
+            ContentToken.StringRef { name: bn, policy: bp } => name == bn && policy == bp
+            _ => false
+        }
+        ContentToken.Counter { name, style } => match b {
+            ContentToken.Counter { name: bn, style: bs } => name == bn && style == bs
+            _ => false
+        }
+        ContentToken.Counters { name, separator, style } => match b {
+            ContentToken.Counters { name: bn, separator: bsep, style: bs } =>
+                name == bn && separator == bsep && style == bs
+            _ => false
+        }
+    }
+}
+
+priv fn content_vec_eq(a: [ContentToken], b: [ContentToken]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if !content_tok_eq(a[i], b[i]) { return false }
+    }
+    true
+}
+
+priv fn clip_path_eq(a: ClipPathSpec, b: ClipPathSpec) -> bool {
+    match a {
+        ClipPathSpec.None => match b { ClipPathSpec.None => true, _ => false }
+        ClipPathSpec.Inset { top, right, bottom, left, radii } => match b {
+            ClipPathSpec.Inset { top: bt, right: br, bottom: bb, left: bl, radii: brd } =>
+                len_eq(top, bt) && len_eq(right, br) && len_eq(bottom, bb) && len_eq(left, bl)
+                    && corner_radii_eq(radii, brd)
+            _ => false
+        }
+        ClipPathSpec.Circle { radius, cx, cy } => match b {
+            ClipPathSpec.Circle { radius: br, cx: bcx, cy: bcy } =>
+                len_eq(radius, br) && len_eq(cx, bcx) && len_eq(cy, bcy)
+            _ => false
+        }
+        ClipPathSpec.Ellipse { rx, ry, cx, cy } => match b {
+            ClipPathSpec.Ellipse { rx: brx, ry: bry, cx: bcx, cy: bcy } =>
+                len_eq(rx, brx) && len_eq(ry, bry) && len_eq(cx, bcx) && len_eq(cy, bcy)
+            _ => false
+        }
+        ClipPathSpec.Polygon { points, fill_rule } => match b {
+            ClipPathSpec.Polygon { points: bp, fill_rule: bf } => {
+                if fill_rule != bf || points.len() != bp.len() { return false }
+                for i in 0..points.len() {
+                    if !len_eq(points[i].x, bp[i].x) || !len_eq(points[i].y, bp[i].y) {
+                        return false
+                    }
+                }
+                true
+            }
+            _ => false
+        }
+    }
+}
+
+priv fn counter_ops_eq(a: [CounterOp], b: [CounterOp]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].name != b[i].name || a[i].value != b[i].value { return false }
+    }
+    true
+}
+
+priv fn string_sets_eq(a: [StringSetOp], b: [StringSetOp]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].name != b[i].name || !content_vec_eq(a[i].content.view_of(), b[i].content.view_of()) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn grid_areas_eq(a: [Vec<str>], b: [Vec<str>]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if !str_vec_eq(a[i].view_of(), b[i].view_of()) { return false }
+    }
+    true
+}
+
+pub fn computed_style_eq(a: ComputedStyle, b: ComputedStyle) -> bool {
+    if a.display != b.display || a.position != b.position || a.box_sizing != b.box_sizing
+        || a.overflow != b.overflow || a.visibility != b.visibility
+        || a.z_index != b.z_index || a.opacity != b.opacity
+        || a.color != b.color || a.background_color != b.background_color
+        || a.font_size != b.font_size || a.font_weight != b.font_weight || a.font_style != b.font_style
+        || a.text_align != b.text_align || a.vertical_align != b.vertical_align
+    {
+        return false
+    }
+    if !len_eq(a.width, b.width) || !len_eq(a.height, b.height)
+        || !len_eq(a.min_width, b.min_width) || !len_eq(a.max_width, b.max_width)
+        || !len_eq(a.min_height, b.min_height) || !len_eq(a.max_height, b.max_height)
+        || !len_eq(a.top, b.top) || !len_eq(a.right, b.right)
+        || !len_eq(a.bottom, b.bottom) || !len_eq(a.left, b.left)
+    {
+        return false
+    }
+    if !len_eq(a.margin_top, b.margin_top) || !len_eq(a.margin_right, b.margin_right)
+        || !len_eq(a.margin_bottom, b.margin_bottom) || !len_eq(a.margin_left, b.margin_left)
+        || !len_eq(a.padding_top, b.padding_top) || !len_eq(a.padding_right, b.padding_right)
+        || !len_eq(a.padding_bottom, b.padding_bottom) || !len_eq(a.padding_left, b.padding_left)
+    {
+        return false
+    }
+    if !border_side_eq(a.border_top, b.border_top) || !border_side_eq(a.border_right, b.border_right)
+        || !border_side_eq(a.border_bottom, b.border_bottom) || !border_side_eq(a.border_left, b.border_left)
+        || !corner_radii_eq(a.border_radius, b.border_radius)
+    {
+        return false
+    }
+    if a.line_height != b.line_height || a.line_height_is_mult != b.line_height_is_mult
+        || a.line_height_is_normal != b.line_height_is_normal
+        || a.letter_spacing != b.letter_spacing || a.word_spacing != b.word_spacing
+        || a.text_transform != b.text_transform || a.text_indent != b.text_indent
+        || a.text_indent_pct != b.text_indent_pct || a.white_space != b.white_space
+        || a.text_underline != b.text_underline || a.text_line_through != b.text_line_through
+        || a.text_overline != b.text_overline || a.word_break_all != b.word_break_all
+        || a.overflow_wrap_break != b.overflow_wrap_break
+        || a.list_style_type != b.list_style_type || a.list_style_inside != b.list_style_inside
+    {
+        return false
+    }
+    if a.flex_direction != b.flex_direction || a.flex_wrap != b.flex_wrap
+        || a.justify_content != b.justify_content || a.align_items != b.align_items
+        || a.align_self != b.align_self || a.flex_grow != b.flex_grow || a.flex_shrink != b.flex_shrink
+        || !len_eq(a.flex_basis, b.flex_basis) || a.order != b.order
+        || a.row_gap != b.row_gap || a.column_gap != b.column_gap
+        || a.grid_column != b.grid_column || a.grid_row != b.grid_row
+    {
+        return false
+    }
+    if a.border_collapse != b.border_collapse || a.border_spacing_h != b.border_spacing_h
+        || a.border_spacing_v != b.border_spacing_v || a.table_layout != b.table_layout
+        || a.break_before != b.break_before || a.break_after != b.break_after
+        || a.break_inside != b.break_inside || a.orphans != b.orphans || a.widows != b.widows
+        || a.has_content != b.has_content
+    {
+        return false
+    }
+    if a.float != b.float || a.clear != b.clear
+        || !outline_side_eq(a.outline, b.outline) || a.outline_offset != b.outline_offset
+        || a.aspect_ratio != b.aspect_ratio || a.object_fit != b.object_fit
+        || !len_eq(a.object_position.x, b.object_position.x) || !len_eq(a.object_position.y, b.object_position.y)
+        || !len_eq(a.transform_origin.x, b.transform_origin.x) || !len_eq(a.transform_origin.y, b.transform_origin.y)
+        || a.align_content != b.align_content || a.justify_items != b.justify_items
+        || a.justify_self != b.justify_self || a.grid_auto_flow != b.grid_auto_flow
+        || a.caption_side != b.caption_side || a.column_count != b.column_count
+        || !len_eq(a.column_width, b.column_width) || !border_side_eq(a.column_rule, b.column_rule)
+        || a.text_overflow != b.text_overflow || a.text_align_last != b.text_align_last
+        || a.text_decoration_color != b.text_decoration_color
+        || a.text_decoration_style != b.text_decoration_style
+        || a.text_decoration_thickness != b.text_decoration_thickness
+        || a.font_variant != b.font_variant || a.direction != b.direction
+        || a.background_size.kind != b.background_size.kind
+        || !len_eq(a.background_size.width, b.background_size.width)
+        || !len_eq(a.background_size.height, b.background_size.height)
+        || !len_eq(a.background_position.x, b.background_position.x)
+        || !len_eq(a.background_position.y, b.background_position.y)
+        || a.background_repeat != b.background_repeat
+        || !len_eq(a.vertical_align_offset, b.vertical_align_offset)
+    {
+        return false
+    }
+    if a.grid_area != b.grid_area || a.lang != b.lang || a.page_name != b.page_name
+        || a.background_image_url != b.background_image_url
+    {
+        return false
+    }
+    str_vec_eq(a.font_family.view_of(), b.font_family.view_of())
+        && opt_lin_grad_eq(a.background_gradient, b.background_gradient)
+        && opt_rad_grad_eq(a.background_radial_gradient, b.background_radial_gradient)
+        && shadows_eq(a.box_shadows.view_of(), b.box_shadows.view_of())
+        && transforms_eq(a.transforms.view_of(), b.transforms.view_of())
+        && grid_tracks_eq(a.grid_template_columns.view_of(), b.grid_template_columns.view_of())
+        && grid_tracks_eq(a.grid_template_rows.view_of(), b.grid_template_rows.view_of())
+        && grid_areas_eq(a.grid_template_areas.view_of(), b.grid_template_areas.view_of())
+        && grid_tracks_eq(a.grid_auto_rows.view_of(), b.grid_auto_rows.view_of())
+        && grid_tracks_eq(a.grid_auto_columns.view_of(), b.grid_auto_columns.view_of())
+        && content_vec_eq(a.content.view_of(), b.content.view_of())
+        && clip_path_eq(a.clip_path, b.clip_path)
+        && string_sets_eq(a.string_set.view_of(), b.string_set.view_of())
+        && counter_ops_eq(a.counter_reset.view_of(), b.counter_reset.view_of())
+        && counter_ops_eq(a.counter_increment.view_of(), b.counter_increment.view_of())
+}
+
+priv fn computed_style_hash(s: ComputedStyle) -> u64 {
+    let h: u64 = 0xCBF29CE484222325u64
+    let disp_u: u64 = match s.display {
+        Display.Block => 1, Display.FlowRoot => 2, Display.Inline => 3, Display.InlineBlock => 4
+        Display.Flex => 5, Display.InlineFlex => 6, Display.Grid => 7, Display.InlineGrid => 8
+        Display.Table => 9, Display.TableRowGroup => 10, Display.TableHeaderGroup => 11
+        Display.TableFooterGroup => 12, Display.TableRow => 13, Display.TableCell => 14
+        Display.TableColumn => 15, Display.TableColumnGroup => 16, Display.TableCaption => 17
+        Display.ListItem => 18, Display.None => 19
+    }
+    h = fnv_mix_u64(h, disp_u)
+    h = fnv_mix_color(h, s.color)
+    h = fnv_mix_color(h, s.background_color)
+    h = fnv_mix_f64(h, s.font_size)
+    h = fnv_mix_u64(h, s.font_weight.to_u64())
+    h = fnv_mix_f64(h, s.line_height)
+    let ta_u: u64 = match s.text_align {
+        TextAlign.Left => 0, TextAlign.Center => 1, TextAlign.Right => 2, TextAlign.Justify => 3
+    }
+    h = fnv_mix_u64(h, ta_u)
+    h = fnv_mix_len(h, s.width)
+    h = fnv_mix_len(h, s.height)
+    h = fnv_mix_len(h, s.margin_top)
+    h = fnv_mix_len(h, s.margin_bottom)
+    h = fnv_mix_len(h, s.padding_top)
+    h = fnv_mix_len(h, s.padding_left)
+    h = fnv_mix_f64(h, s.border_top.width)
+    h = fnv_mix_color(h, s.border_top.color)
+    h = fnv_mix_f64(h, s.border_bottom.width)
+    h = fnv_mix_color(h, s.border_bottom.color)
+    h = fnv_mix_f64(h, s.border_left.width)
+    h = fnv_mix_f64(h, s.border_right.width)
+    h = fnv_mix_f64(h, s.border_radius.tl)
+    h = fnv_mix_f64(h, s.opacity)
+    h = fnv_mix_u64(h, s.font_family.len())
+    if !s.font_family.is_empty() {
+        h = fnv_mix_str(h, s.font_family[0])
+    }
+    h = fnv_mix_u64(h, if s.has_content { 1 } else { 0 })
+    h = fnv_mix_u64(h, s.content.len())
+    h = fnv_mix_u64(h, s.box_shadows.len())
+    h = fnv_mix_u64(h, s.transforms.len())
+    h = fnv_mix_u64(h, s.grid_template_columns.len())
+    h = fnv_mix_str(h, s.page_name)
+    h
+}
+
+pub struct StylePool {
+    pub styles: Vec<ComputedStyle>
+    pub minimal_line_style_id: u32
+    priv buckets: Map<u64, Vec<u32>>
+}
+
+pub fn StylePool.new() -> StylePool {
+    let pool = StylePool {
+        styles: []
+        minimal_line_style_id: 1u32
+        buckets: Map.new<u64, Vec<u32>>()
+    }
+    let _ = pool.intern(ComputedStyle.default())
+    let min_line = ComputedStyle.default()
+    min_line.display = Display.Block
+    pool.minimal_line_style_id = pool.intern(move min_line)
+    pool
+}
+
+pub fn StylePool.get(pool: StylePool, id: u32) -> ComputedStyle {
+    let idx = id.to_u64()
+    if idx < pool.styles.len() {
+        pool.styles[idx].clone()
+    } else {
+        ComputedStyle.default()
+    }
+}
+
+pub fn StylePool.intern(mut pool: StylePool, move s: ComputedStyle) -> u32 {
+    let h = computed_style_hash(s)
+    if pool.buckets.get_view(h) is .Some(bkt) {
+        for i in 0..bkt.len() {
+            let sid = bkt[i]
+            if computed_style_eq(pool.styles[sid.to_u64()], s) {
+                return sid
+            }
+        }
+        let new_id = pool.styles.len().to_u32()
+        pool.styles.push(move s)
+        let updated = bkt.to_owned()
+        updated.push(new_id)
+        pool.buckets.insert(h, updated)
+        return new_id
+    }
+    let new_id = pool.styles.len().to_u32()
+    pool.styles.push(move s)
+    pool.buckets.insert(h, [new_id])
+    new_id
 }
 
 // ============================================================================
@@ -1469,6 +2101,8 @@ pub struct TextRun {
     pub width: f64
     pub kerns: Vec<f64> = []
     pub snap_y: bool = true
+    pub actual_text: bool = false
+    pub y_offsets: Vec<f32> = []
 }
 
 // ============================================================================
@@ -1609,26 +2243,628 @@ pub enum DrawCommand {
     DrawImage { image_id: u32, rect: Rect }
 }
 
-pub struct LayoutBox {
-    pub node_id: Option<u32>
-    pub kind: BoxKind
-    pub rect: Rect
-    pub content_rect: Rect
+pub const BOX_EXTRA_NONE: u32 = 0xFFFF_FFFFu32
+pub const COMPACT_RUN_FLAG_SNAP_Y: u16 = 1u16
+pub const COMPACT_RUN_FLAG_ACTUAL_TEXT: u16 = 2u16
+pub const COMPACT_RUN_FLAG_HAS_Y_OFF: u16 = 4u16
+pub const TEXT_KERN_NONE: u32 = 0xFFFF_FFFFu32
+
+const TEXT_RUN_CHUNK_SHIFT: u64 = 9u64
+const TEXT_RUN_CHUNK_SIZE: u64 = 512u64
+const TEXT_RUN_CHUNK_MASK: u64 = 511u64
+const TEXT_GID_CHUNK_SHIFT: u64 = 13u64
+const TEXT_GID_CHUNK_SIZE: u64 = 8192u64
+const TEXT_GID_CHUNK_MASK: u64 = 8191u64
+const TEXT_KERN_CHUNK_SHIFT: u64 = 11u64
+const TEXT_KERN_CHUNK_SIZE: u64 = 2048u64
+const TEXT_KERN_CHUNK_MASK: u64 = 2047u64
+
+pub struct BoxEdges {
     pub margin: EdgeValues
     pub padding: EdgeValues
     pub border: EdgeValues
-    pub style: ComputedStyle
-    pub text_runs: Vec<TextRun>
+}
+
+pub fn BoxEdges.zero() -> BoxEdges {
+    BoxEdges {
+        margin: EdgeValues.zero()
+        padding: EdgeValues.zero()
+        border: EdgeValues.zero()
+    }
+}
+
+priv fn edge_vals_eq(a: EdgeValues, b: EdgeValues) -> bool {
+    a.top == b.top && a.right == b.right && a.bottom == b.bottom && a.left == b.left
+}
+
+priv fn box_edges_eq(a: BoxEdges, b: BoxEdges) -> bool {
+    edge_vals_eq(a.margin, b.margin)
+        && edge_vals_eq(a.padding, b.padding)
+        && edge_vals_eq(a.border, b.border)
+}
+
+priv fn box_edges_hash(e: BoxEdges) -> u64 {
+    let h: u64 = 0xCBF29CE484222325u64
+    h = fnv_mix_f64(h, e.margin.top)
+    h = fnv_mix_f64(h, e.margin.right)
+    h = fnv_mix_f64(h, e.margin.bottom)
+    h = fnv_mix_f64(h, e.margin.left)
+    h = fnv_mix_f64(h, e.padding.top)
+    h = fnv_mix_f64(h, e.padding.right)
+    h = fnv_mix_f64(h, e.padding.bottom)
+    h = fnv_mix_f64(h, e.padding.left)
+    h = fnv_mix_f64(h, e.border.top)
+    h = fnv_mix_f64(h, e.border.right)
+    h = fnv_mix_f64(h, e.border.bottom)
+    h = fnv_mix_f64(h, e.border.left)
+    h
+}
+
+pub struct EdgePool {
+    pub edges: Vec<BoxEdges>
+    priv buckets: Map<u64, Vec<u32>>
+}
+
+pub fn EdgePool.new() -> EdgePool {
+    let p = EdgePool {
+        edges: []
+        buckets: Map.new<u64, Vec<u32>>()
+    }
+    let _ = p.intern(BoxEdges.zero())
+    p
+}
+
+pub fn EdgePool.get(pool: EdgePool, id: u32) -> BoxEdges {
+    let idx = id.to_u64()
+    if idx < pool.edges.len() { pool.edges[idx].clone() } else { BoxEdges.zero() }
+}
+
+pub fn EdgePool.intern(mut pool: EdgePool, e: BoxEdges) -> u32 {
+    if e.margin.top == 0.0 && e.margin.right == 0.0 && e.margin.bottom == 0.0 && e.margin.left == 0.0
+        && e.padding.top == 0.0 && e.padding.right == 0.0 && e.padding.bottom == 0.0 && e.padding.left == 0.0
+        && e.border.top == 0.0 && e.border.right == 0.0 && e.border.bottom == 0.0 && e.border.left == 0.0
+        && !pool.edges.is_empty()
+    {
+        return 0u32
+    }
+    let h = box_edges_hash(e)
+    if pool.buckets.get_view(h) is .Some(bkt) {
+        for i in 0..bkt.len() {
+            let eid = bkt[i]
+            if box_edges_eq(pool.edges[eid.to_u64()], e) {
+                return eid
+            }
+        }
+        let new_id = pool.edges.len().to_u32()
+        pool.edges.push(e.clone())
+        let updated = bkt.to_owned()
+        updated.push(new_id)
+        pool.buckets.insert(h, updated)
+        return new_id
+    }
+    let new_id = pool.edges.len().to_u32()
+    pool.edges.push(e.clone())
+    pool.buckets.insert(h, [new_id])
+    new_id
+}
+
+@derive(Copy)
+pub struct TextSpacing {
+    pub letter_spacing: f64
+    pub word_spacing: f64
+}
+
+// Interned per-run visual style (~10 unique entries per document!)
+@derive(Copy)
+pub struct RunStyle {
+    pub font_size: f32
+    pub color: Color
+    pub font_id: u16
+    pub spacing_idx: u16
+    pub flags: u16
+}
+
+// 32-byte zero-padding compact text run (down from 40 B -> 32 B!)
+@derive(Copy)
+pub struct CompactTextRun {
+    pub y: f64
+    pub x: f32
+    pub width: f32
+    pub gid_start: u32
+    pub kern_start: u32
+    pub gid_len: u16
+    pub run_style_idx: u16
+}
+
+// Chunked zero-doubling text run arena (512-run / 8,192-GID / 2,048-kern slabs + interned RunStyle + sparse text/y_offset)
+pub struct TextRunPool {
+    pub run_chunks: Vec<Vec<CompactTextRun>>
+    pub run_count: u64
+    pub gid_chunks: Vec<Vec<u16>>
+    pub gid_count: u64
+    pub kern_chunks: Vec<Vec<f32>>
+    pub kern_count: u64
+    pub text_bytes: Vec<u8>
+    pub text_spans: Vec<(u32, u32, u16)>
+    pub mark_y_offsets: Vec<f32>
+    pub mark_y_spans: Vec<(u32, u32, u16)>
+    pub spacings: Vec<TextSpacing>
+    pub run_styles: Vec<RunStyle>
+    pub retain_all_text: bool
+}
+
+pub fn TextRunPool.new() -> TextRunPool {
+    TextRunPool {
+        run_chunks: []
+        run_count: 0u64
+        gid_chunks: []
+        gid_count: 0u64
+        kern_chunks: []
+        kern_count: 0u64
+        text_bytes: []
+        text_spans: []
+        mark_y_offsets: []
+        mark_y_spans: []
+        spacings: [TextSpacing { letter_spacing: 0.0, word_spacing: 0.0 }]
+        run_styles: []
+        retain_all_text: false
+    }
+}
+
+pub fn TextRunPool.intern_run_style(
+    mut pool: TextRunPool,
+    font_size: f32,
+    color: Color,
+    font_id: u16,
+    spacing_idx: u16,
+    flags: u16,
+) -> u16 {
+    let n = pool.run_styles.len()
+    for i in 0..n {
+        let s = pool.run_styles[i]
+        if s.font_id == font_id
+            && s.font_size == font_size
+            && s.color == color
+            && s.spacing_idx == spacing_idx
+            && s.flags == flags
+        {
+            return i.to_u16()
+        }
+    }
+    if n >= 65535 {
+        return 0u16
+    }
+    pool.run_styles.push(RunStyle { font_size, color, font_id, spacing_idx, flags })
+    n.to_u16()
+}
+
+pub fn TextRunPool.get_run_style(pool: TextRunPool, idx: u16) -> RunStyle {
+    if idx.to_u64() < pool.run_styles.len() {
+        pool.run_styles[idx.to_u64()]
+    } else {
+        RunStyle { font_size: 12.0f32, color: Color.black(), font_id: 0u16, spacing_idx: 0u16, flags: 0u16 }
+    }
+}
+
+pub fn TextRunPool.len(pool: TextRunPool) -> u64 {
+    pool.run_count
+}
+
+pub fn TextRunPool.get(pool: TextRunPool, idx: u64) -> CompactTextRun {
+    pool.run_chunks[idx >> TEXT_RUN_CHUNK_SHIFT][idx & TEXT_RUN_CHUNK_MASK]
+}
+
+pub fn TextRunPool.run_y(pool: TextRunPool, idx: u64) -> f64 {
+    if idx < pool.run_count {
+        pool.run_chunks[idx >> TEXT_RUN_CHUNK_SHIFT][idx & TEXT_RUN_CHUNK_MASK].y
+    } else {
+        0.0
+    }
+}
+
+pub fn TextRunPool.run_width(pool: TextRunPool, idx: u64) -> f64 {
+    if idx < pool.run_count {
+        pool.run_chunks[idx >> TEXT_RUN_CHUNK_SHIFT][idx & TEXT_RUN_CHUNK_MASK].width.to_f64()
+    } else {
+        0.0
+    }
+}
+
+pub fn TextRunPool.gid_at(pool: TextRunPool, idx: u64) -> u16 {
+    pool.gid_chunks[idx >> TEXT_GID_CHUNK_SHIFT][idx & TEXT_GID_CHUNK_MASK]
+}
+
+pub fn TextRunPool.push_gid(mut pool: TextRunPool, g: u16) {
+    let ci = pool.gid_count >> TEXT_GID_CHUNK_SHIFT
+    if ci >= pool.gid_chunks.len() {
+        let cap = if pool.gid_chunks.is_empty() { 256u64 } else { TEXT_GID_CHUNK_SIZE }
+        pool.gid_chunks.push(Vec.with_capacity<u16>(cap))
+    }
+    pool.gid_chunks[ci].push(g)
+    pool.gid_count += 1
+}
+
+pub fn TextRunPool.kern_at(pool: TextRunPool, idx: u64) -> f32 {
+    pool.kern_chunks[idx >> TEXT_KERN_CHUNK_SHIFT][idx & TEXT_KERN_CHUNK_MASK]
+}
+
+pub fn TextRunPool.push_kern(mut pool: TextRunPool, k: f32) {
+    let ci = pool.kern_count >> TEXT_KERN_CHUNK_SHIFT
+    if ci >= pool.kern_chunks.len() {
+        let cap = if pool.kern_chunks.is_empty() { 256u64 } else { TEXT_KERN_CHUNK_SIZE }
+        pool.kern_chunks.push(Vec.with_capacity<f32>(cap))
+    }
+    pool.kern_chunks[ci].push(k)
+    pool.kern_count += 1
+}
+
+pub fn TextRunPool.set_kern(mut pool: TextRunPool, idx: u64, k: f32) {
+    pool.kern_chunks[idx >> TEXT_KERN_CHUNK_SHIFT][idx & TEXT_KERN_CHUNK_MASK] = k
+}
+
+pub fn TextRunPool.push_compact(mut pool: TextRunPool, r: CompactTextRun) -> u32 {
+    let idx = pool.run_count.to_u32()
+    let ci = pool.run_count >> TEXT_RUN_CHUNK_SHIFT
+    if ci >= pool.run_chunks.len() {
+        let cap = if pool.run_chunks.is_empty() { 64u64 } else { TEXT_RUN_CHUNK_SIZE }
+        pool.run_chunks.push(Vec.with_capacity<CompactTextRun>(cap))
+    }
+    pool.run_chunks[ci].push(r)
+    pool.run_count += 1
+    idx
+}
+
+priv fn span_table_lookup(spans: [(u32, u32, u16)], run_idx: u32) -> Option<(u32, u16)> {
+    let lo: u64 = 0
+    let hi: u64 = spans.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let k = spans[mid].0
+        if run_idx < k {
+            hi = mid
+        } else if run_idx > k {
+            lo = mid + 1
+        } else {
+            return .Some((spans[mid].1, spans[mid].2))
+        }
+    }
+    .None
+}
+
+pub fn TextRunPool.truncate(mut pool: TextRunPool, new_len: u64) {
+    if new_len >= pool.run_count {
+        return
+    }
+    let keep_chunks = if new_len == 0 { 0u64 } else { ((new_len - 1) >> TEXT_RUN_CHUNK_SHIFT) + 1 }
+    pool.run_chunks.truncate(keep_chunks)
+    if keep_chunks > 0 {
+        let rem = new_len - ((keep_chunks - 1) << TEXT_RUN_CHUNK_SHIFT)
+        pool.run_chunks[keep_chunks - 1].truncate(rem)
+    }
+    pool.run_count = new_len
+    let nl32 = new_len.to_u32()
+    while !pool.text_spans.is_empty() && pool.text_spans[pool.text_spans.len() - 1].0 >= nl32 {
+        pool.text_spans.truncate(pool.text_spans.len() - 1)
+    }
+    while !pool.mark_y_spans.is_empty() && pool.mark_y_spans[pool.mark_y_spans.len() - 1].0 >= nl32 {
+        pool.mark_y_spans.truncate(pool.mark_y_spans.len() - 1)
+    }
+}
+
+@derive(Copy)
+pub struct TextRunPoolMark {
+    pub run_count: u64
+    pub gid_count: u64
+    pub kern_count: u64
+    pub text_bytes_len: u64
+    pub text_spans_len: u64
+    pub mark_y_offsets_len: u64
+    pub mark_y_spans_len: u64
+}
+
+pub fn TextRunPool.mark(pool: TextRunPool) -> TextRunPoolMark {
+    TextRunPoolMark {
+        run_count: pool.run_count
+        gid_count: pool.gid_count
+        kern_count: pool.kern_count
+        text_bytes_len: pool.text_bytes.len()
+        text_spans_len: pool.text_spans.len()
+        mark_y_offsets_len: pool.mark_y_offsets.len()
+        mark_y_spans_len: pool.mark_y_spans.len()
+    }
+}
+
+pub fn TextRunPool.rewind(mut pool: TextRunPool, m: TextRunPoolMark) {
+    if m.run_count < pool.run_count {
+        let keep_r = if m.run_count == 0 { 0u64 } else { ((m.run_count - 1) >> TEXT_RUN_CHUNK_SHIFT) + 1 }
+        if keep_r == 0 && !pool.run_chunks.is_empty() {
+            pool.run_chunks.truncate(1)
+            pool.run_chunks[0].truncate(0)
+        } else {
+            pool.run_chunks.truncate(keep_r)
+            if keep_r > 0 {
+                pool.run_chunks[keep_r - 1].truncate(m.run_count - ((keep_r - 1) << TEXT_RUN_CHUNK_SHIFT))
+            }
+        }
+        pool.run_count = m.run_count
+    }
+    if m.gid_count < pool.gid_count {
+        let keep_g = if m.gid_count == 0 { 0u64 } else { ((m.gid_count - 1) >> TEXT_GID_CHUNK_SHIFT) + 1 }
+        if keep_g == 0 && !pool.gid_chunks.is_empty() {
+            pool.gid_chunks.truncate(1)
+            pool.gid_chunks[0].truncate(0)
+        } else {
+            pool.gid_chunks.truncate(keep_g)
+            if keep_g > 0 {
+                pool.gid_chunks[keep_g - 1].truncate(m.gid_count - ((keep_g - 1) << TEXT_GID_CHUNK_SHIFT))
+            }
+        }
+        pool.gid_count = m.gid_count
+    }
+    if m.kern_count < pool.kern_count {
+        let keep_k = if m.kern_count == 0 { 0u64 } else { ((m.kern_count - 1) >> TEXT_KERN_CHUNK_SHIFT) + 1 }
+        if keep_k == 0 && !pool.kern_chunks.is_empty() {
+            pool.kern_chunks.truncate(1)
+            pool.kern_chunks[0].truncate(0)
+        } else {
+            pool.kern_chunks.truncate(keep_k)
+            if keep_k > 0 {
+                pool.kern_chunks[keep_k - 1].truncate(m.kern_count - ((keep_k - 1) << TEXT_KERN_CHUNK_SHIFT))
+            }
+        }
+        pool.kern_count = m.kern_count
+    }
+    if m.text_bytes_len < pool.text_bytes.len() {
+        pool.text_bytes.truncate(m.text_bytes_len)
+    }
+    if m.text_spans_len < pool.text_spans.len() {
+        pool.text_spans.truncate(m.text_spans_len)
+    }
+    if m.mark_y_offsets_len < pool.mark_y_offsets.len() {
+        pool.mark_y_offsets.truncate(m.mark_y_offsets_len)
+    }
+    if m.mark_y_spans_len < pool.mark_y_spans.len() {
+        pool.mark_y_spans.truncate(m.mark_y_spans_len)
+    }
+}
+
+pub fn TextRunPool.shift_run(mut pool: TextRunPool, idx: u64, dx: f64, dy: f64) {
+    if idx < pool.run_count {
+        let ci = idx >> TEXT_RUN_CHUNK_SHIFT
+        let slot = idx & TEXT_RUN_CHUNK_MASK
+        let r = pool.run_chunks[ci][slot]
+        pool.run_chunks[ci][slot].x = (r.x.to_f64() + dx).to_f32()
+        pool.run_chunks[ci][slot].y = r.y + dy
+    }
+}
+
+pub fn TextRunPool.clone_run(mut pool: TextRunPool, idx: u64) -> u32 {
+    let r = pool.get(idx)
+    let new_idx = pool.push_compact(r)
+    let old32 = idx.to_u32()
+    if !pool.text_spans.is_empty() {
+        if span_table_lookup(pool.text_spans.view_of(), old32) is .Some((ts, tl)) {
+            pool.text_spans.push((new_idx, ts, tl))
+        }
+    }
+    if !pool.mark_y_spans.is_empty() {
+        if span_table_lookup(pool.mark_y_spans.view_of(), old32) is .Some((ys, yl)) {
+            pool.mark_y_spans.push((new_idx, ys, yl))
+        }
+    }
+    new_idx
+}
+
+pub fn TextRunPool.clone_run_at_x(mut pool: TextRunPool, idx: u64, new_x: f64) -> u32 {
+    let new_idx = pool.clone_run(idx)
+    let ni = new_idx.to_u64()
+    pool.run_chunks[ni >> TEXT_RUN_CHUNK_SHIFT][ni & TEXT_RUN_CHUNK_MASK].x = new_x.to_f32()
+    new_idx
+}
+
+pub fn TextRunPool.record_text_span(mut pool: TextRunPool, run_idx: u32, text: str) {
+    let tlen = if text.len() > 65535 { 65535u64 } else { text.len() }
+    if tlen == 0 {
+        return
+    }
+    let start = pool.text_bytes.len().to_u32()
+    for ti in 0..tlen {
+        pool.text_bytes.push(text.byte(ti))
+    }
+    pool.text_spans.push((run_idx, start, tlen.to_u16()))
+}
+
+pub fn TextRunPool.record_mark_y_offsets(mut pool: TextRunPool, run_idx: u32, y_offs: [f32]) {
+    let ylen = if y_offs.len() > 65535 { 65535u64 } else { y_offs.len() }
+    if ylen == 0 {
+        return
+    }
+    let start = pool.mark_y_offsets.len().to_u32()
+    for yi in 0..ylen {
+        pool.mark_y_offsets.push(y_offs[yi])
+    }
+    pool.mark_y_spans.push((run_idx, start, ylen.to_u16()))
+}
+
+pub fn TextRunPool.run_text_at(pool: TextRunPool, idx: u64) -> str {
+    if pool.text_spans.is_empty() || idx >= pool.run_count {
+        return ""
+    }
+    if span_table_lookup(pool.text_spans.view_of(), idx.to_u32()) is .Some((ts, tl)) {
+        let s = ts.to_u64()
+        let e = s + tl.to_u64()
+        if e <= pool.text_bytes.len() {
+            return std.text.from_utf8_lossy(pool.text_bytes.view_of()[s..e])
+        }
+    }
+    ""
+}
+
+pub fn TextRunPool.run_y_offsets_span(pool: TextRunPool, run_idx: u32) -> Option<(u32, u16)> {
+    if pool.mark_y_spans.is_empty() {
+        return .None
+    }
+    span_table_lookup(pool.mark_y_spans.view_of(), run_idx)
+}
+
+pub fn TextRunPool.get_spacing(pool: TextRunPool, spacing_idx: u16) -> TextSpacing {
+    if spacing_idx.to_u64() < pool.spacings.len() {
+        pool.spacings[spacing_idx.to_u64()]
+    } else {
+        TextSpacing { letter_spacing: 0.0, word_spacing: 0.0 }
+    }
+}
+
+pub fn TextRunPool.intern_spacing(mut pool: TextRunPool, ls: f64, ws: f64) -> u16 {
+    if ls == 0.0 && ws == 0.0 {
+        return 0u16
+    }
+    for i in 0..pool.spacings.len() {
+        if pool.spacings[i].letter_spacing == ls && pool.spacings[i].word_spacing == ws {
+            return i.to_u16()
+        }
+    }
+    if pool.spacings.len() >= 65535 {
+        return 0u16
+    }
+    let idx = pool.spacings.len().to_u16()
+    pool.spacings.push(TextSpacing { letter_spacing: ls, word_spacing: ws })
+    idx
+}
+
+pub fn TextRunPool.push_text_run(mut pool: TextRunPool, run: TextRun) -> u32 {
+    let gid_start = pool.gid_count.to_u32()
+    let gid_len = if run.gids.len() > 65535 { 65535u16 } else { run.gids.len().to_u16() }
+    for i in 0..gid_len.to_u64() {
+        pool.push_gid(run.gids[i])
+    }
+    let kern_start = if run.kerns.is_empty() || gid_len == 0 {
+        TEXT_KERN_NONE
+    } else {
+        let ks = pool.kern_count.to_u32()
+        for i in 0..gid_len.to_u64() {
+            let kv = if i < run.kerns.len() { run.kerns[i].to_f32() } else { 0.0f32 }
+            pool.push_kern(kv)
+        }
+        ks
+    }
+    let spacing_idx = pool.intern_spacing(run.letter_spacing, run.word_spacing)
+    let flags: u16 = (if run.snap_y { COMPACT_RUN_FLAG_SNAP_Y } else { 0u16 })
+        | (if run.actual_text { COMPACT_RUN_FLAG_ACTUAL_TEXT } else { 0u16 })
+        | (if !run.y_offsets.is_empty() { COMPACT_RUN_FLAG_HAS_Y_OFF } else { 0u16 })
+    let run_style_idx = pool.intern_run_style(
+        run.font_size.to_f32(), run.color, run.font_id.to_u16(), spacing_idx, flags
+    )
+    let idx = pool.push_compact(CompactTextRun {
+        y: run.y
+        x: run.x.to_f32()
+        width: run.width.to_f32()
+        gid_start
+        kern_start
+        gid_len
+        run_style_idx
+    })
+    if pool.retain_all_text || run.font_id < 14 || run.actual_text {
+        pool.record_text_span(idx, run.text)
+    }
+    if !run.y_offsets.is_empty() {
+        pool.record_mark_y_offsets(idx, run.y_offsets.view_of())
+    }
+    idx
+}
+
+pub fn TextRunPool.materialize(pool: TextRunPool, run_idx: u64) -> TextRun {
+    let r = pool.get(run_idx)
+    let rs = pool.get_run_style(r.run_style_idx)
+    let gl = r.gid_len.to_u64()
+    let gids: Vec<u16> = Vec.with_capacity<u16>(gl)
+    let gs = r.gid_start.to_u64()
+    for i in 0..gl {
+        gids.push(pool.gid_at(gs + i))
+    }
+    let kerns: Vec<f64> = if r.kern_start != TEXT_KERN_NONE && gl > 0 {
+        let kv: Vec<f64> = Vec.with_capacity<f64>(gl)
+        let ks = r.kern_start.to_u64()
+        for i in 0..gl {
+            kv.push(pool.kern_at(ks + i).to_f64())
+        }
+        kv
+    } else {
+        []
+    }
+    let y_offsets: Vec<f32> = if (rs.flags & COMPACT_RUN_FLAG_HAS_Y_OFF) != 0u16 {
+        if pool.run_y_offsets_span(run_idx.to_u32()) is .Some((ys, yl)) {
+            let yv: Vec<f32> = Vec.with_capacity<f32>(yl.to_u64())
+            let ysu = ys.to_u64()
+            for i in 0..yl.to_u64() {
+                yv.push(pool.mark_y_offsets[ysu + i])
+            }
+            yv
+        } else {
+            []
+        }
+    } else {
+        []
+    }
+    let sp = pool.get_spacing(rs.spacing_idx)
+    TextRun {
+        x: r.x.to_f64()
+        y: r.y
+        font_id: rs.font_id.to_u32()
+        font_size: rs.font_size.to_f64()
+        color: rs.color
+        text: pool.run_text_at(run_idx)
+        gids
+        letter_spacing: sp.letter_spacing
+        word_spacing: sp.word_spacing
+        width: r.width.to_f64()
+        kerns
+        snap_y: (rs.flags & COMPACT_RUN_FLAG_SNAP_Y) != 0u16
+        actual_text: (rs.flags & COMPACT_RUN_FLAG_ACTUAL_TEXT) != 0u16
+        y_offsets
+    }
+}
+
+pub struct LayoutExtra {
+    pub node_id: Option<u32>
+    pub content_rect_override: Option<Rect>
     pub image_id: Option<u32>
+    pub background_image_id: Option<u32>
     pub svg_commands: Vec<DrawCommand>
     pub link_href: str
     pub anchor_id: str
     pub heading_level: u8
     pub heading_text: str
     pub z_index: i32
+    pub column_rule_xs: Vec<f64>
+}
+
+pub fn LayoutExtra.empty() -> LayoutExtra {
+    LayoutExtra {
+        node_id: .None
+        content_rect_override: .None
+        image_id: .None
+        background_image_id: .None
+        svg_commands: []
+        link_href: ""
+        anchor_id: ""
+        heading_level: 0u8
+        heading_text: ""
+        z_index: 0i32
+        column_rule_xs: []
+    }
+}
+
+pub struct LayoutBox {
+    pub kind: BoxKind
+    pub flags: u8
+    pub style_id: u32
+    pub edges_id: u32
+    pub extra_id: u32
+    pub rect: Rect
+    pub run_start: u32
+    pub run_len: u16
     pub children: Vec<LayoutBox>
-    pub background_image_id: Option<u32> = .None
-    pub column_rule_xs: Vec<f64> = []
 }
 
 pub enum LinkTarget {

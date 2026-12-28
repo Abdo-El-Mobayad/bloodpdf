@@ -36,6 +36,47 @@ test "deflate and zlib roundtrip empty and short inputs" {
     }
 }
 
+test "zlib open and finish append roundtrip for single-stream overlays" {
+    let scratch = DeflateScratch.new()
+    let body_b = std.bytes.Bytes.new()
+    for i in 0..120u64 {
+        body_b.push_str("q 0.1 0.2 0.3 rg 40 ")
+        body_b.push_u64(i * 10)
+        body_b.push_str(" 400 9 re f Q\n")
+    }
+    let body = std.bytes.Bytes.into_vec(move body_b)
+    let tail = std.bytes.of_str("q 0 0 0 rg BT /F0 7 Tf 40 800 Td (Page 1 of 51) Tj ET Q\n")
+
+    let (z_bytes, pstate) = zlib_compress_open(body.view_of(), mut scratch)
+    zlib_compress_finish_append(mut z_bytes, pstate, tail.view_of())
+    let restored = zlib_decompress(z_bytes.view_of())?
+    assert restored.len() == body.len() + tail.len()
+    for i in 0..body.len() {
+        assert restored[i] == body[i]
+    }
+    for i in 0..tail.len() {
+        assert restored[body.len() + i] == tail[i]
+    }
+
+    // Empty body + non-empty tail and non-empty body + empty tail
+    let empty: Vec<u8> = []
+    let (z2, ps2) = zlib_compress_open(empty.view_of(), mut scratch)
+    zlib_compress_finish_append(mut z2, ps2, tail.view_of())
+    let r2 = zlib_decompress(z2.view_of())?
+    assert r2.len() == tail.len()
+    for i in 0..tail.len() {
+        assert r2[i] == tail[i]
+    }
+
+    let (z3, ps3) = zlib_compress_open(body.view_of(), mut scratch)
+    zlib_compress_finish_append(mut z3, ps3, empty.view_of())
+    let r3 = zlib_decompress(z3.view_of())?
+    assert r3.len() == body.len()
+    for i in 0..body.len() {
+        assert r3[i] == body[i]
+    }
+}
+
 test "zlib compresses repetitive PDF stream strongly and roundtrips exact" {
     let b = std.bytes.Bytes.new()
     for i in 0..200u64 {
@@ -376,4 +417,41 @@ test "inflate raw decodes multi block concatenated stored blocks" {
     ]
     let out = inflate_raw(stream.view_of())?
     assert std.text.from_utf8_lossy(out.view_of()) == "Hello World!"
+}
+
+test "zlib_compress_with_scratch reuse is byte identical across many calls" {
+    let scratch = DeflateScratch.new()
+    let p1 = std.bytes.of_str("Page 1: 0 0 0 rg BT /F14 10 Tf 1 0 0 1 40 780 Tm <00410042> Tj ET\n")
+    let p2_b = std.bytes.Bytes.with_capacity(4096)
+    for i in 0..80u64 {
+        p2_b.push_str("Row ")
+        p2_b.push_u64(i)
+        p2_b.push_str(" 40 700 500 12 re f\n")
+    }
+    let p2 = std.bytes.Bytes.into_vec(move p2_b)
+    let p3: Vec<u8> = [1u8, 2u8, 3u8]
+    let empty: Vec<u8> = []
+
+    let z1 = zlib_compress_with_scratch(p1.view_of(), mut scratch)
+    let z2 = zlib_compress_with_scratch(p2.view_of(), mut scratch)
+    let z3 = zlib_compress_with_scratch(p3.view_of(), mut scratch)
+    let z0 = zlib_compress_with_scratch(empty.view_of(), mut scratch)
+    let z1_again = zlib_compress_with_scratch(p1.view_of(), mut scratch)
+    let z2_again = zlib_compress_with_scratch(p2.view_of(), mut scratch)
+
+    let ref1 = zlib_compress(p1.view_of())
+    let ref2 = zlib_compress(p2.view_of())
+    let ref3 = zlib_compress(p3.view_of())
+    let ref0 = zlib_compress(empty.view_of())
+
+    assert z1.len() == ref1.len() && z1_again.len() == ref1.len()
+    for i in 0..ref1.len() { assert z1[i] == ref1[i] && z1_again[i] == ref1[i] }
+    assert z2.len() == ref2.len() && z2_again.len() == ref2.len()
+    for i in 0..ref2.len() { assert z2[i] == ref2[i] && z2_again[i] == ref2[i] }
+    assert z3.len() == ref3.len()
+    for i in 0..ref3.len() { assert z3[i] == ref3[i] }
+    assert z0.len() == ref0.len()
+    for i in 0..ref0.len() { assert z0[i] == ref0[i] }
+    let back2 = zlib_decompress(z2_again.view_of())?
+    assert back2.len() == p2.len()
 }

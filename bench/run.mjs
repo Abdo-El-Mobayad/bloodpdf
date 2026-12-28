@@ -336,6 +336,7 @@ async function main() {
         pages: 0,
         pdfBytes: 0,
         wasmWarmMs: null,
+        wasmMemBytes: null,
         nativeColdMs: null,
         nativeRssBytes: null,
         chromeColdMs: null,
@@ -354,6 +355,7 @@ async function main() {
         row.pdfBytes = r.bytes;
       }
       row.wasmWarmMs = median(wasmTimes);
+      row.wasmMemBytes = engine._e?.memory?.buffer?.byteLength ?? null;
 
       // bloodpdf Native CLI (cold process start + font load + render + write PDF)
       const nativeTimes = [];
@@ -445,10 +447,11 @@ async function main() {
       console.log('');
       console.log('| Engine | Artifact Footprint | Cold Start | Peak RSS Memory | Wasm Imports / Attack Surface |');
       console.log('|---|---:|---:|---:|---|');
+      const maxWasmMem = Math.max(...results.map((r) => r.wasmMemBytes || 0));
       const maxNativeRss = Math.max(...results.map((r) => r.nativeRssBytes || 0));
       const maxChromeRss = Math.max(...results.map((r) => r.chromeRssBytes || 0));
       console.log(
-        `| **\`bloodpdf.wasm\`** | **${fmtSize(meta.wasmBytes)}** (${fmtSize(meta.wasmGzipBytes)} gz) | **${fmtMs(wasmColdInstantiateMs)}** | In-process (~few MiB) | **0 imports (\`caps: []\`, SSRF-impossible)** |`
+        `| **\`bloodpdf.wasm\`** | **${fmtSize(meta.wasmBytes)}** (${fmtSize(meta.wasmGzipBytes)} gz) | **${fmtMs(wasmColdInstantiateMs)}** | **${maxWasmMem ? fmtSize(maxWasmMem) : 'In-process (~few MiB)'}** (linear memory) | **0 imports (\`caps: []\`, SSRF-impossible)** |`
       );
       console.log(
         `| **\`bloodpdf\` Native CLI** | **${fmtSize(meta.nativeBytes)}** | **${fmtMs(results[0]?.nativeColdMs)}** | **${fmtSize(maxNativeRss)}** | Pure Blood core (\`caps: []\`) |`

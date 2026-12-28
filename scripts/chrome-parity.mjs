@@ -757,17 +757,46 @@ class ChromeCdpSession {
     await this.send('Page.navigate', { url: pathToFileURL(htmlFilePath).href });
     await loadPromise;
 
-    // Ensure all @font-face data-URI fonts and images are decoded before printing
-    await this.send('Runtime.evaluate', {
+    // Ensure all @font-face data-URI fonts and images are decoded before printing,
+    // and inspect @page CSSOM rules so CDP margins don't shrink Blink's @media viewport.
+    const pageInfo = await this.send('Runtime.evaluate', {
       expression: `(async () => {
         await document.fonts.ready;
         const imgs = Array.from(document.images);
         await Promise.all(imgs.map(img => img.complete ? Promise.resolve() : img.decode().catch(() => {})));
-        return document.fonts.size;
+        const cssPageMargins = { top: false, right: false, bottom: false, left: false };
+        const checkRules = (rules) => {
+          for (const r of rules || []) {
+            if (r.type === CSSRule.PAGE_RULE) {
+              const sel = (r.selectorText || '').trim().toLowerCase();
+              if (sel === '' || sel === '@page') {
+                const s = r.style;
+                if (s) {
+                  if (s.margin || s.marginTop) cssPageMargins.top = true;
+                  if (s.margin || s.marginRight) cssPageMargins.right = true;
+                  if (s.margin || s.marginBottom) cssPageMargins.bottom = true;
+                  if (s.margin || s.marginLeft) cssPageMargins.left = true;
+                }
+              }
+            } else if (r.cssRules) {
+              checkRules(r.cssRules);
+            }
+          }
+        };
+        for (const sheet of Array.from(document.styleSheets)) {
+          try { checkRules(sheet.cssRules); } catch {}
+        }
+        return { fonts: document.fonts.size, cssPageMargins };
       })()`,
       awaitPromise: true,
       returnByValue: true,
     });
+
+    // When @page defines margins with preferCSSPageSize: true, pass 0 for CDP
+    // margins so Chromium does not subtract 20mm before evaluating @media (max-width: ...).
+    // Preserve the 10mm fallback for any side not defined in @page.
+    const cssPageMargins = pageInfo?.result?.value?.cssPageMargins || {};
+    const fallbackMargin = 0.3937; // 10mm fallback if no @page margin
 
     const printParams = {
       printBackground: true,
@@ -776,10 +805,10 @@ class ChromeCdpSession {
       paperWidth: opts.paperWidth ?? 8.2677165, // A4 210mm
       paperHeight: opts.paperHeight ?? 11.6929134, // A4 297mm
       landscape: Boolean(opts.landscape),
-      marginTop: opts.marginTop ?? 0.3937, // 10mm fallback if no @page margin
-      marginBottom: opts.marginBottom ?? 0.3937,
-      marginLeft: opts.marginLeft ?? 0.3937,
-      marginRight: opts.marginRight ?? 0.3937,
+      marginTop: opts.marginTop ?? (cssPageMargins.top ? 0 : fallbackMargin),
+      marginBottom: opts.marginBottom ?? (cssPageMargins.bottom ? 0 : fallbackMargin),
+      marginLeft: opts.marginLeft ?? (cssPageMargins.left ? 0 : fallbackMargin),
+      marginRight: opts.marginRight ?? (cssPageMargins.right ? 0 : fallbackMargin),
       scale: 1,
     };
 

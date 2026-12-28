@@ -11,7 +11,7 @@
 [![NuGet](https://img.shields.io/nuget/v/BloodPdf?style=for-the-badge&logo=nuget&color=004880)](https://www.nuget.org/packages/BloodPdf)
 [![Homebrew](https://img.shields.io/badge/Homebrew-ilyasakin%2Ftap%2Fbloodpdf-fbb040?style=for-the-badge&logo=homebrew&logoColor=white)](https://github.com/ilyasakin/homebrew-tap)
 
-> **Try it live in your browser:** **[ilyasakin.dev/bloodpdf](https://ilyasakin.dev/bloodpdf/)** · **[bloodpdf.bloodpkgs.org](https://bloodpdf.bloodpkgs.org/)** — Interactive zero-dependency HTML/CSS-to-PDF studio powered by `bloodpdf.wasm` (0 Wasm host imports) with live editing, **11 global production presets** (enterprise SaaS invoice, multi-page financial report, media lab, product catalog, telemetry sheet, resume, technical spec, boarding pass, multilingual UTF-8, and 50/100-page stress tests), and instant PDF 1.7 preview.
+> **Try it live in your browser:** **[ilyasakin.dev/bloodpdf](https://ilyasakin.dev/bloodpdf/)** · **[bloodpdf.bloodpkgs.org](https://bloodpdf.bloodpkgs.org/)** — Interactive zero-dependency HTML/CSS-to-PDF studio powered by `bloodpdf.wasm` (0 Wasm host imports) with live editing, **13 global production presets** (enterprise SaaS invoice, multi-page financial report, media lab, product catalog, telemetry sheet, resume, technical spec, boarding pass, multilingual UTF-8, Arabic/Persian RTL invoice, 14-script World Scripts specimen, and 50/100-page stress tests), and instant PDF 1.7 preview.
 
 # bloodpdf v1.0.0
 
@@ -20,7 +20,7 @@ A **pure-Blood (`caps: []`) HTML5 + CSS3 Paged Media to PDF 1.7 rendering engine
 - **Native CLI (`bloodpdf`)** — single static binary (`bloodpdf input.html -o out.pdf`, `--stdin`, `--css`, `--font`, `--page-size`, `--landscape`, `--margin`, `--json`)
 - **Zero-Import WebAssembly (`bloodpdf.wasm`)** — runs identically in **Cloudflare Workers**, **Browsers**, **Node.js 20+**, **Deno**, and **Bun** with `WebAssembly.Module.imports(mod).length === 0`
 - **Multi-Language SDKs** — official **npm** (`bloodpdf`), **PyPI** (`bloodpdf`), **NuGet** (`BloodPdf`), and **Homebrew** (`ilyasakin/tap/bloodpdf`) packages producing **bit-for-bit identical SHA-256 PDFs**
-- **Live Browser Studio (`web/`)** — instant HTML/CSS-to-PDF editor with **11 global presets** and bundled SIL OFL 1.1 IBM Plex UTF-8 fonts
+- **Live Browser Studio (`web/`)** — instant HTML/CSS-to-PDF editor with **13 global presets** and bundled SIL OFL 1.1 IBM Plex + lazy-loaded Noto Sans script UTF-8 fonts
 
 ---
 
@@ -209,14 +209,14 @@ export default {
 | JS / Edge SDK | `sdk/js/` | Zero deps | Cross-runtime ESM + TypeScript SDK for Node.js, Browsers, Cloudflare Workers, Deno, Bun |
 | .NET SDK | `sdk/dotnet/` | `net6.0+` | Idiomatic C# NuGet package (`BloodPdf`) embedding zero-import `bloodpdf.wasm` via Wasmtime |
 | Python SDK | `sdk/python/` | `>=3.10` | Pythonic PyPI wheel (`bloodpdf`) bundling zero-import `bloodpdf.wasm` via Wasmtime |
-| Live Studio | `web/` | Browser Wasm | Interactive split-pane studio with **11 global presets** & bundled IBM Plex OFL UTF-8 fonts |
+| Live Studio | `web/` | Browser Wasm | Interactive split-pane studio with **13 global presets** & bundled IBM Plex + lazy-loaded Noto Sans OFL UTF-8 fonts |
 | Benchmarks | `bench/` | Node 24 | Reproducible comparison suite (`bloodpdf` Native + Wasm vs Headless Chrome) |
 
 ---
 
 ## Build from Source
 
-Requires [Blood](https://blood-lang.org) `v0.0.23`, Node.js 20+, and `wasm-ld` (`lld-22`/`lld-23`).
+Requires [Blood](https://blood-lang.org) `v0.0.25`, Node.js 20+, and `wasm-ld` (`lld-22`/`lld-23`).
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
@@ -246,8 +246,8 @@ Built with `./scripts/build.sh --release`:
 <!-- RELEASE_SIZES_START -->
 | Artifact | Raw | `gzip -9` | `brotli -Z` | Notes |
 |---|---:|---:|---:|---|
-| `dist/bloodpdf` | 1,458,341 B (1,424.2 KiB) | 743,085 B (725.7 KiB) | 566,483 B (553.2 KiB) | Native CLI binary (`arm64`) |
-| `dist/bloodpdf.wasm` | 968,550 B (945.8 KiB) | 385,373 B (376.3 KiB) | 303,639 B (296.5 KiB) | **0 host imports**, `caps: []`, zero `unsafe` |
+| `dist/bloodpdf` | 1,590,757 B (1,553.5 KiB) | 811,970 B (792.9 KiB) | 614,679 B (600.3 KiB) | Native CLI binary (`arm64`) |
+| `dist/bloodpdf.wasm` | 999,021 B (975.6 KiB) | 426,461 B (416.5 KiB) | 335,777 B (327.9 KiB) | **0 host imports**, `caps: []`, zero `unsafe` |
 <!-- RELEASE_SIZES_END -->
 
 ---
@@ -259,15 +259,15 @@ Reproducible benchmark comparing `bloodpdf` (Wasm & Native CLI) against Headless
 <!-- BENCHMARKS_START -->
 | Workload | Pages | `bloodpdf` Wasm (warm) | `bloodpdf` Native CLI (cold) | Headless Chrome (warm CDP) | Headless Chrome (cold CLI) | Speedup (Warm) |
 |---|---:|---:|---:|---:|---:|---:|
-| SaaS Invoice (1p, UTF-8 + SVG QR) | 1 | **14.1 ms** | 20.3 ms | 67.0 ms | 830 ms | **4.7×** |
-| Executive Financial Report (multi-page + SVG charts) | 4 | **9.25 ms** | 21.9 ms | 94.4 ms | 834 ms | **10.2×** |
-| 50-Page Table Stress Test (2,150 rows) | 51 | **163 ms** | 127 ms | 921 ms | 1670 ms | **5.7×** |
+| Enterprise SaaS Invoice (1p, USD/EUR + SVG QR) | 1 | **14.3 ms** | 14.9 ms | 67.4 ms | 705 ms | **4.7×** |
+| Executive Financial Report (multi-page + SVG charts) | 4 | **12.4 ms** | 18.0 ms | 82.3 ms | 745 ms | **6.6×** |
+| 50-Page Table Stress Test (2,150 rows) | 51 | **116 ms** | 71.6 ms | 867 ms | 1663 ms | **7.5×** |
 
 | Engine | Artifact Footprint | Cold Start | Peak RSS Memory | Wasm Imports / Attack Surface |
 |---|---:|---:|---:|---|
-| **`bloodpdf.wasm`** | **945.8 KiB** (376.3 KiB gz) | **18.4 ms** | In-process (~few MiB) | **0 imports (`caps: []`, SSRF-impossible)** |
-| **`bloodpdf` Native CLI** | **1,424.2 KiB** | **20.3 ms** | **193.9 MiB** | Pure Blood core (`caps: []`) |
-| Headless Chrome | 1504.4 MiB | 830 ms | 591.9 MiB | Full browser + network/FS stack (SSRF risk) |
+| **`bloodpdf.wasm`** | **975.6 KiB** (419.4 KiB gz) | **15.5 ms** | **4.5 MiB** (linear memory) | **0 imports (`caps: []`, SSRF-impossible)** |
+| **`bloodpdf` Native CLI** | **1.5 MiB** | **14.9 ms** | **8.9 MiB** | Pure Blood core (`caps: []`) |
+| Headless Chrome | 1504.4 MiB | 705 ms | 591.0 MiB | Full browser + network/FS stack (SSRF risk) |
 
 > Measured on darwin arm64 (Apple M3 Pro), Node v24.24.0 (median of 5 warm Wasm / 3 CLI runs; all 5 IBM Plex UTF-8 TTF fonts loaded).
 <!-- BENCHMARKS_END -->
@@ -277,4 +277,4 @@ Reproducible benchmark comparing `bloodpdf` (Wasm & Native CLI) against Headless
 ## License
 
 - **Engine, CLI, Wasm, SDKs, Studio, Benchmarks:** [MIT License](LICENSE) © 2026 İlyas Akın
-- **Bundled UTF-8 Fonts (`web/fonts/IBMPlex*.ttf`):** [SIL Open Font License 1.1](web/fonts/OFL-IBM-Plex.txt) © IBM Corp.
+- **Bundled UTF-8 Fonts (`web/fonts/IBMPlex*.ttf`, `web/fonts/NotoSans*.ttf`):** [SIL Open Font License 1.1](web/fonts/OFL-IBM-Plex.txt) © IBM Corp. / [SIL Open Font License 1.1](web/fonts/OFL-Noto-Sans.txt) © Google LLC

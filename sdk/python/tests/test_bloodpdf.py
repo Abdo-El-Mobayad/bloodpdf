@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SDK_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = SDK_ROOT.parent.parent
@@ -31,8 +34,19 @@ class BloodPdfPythonTests(unittest.TestCase):
         self.assertTrue(path.is_file(), f"Missing font fixture: {path}")
         return path
 
+    def _native_cli_path(self) -> Path:
+        candidates = (
+            [REPO_ROOT / "dist" / "bloodpdf.exe", REPO_ROOT / "dist" / "bloodpdf"]
+            if os.name == "nt" or sys.platform == "win32"
+            else [REPO_ROOT / "dist" / "bloodpdf"]
+        )
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate
+        return candidates[0]
+
     def _render_via_native_cli(self, html: str, *extra_args: str) -> bytes:
-        cli = REPO_ROOT / "dist" / "bloodpdf"
+        cli = self._native_cli_path()
         self.assertTrue(cli.is_file(), f"Missing native CLI: {cli}")
         proc = subprocess.run(
             [str(cli), "--stdin", "-o", "-", *extra_args],
@@ -162,6 +176,17 @@ class BloodPdfPythonTests(unittest.TestCase):
         )
         self.assertValidPdf17(pdf)
         self.assertIn(b"/MediaBox [0 0 792 612]", pdf)
+
+    def test_native_cli_path_supports_windows_exe(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp)
+            dist = fake_root / "dist"
+            dist.mkdir()
+            exe_path = dist / "bloodpdf.exe"
+            exe_path.write_bytes(b"")
+            with mock.patch.object(sys.modules[__name__], "REPO_ROOT", fake_root):
+                with mock.patch.object(os, "name", "nt"):
+                    self.assertEqual(self._native_cli_path(), exe_path)
 
     def test_exact_sha256_bit_identical_with_native_cli(self) -> None:
         html = """<!doctype html>

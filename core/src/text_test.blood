@@ -668,3 +668,100 @@ test "blink 1:1 text-decoration underline line-through overline positions at 11p
         _ => assert false
     }
 }
+
+test "arabic contextual joining forms harakat transparency persian and lam-alef" {
+    // Joining classes
+    assert arabic_join_type(0x0628) == ArabicJoinType.DualJoining   // ب
+    assert arabic_join_type(0x0627) == ArabicJoinType.RightJoining  // ا
+    assert arabic_join_type(0x0644) == ArabicJoinType.DualJoining   // ل
+    assert arabic_join_type(0x0650) == ArabicJoinType.Transparent   // Kasra
+    assert arabic_join_type(0x0640) == ArabicJoinType.JoinCausing   // Tatweel
+    assert arabic_join_type(0x200C) == ArabicJoinType.NonJoining    // ZWNJ
+    assert arabic_join_type(0x067E) == ArabicJoinType.DualJoining   // پ Persian Peh
+    assert arabic_join_type(0x0698) == ArabicJoinType.RightJoining  // ژ Persian Jeh
+    assert arabic_join_type(0x06AF) == ArabicJoinType.DualJoining   // گ Persian Gaf
+
+    // "بِسْمِ" (Beh + Kasra + Seen + Sukun + Meem + Kasra) -> Init, (T), Medi, (T), Fina, (T)
+    let bism = decode_utf8_codepoints("بِسْمِ")
+    let bf = arabic_compute_forms(bism.view_of())
+    assert bf.len() == 6
+    assert bf[0] == ArabicForm.Init
+    assert bf[2] == ArabicForm.Medi
+    assert bf[4] == ArabicForm.Fina
+
+    // ZWNJ breaks joining between م and ي
+    let zwnj_cps: Vec<u32> = [0x0645, 0x200C, 0x064A]
+    let zf = arabic_compute_forms(zwnj_cps.view_of())
+    assert zf[0] == ArabicForm.Isol
+    assert zf[2] == ArabicForm.Isol
+
+    // Packed Presentation Forms-B/A lookup
+    assert arabic_presentation_form(0x0628, ArabicForm.Isol) == 0xFE8Fu32
+    assert arabic_presentation_form(0x0628, ArabicForm.Fina) == 0xFE90u32
+    assert arabic_presentation_form(0x0628, ArabicForm.Init) == 0xFE91u32
+    assert arabic_presentation_form(0x0628, ArabicForm.Medi) == 0xFE92u32
+    assert arabic_presentation_form(0x0627, ArabicForm.Fina) == 0xFE8Eu32
+    assert arabic_presentation_form(0x0644, ArabicForm.Init) == 0xFEDFu32
+    assert arabic_presentation_form(0x0645, ArabicForm.Fina) == 0xFEE2u32
+    assert arabic_presentation_form(0x067E, ArabicForm.Init) == 0xFB58u32
+    assert arabic_presentation_form(0x06AF, ArabicForm.Medi) == 0xFB95u32
+    assert arabic_presentation_form(0x06CC, ArabicForm.Fina) == 0xFBFDu32
+
+    // Lam-Alef ligatures
+    assert arabic_lam_alef_form(0x0627, false) == .Some(0xFEFBu32)
+    assert arabic_lam_alef_form(0x0627, true) == .Some(0xFEFCu32)
+    assert arabic_lam_alef_form(0x0623, false) == .Some(0xFEF7u32)
+    assert arabic_lam_alef_form(0x0625, true) == .Some(0xFEFAu32)
+    assert arabic_lam_alef_form(0x0622, false) == .Some(0xFEF5u32)
+}
+
+test "bidi visual reordering cluster safety mixed ltr digits and bracket mirroring" {
+    assert text_has_rtl_chars("مرحبا 2026")
+    assert text_has_rtl_chars("שָׁלוֹם")
+    assert !text_has_rtl_chars("Hello 2026 Türkçe €")
+
+    // Cluster-safe RTL reversal: harakat stay AFTER their base letter!
+    let vis = reorder_rtl_visual("بِسْمِ")
+    let vcps = decode_utf8_codepoints(vis)
+    assert vcps.len() == 6
+    assert vcps[0] == 0x0645 && vcps[1] == 0x0650 // مِ leftmost
+    assert vcps[2] == 0x0633 && vcps[3] == 0x0652 // سْ middle
+    assert vcps[4] == 0x0628 && vcps[5] == 0x0650 // بِ rightmost
+
+    // Mixed RTL + LTR invoice SKU keeps "INV-2026" in LTR order
+    let mixed = reorder_rtl_visual("فاتورة INV-2026 رقم")
+    assert mixed.contains("INV-2026")
+
+    // Bracket & guillemet mirroring
+    assert text_mirror_rtl_cp(40) == 41 && text_mirror_rtl_cp(41) == 40
+    assert text_mirror_rtl_cp(0x00AB) == 0x00BB && text_mirror_rtl_cp(0x00BB) == 0x00AB
+}
+
+test "uax14 cjk line breaking kinsoku shori and greek cyrillic text transform" {
+    assert text_is_cjk_breakable(0x65E5) // 日
+    assert text_is_cjk_breakable(0x3042) // あ
+    assert text_is_cjk_breakable(0xD55C) // 한
+    assert !text_is_cjk_breakable(65)    // 'A'
+    assert text_is_kinsoku_no_start(0x3002) // 。
+    assert text_is_kinsoku_no_start(0x3001) // 、
+    assert text_is_kinsoku_no_end(0x300C)   // 「
+
+    // Courier (id 8) 10pt = 6pt per glyph -> 30pt fits 5 chars.
+    // Japanese sentence without spaces MUST wrap cleanly and NOT start line 2 with '。'!
+    let reg = FontRegistry.new()
+    let st = ComputedStyle.default()
+    st.font_size = 10.0
+    let jp = "日本語の文章は自動で改行されます。"
+    let lines = wrap_text(reg, 8, jp, 10.0, 30.0, st)
+    assert lines.len() >= 3
+    for l in lines {
+        assert !l.text.starts_with("。")
+        assert !l.text.starts_with("、")
+    }
+
+    // Greek & Cyrillic uppercase / lowercase transforms
+    assert transform_text("ελληνικά λόγος", TextTransform.Uppercase) == "ΕΛΛΗΝΙΚΆ ΛΌΓΟΣ"
+    assert transform_text("ΕΛΛΗΝΙΚΑ", TextTransform.Lowercase) == "ελληνικα"
+    assert transform_text("привет ёлка українська ґ", TextTransform.Uppercase) == "ПРИВЕТ ЁЛКА УКРАЇНСЬКА Ґ"
+    assert transform_text("ПРИВЕТ ЁЛКА ЇЖ", TextTransform.Lowercase) == "привет ёлка їж"
+}

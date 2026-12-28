@@ -12,31 +12,40 @@ namespace bloodpdf
 //         -> Font Subsetting -> Deterministic PDF 1.7 Bytes
 // ============================================================================
 
-pub fn render_html_to_pdf(html: str, options: RenderOptions) -> RenderResult {
+priv fn render_html_impl(
+    move html: str,
+    move options: RenderOptions,
+    mut fonts: FontRegistry,
+    register_option_fonts: bool,
+) -> RenderResult {
     let warnings: Vec<str> = []
 
     // 1. Parse HTML5 into arena-indexed DOM tree (extracts <style>, <title>, <meta>)
+    //    and drop the raw HTML input string immediately!
     let dom = parse_html(html)
+    html = ""
 
     // 2. Parse & merge author stylesheets in cascade order (inline <style> -> options.extra_css)
     //    using viewport-aware @media evaluation. `compute_styles` indexes `ua_stylesheet()` at Tier 0.
     let init_vw = if options.landscape && options.page_width < options.page_height { options.page_height } else { options.page_width }
     let init_vh = if options.landscape && options.page_width < options.page_height { options.page_width } else { options.page_height }
-    let sheets: Vec<Stylesheet> = []
-    let next_order: u32 = 1000u32
+    let sheet = {
+        let sheets: Vec<Stylesheet> = []
+        let next_order: u32 = 1000u32
 
-    for i in 0..dom.styles.len() {
-        let (sh, ord) = parse_stylesheet_with_order_vp(dom.styles[i], next_order, init_vw, init_vh)
-        sheets.push(move sh)
-        next_order = ord
+        for i in 0..dom.styles.len() {
+            let (sh, ord) = parse_stylesheet_with_order_vp(dom.styles[i], next_order, init_vw, init_vh)
+            sheets.push(move sh)
+            next_order = ord
+        }
+        if !options.extra_css.is_empty() {
+            let (sh, ord) = parse_stylesheet_with_order_vp(options.extra_css, next_order, init_vw, init_vh)
+            sheets.push(move sh)
+            next_order = ord
+        }
+        let _ = next_order
+        merge_stylesheets(sheets)
     }
-    if !options.extra_css.is_empty() {
-        let (sh, ord) = parse_stylesheet_with_order_vp(options.extra_css, next_order, init_vw, init_vh)
-        sheets.push(move sh)
-        next_order = ord
-    }
-    let _ = next_order
-    let sheet = merge_stylesheets(sheets)
 
     // 3. Resolve first-page geometry from @page rules + RenderOptions defaults
     let page0 = resolve_page_geometry(sheet, options, 0u32)
@@ -59,34 +68,39 @@ pub fn render_html_to_pdf(html: str, options: RenderOptions) -> RenderResult {
         let _ = vp_ord
         sheet = merge_stylesheets(vp_sheets)
     }
+    // Raw <style> strings and extra_css are no longer needed after stylesheet parsing
+    dom.styles = []
+    options.extra_css = ""
     let (content_w, content_h) = resolve_page_content_area(sheet, options, 0u32, "", false)
 
-    // 4. Register fonts: options.fonts first, then CSS @font-face data-URI rules
-    let fonts = FontRegistry.new()
-    for i in 0..options.fonts.len() {
-        let res = try {
-            let _ = fonts.register_ttf(options.fonts[i])?
-            ""
-        } catch {
-            PdfError { message } => message
+    // 4. Register fonts: options.fonts first (unless using pre-populated FontRegistry), then CSS @font-face rules
+    if register_option_fonts {
+        let opt_fonts = std.mem.take(mut options.fonts)
+        for fi in move opt_fonts {
+            let fam = fi.family.clone()
+            let res = try {
+                let _ = fonts.register_ttf_owned(move fi)?
+                ""
+            } catch {
+                PdfError { message } => message
+            }
+            if !res.is_empty() {
+                warnings.push("font '$fam': $res")
+            }
         }
-        if !res.is_empty() {
-            warnings.push("font '${options.fonts[i].family}': $res")
-        }
+    } else {
+        options.fonts = []
     }
     let ff_warnings = fonts.register_font_faces(sheet.font_faces)
+    sheet.font_faces = []
     for w in move ff_warnings {
         warnings.push(move w)
     }
 
     // 5. Compute cascaded & inherited styles for every DOM node (+ ::before / ::after)
     let styled = compute_styles(dom, sheet, viewport_w, viewport_h)
-    // CSS custom properties (--var) are already resolved during cascade; drop maps to avoid cloning them in layout
-    for st in mut styled.styles {
-        if !st.custom_props.is_empty() {
-            st.custom_props = Map.new<str, str>()
-        }
-    }
+    // CSS selector rules are no longer needed after style computation (only @page rules remain for layout/pagination)
+    sheet.rules = []
 
     // 6. Capture document metadata before moving DOM into layout
     let meta = dom.meta.clone()
@@ -103,8 +117,9 @@ pub fn render_html_to_pdf(html: str, options: RenderOptions) -> RenderResult {
         meta.producer = "bloodpdf 1.0.0 (Pure Blood)"
     }
 
-    // 7. Run CSS layout engine -> continuous LayoutBox tree + fixed boxes + decoded images
-    let layout_out = layout_document_with_pages(
+    // 7. Run CSS layout engine -> compact LayoutBox tree + StylePool/EdgePool/TextRunPool/LayoutExtras + images
+    //    (large <tbody> tables stream lazily row-by-row during pagination for O(1) peak memory!)
+    let layout_out = layout_document_with_pages_streaming(
         move dom,
         move styled,
         mut fonts,
@@ -119,33 +134,45 @@ pub fn render_html_to_pdf(html: str, options: RenderOptions) -> RenderResult {
         warnings.push(move w)
     }
 
-    // 8. Paginate into discrete pages, emit repeating <thead>, @page margin boxes, links & outlines
-    let paged = paginate_document_with_images(
+    // 8. Paginate into discrete pages & immediately stream-encode + Flate-compress each page!
+    //    (root, style_pool, edge_pool, run_pool, extras, lazy_ctx are moved in and dropped before PDF assembly!)
+    let compress = options.compress
+    let paged = paginate_document_compressed(
         move layout_out.root,
         layout_out.fixed_boxes.view_of(),
+        move layout_out.style_pool,
+        move layout_out.edge_pool,
+        move layout_out.run_pool,
+        move layout_out.extras,
+        move layout_out.lazy_ctx,
         sheet,
         options,
         meta.title,
         mut fonts,
-        layout_out.images.view_of(),
+        mut layout_out.images,
     )
+    // Drop fixed_boxes and @page rules before font subsetting & final PDF assembly
+    layout_out.fixed_boxes = []
+    sheet.page_rules = []
     let page_count = paged.pages.len().to_u32()
 
     // 9. Finalize embedded subset TrueType & Standard 14 font resources
     let font_resources = fonts.finalize_resources()
-
-    // 10. Serialize deterministic PDF 1.7 bytes
-    let doc = PdfDocument {
-        meta
-        pages: move paged.pages
-        fonts: move font_resources
-        images: move layout_out.images
-        outlines: move paged.outlines
-        compress: options.compress
+    // Release raw TTF buffers before final PDF assembly on owned/CLI path (-1.0 MiB peak!)
+    if register_option_fonts {
+        fonts = FontRegistry.new()
     }
 
+    // 10. Serialize deterministic PDF 1.7 bytes from pre-compressed page streams
     let pdf_bytes = try {
-        write_pdf(doc)?
+        write_pdf_compressed(
+            meta,
+            move paged.pages,
+            move font_resources,
+            move layout_out.images,
+            move paged.outlines,
+            compress,
+        )?
     } catch {
         PdfError { message } => {
             warnings.push("pdf write error: $message")
@@ -158,6 +185,24 @@ pub fn render_html_to_pdf(html: str, options: RenderOptions) -> RenderResult {
         page_count
         warnings: move warnings
     }
+}
+
+pub fn render_html_to_pdf_with_registry(
+    move html: str,
+    move options: RenderOptions,
+    mut fonts: FontRegistry,
+) -> RenderResult {
+    render_html_impl(move html, move options, mut fonts, false)
+}
+
+pub fn render_html_to_pdf_owned(move html: str, move options: RenderOptions) -> RenderResult {
+    let fonts = FontRegistry.new()
+    render_html_impl(move html, move options, mut fonts, true)
+}
+
+pub fn render_html_to_pdf(html: str, options: RenderOptions) -> RenderResult {
+    let fonts = FontRegistry.new()
+    render_html_impl(html.clone(), options.clone(), mut fonts, true)
 }
 
 pub fn render_html_to_pdf_default(html: str) -> RenderResult {

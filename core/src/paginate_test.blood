@@ -50,7 +50,19 @@ priv fn pt_run_paginate(html: str, options: RenderOptions) -> PaginationOutput {
         sheet,
         options,
     )
-    paginate_document_with_images(move lo.root, lo.fixed_boxes.view_of(), sheet, options, title, mut fonts, lo.images.view_of())
+    paginate_document_with_images(
+        move lo.root,
+        lo.fixed_boxes.view_of(),
+        move lo.style_pool,
+        move lo.edge_pool,
+        move lo.run_pool,
+        move lo.extras,
+        sheet,
+        options,
+        title,
+        mut fonts,
+        lo.images.view_of(),
+    )
 }
 
 priv fn pt_page_contains_text(page: PageDisplayList, needle: str) -> bool {
@@ -1217,6 +1229,55 @@ test "paginate table top caption paints above thead and bottom caption paints af
     assert thead_y > cap_y + 5.0
     assert body_y > thead_y + 5.0
     assert tfoot_y > body_y + 5.0
+}
+
+priv fn pt_bytes_contains(hay: [u8], needle_s: str) -> bool {
+    let needle = std.bytes.of_str(needle_s)
+    if needle.is_empty() || needle.len() > hay.len() {
+        return false
+    }
+    let lim = hay.len() - needle.len() + 1u64
+    for i in 0..lim {
+        let ok = true
+        for j in 0..needle.len() {
+            if hay[i + j] != needle[j] {
+                ok = false
+                break
+            }
+        }
+        if ok {
+            return true
+        }
+    }
+    false
+}
+
+test "lazy table streaming produces exact page count and single /Contents streams with margin boxes" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("<!doctype html><html><head><style>")
+    b.push_str("@page { size: 400pt 260pt; margin: 30pt 20pt 30pt 20pt; @bottom-right { content: \"Page \" counter(page) \" of \" counter(pages); font-size: 7pt; } }")
+    b.push_str("body { margin: 0; font-size: 8pt; } table { width: 100%; border-collapse: collapse; }")
+    b.push_str("th { padding: 4pt; background: #1e293b; color: #fff; border-bottom: 1pt solid #c8102e; }")
+    b.push_str("td { padding: 3pt 4pt; border-bottom: 0.5pt solid #cbd5e1; }")
+    b.push_str("tbody tr:nth-child(even) td { background: #f8fafc; }")
+    b.push_str("</style></head><body><table><thead><tr><th>ID</th><th>Label</th></tr></thead><tbody>")
+    for i in 1..85u64 {
+        b.push_str("<tr><td>ROW-")
+        b.push_u64(i)
+        b.push_str("</td><td>Item ")
+        b.push_u64(i)
+        b.push_str("</td></tr>")
+    }
+    b.push_str("</tbody></table></body></html>")
+    let html_vec = std.bytes.Bytes.into_vec(move b)
+    let html = std.bytes.to_str(html_vec.view_of())?
+
+    let eager = pt_run_paginate(html, RenderOptions.default())
+    let rendered = render_html_to_pdf(html, RenderOptions.default())
+    assert rendered.page_count == eager.pages.len().to_u32()
+    assert rendered.page_count >= 4u32
+    assert !pt_bytes_contains(rendered.pdf_bytes.view_of(), "/Contents [")
+    assert pt_bytes_contains(rendered.pdf_bytes.view_of(), "/Contents ")
 }
 
 

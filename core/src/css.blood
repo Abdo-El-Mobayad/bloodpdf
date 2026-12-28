@@ -7,9 +7,28 @@ namespace bloodpdf
 // ============================================================================
 
 pub struct StyledTree {
-    pub styles: Vec<ComputedStyle>
-    pub before_styles: Vec<Option<ComputedStyle>>
-    pub after_styles: Vec<Option<ComputedStyle>>
+    pub pool: StylePool
+    pub node_style: Vec<u32>
+    pub before_styles: Map<u32, u32>
+    pub after_styles: Map<u32, u32>
+}
+
+pub fn StyledTree.node_style_id(st: StyledTree, node_id: u32) -> u32 {
+    let idx = node_id.to_u64()
+    if idx < st.node_style.len() { st.node_style[idx] } else { 0u32 }
+}
+
+pub fn StyledTree.style_of(st: StyledTree, node_id: u32) -> ComputedStyle {
+    let sid = st.node_style_id(node_id)
+    st.pool.get(sid)
+}
+
+pub fn StyledTree.before_style_id(st: StyledTree, node_id: u32) -> Option<u32> {
+    st.before_styles.lookup(node_id)
+}
+
+pub fn StyledTree.after_style_id(st: StyledTree, node_id: u32) -> Option<u32> {
+    st.after_styles.lookup(node_id)
 }
 
 pub struct ResolvedPageStyle {
@@ -1251,13 +1270,24 @@ priv fn css_resolve_var_lookup(name: str, custom_props: Map<str, str>) -> Option
 }
 
 priv fn css_has_var_call(raw: str) -> bool {
-    if raw.len() < 5 {
+    let n = raw.len()
+    if n < 5 {
         return false
     }
-    if raw.contains("var(") {
-        return true
+    let i: u64 = 0
+    while i + 4 <= n {
+        let b0 = raw.byte(i)
+        if b0 == 'v' || b0 == 'V' {
+            let b1 = raw.byte(i + 1)
+            let b2 = raw.byte(i + 2)
+            let b3 = raw.byte(i + 3)
+            if (b1 == 'a' || b1 == 'A') && (b2 == 'r' || b2 == 'R') && b3 == '(' {
+                return true
+            }
+        }
+        i += 1
     }
-    std.text.ascii_lower_str(raw).contains("var(")
+    false
 }
 
 priv fn css_resolve_var_visited(raw: str, custom_props: Map<str, str>, visited: Vec<str>, depth: u32) -> Option<str> {
@@ -1386,12 +1416,14 @@ pub fn resolve_var_refs(raw: str, custom_props: Map<str, str>) -> str {
 }
 
 // Fast ancestor-chain var() resolution without cloning custom_props per DOM node
-priv fn css_lookup_var_in_chain(tree: DomTree, node_id: u32, node_props: Vec<Map<str, str>>, name: str) -> Option<str> {
-    let cur_opt: Option<u32> = .Some(node_id)
-    while cur_opt is .Some(cid) {
-        let idx = cid.to_u64()
-        if idx < node_props.len() {
-            if node_props[idx].get_view(name) is .Some(v) {
+priv fn css_lookup_var_in_chain(tree: DomTree, node_id: u32, node_props: Map<u32, Map<str, str>>, name: str) -> Option<str> {
+    if node_props.is_empty() {
+        return .None
+    }
+    let cur = node_id
+    while cur != DOM_NONE {
+        if node_props.get_view(cur) is .Some(m) {
+            if m.get_view(name) is .Some(v) {
                 let s = v.to_owned()
                 if s == "__css_invalid_var__" {
                     return .None
@@ -1399,10 +1431,11 @@ priv fn css_lookup_var_in_chain(tree: DomTree, node_id: u32, node_props: Vec<Map
                 return .Some(s)
             }
         }
+        let idx = cur.to_u64()
         if idx < tree.nodes.len() {
-            cur_opt = tree.nodes[idx].parent
+            cur = tree.nodes[idx].parent
         } else {
-            cur_opt = .None
+            cur = DOM_NONE
         }
     }
     .None
@@ -1412,7 +1445,7 @@ priv fn css_resolve_var_chain_visited(
     raw: str,
     tree: DomTree,
     node_id: u32,
-    node_props: Vec<Map<str, str>>,
+    node_props: Map<u32, Map<str, str>>,
     visited: Vec<str>,
     depth: u32,
 ) -> Option<str> {
@@ -1527,7 +1560,10 @@ priv fn css_resolve_var_chain_visited(
     .Some(std.text.from_utf8_lossy(out.view_of()))
 }
 
-priv fn css_resolve_var_chain_depth(raw: str, tree: DomTree, node_id: u32, node_props: Vec<Map<str, str>>, _depth: u32) -> str {
+priv fn css_resolve_var_chain_depth(raw: str, tree: DomTree, node_id: u32, node_props: Map<u32, Map<str, str>>, _depth: u32) -> str {
+    if !css_has_var_call(raw) {
+        return raw.clone()
+    }
     let empty_vis: Vec<str> = []
     match css_resolve_var_chain_visited(raw, tree, node_id, node_props, empty_vis, 0) {
         .Some(v) => v
@@ -3504,98 +3540,195 @@ pub fn selector_specificity(selector: str) -> Specificity {
     }
 }
 
-// Precomputed O(1) DOM metadata for fast selector matching on huge documents
+// Precomputed O(1) compact DOM metadata for fast, zero-clone selector matching
 priv struct CssDomIndex {
     elem_index: Vec<u32>
     elem_count: Vec<u32>
-    prev_elem: Vec<Option<u32>>
+    prev_elem: Vec<u32>
     type_index: Vec<u32>
     type_count: Vec<u32>
-    classes: Vec<Vec<str>>
-    id_attr: Vec<str>
-    style_attr: Vec<str>
-    lower_tag: Vec<str>
+    id_name_id: u32
+    class_name_id: u32
+    style_name_id: u32
 }
 
-priv fn css_build_dom_index(tree: DomTree) -> CssDomIndex {
-    let n = tree.nodes.len()
-    let elem_index: Vec<u32> = Vec.filled(n, 0)
-    let elem_count: Vec<u32> = Vec.filled(n, 0)
-    let prev_elem: Vec<Option<u32>> = Vec.filled(n, .None)
-    let type_index: Vec<u32> = Vec.filled(n, 0)
-    let type_count: Vec<u32> = Vec.filled(n, 0)
-    let classes: Vec<Vec<str>> = Vec.with_capacity(n)
-    let id_attr: Vec<str> = Vec.with_capacity(n)
-    let style_attr: Vec<str> = Vec.with_capacity(n)
-    let lower_tag: Vec<str> = Vec.with_capacity(n)
-
-    for i in 0..n {
-        let lt = if tree.nodes[i].is_svg {
-            std.text.ascii_lower_str(tree.nodes[i].tag)
-        } else {
-            tree.nodes[i].tag.clone()
+priv fn css_find_pool_id(pool: [str], target: str) -> u32 {
+    for i in 0..pool.len() {
+        if pool[i] == target {
+            return i.to_u32()
         }
-        lower_tag.push(lt)
+    }
+    DOM_NONE
+}
 
-        let id_val: str = ""
-        let st_val: str = ""
-        let cls_list: Vec<str> = []
-        for a in tree.nodes[i].attrs {
-            if a.name == "id" {
-                id_val = a.value.clone()
-            } else if a.name == "style" {
-                st_val = a.value.clone()
-            } else if a.name == "class" {
-                let toks = css_split_ws_tokens(a.value)
-                for tok in move toks {
-                    if !tok.is_empty() {
-                        cls_list.push(move tok)
-                    }
+priv fn css_node_find_attr_span(tree: DomTree, node_id: u32, target_name_id: u32) -> Option<(u64, u64)> {
+    if target_name_id == DOM_NONE {
+        return .None
+    }
+    let idx = node_id.to_u64()
+    if idx >= tree.nodes.len() || tree.nodes[idx].kind != NodeKind.Element {
+        return .None
+    }
+    let n = tree.nodes[idx]
+    if n.data_len == 0 {
+        return .None
+    }
+    let start = n.data_start.to_u64()
+    let end = start + n.data_len.to_u64()
+    let i = start
+    while i < end && i < tree.attrs.len() {
+        let a = tree.attrs[i]
+        if a.name_id == target_name_id {
+            let vs = a.val_start.to_u64()
+            let ve = vs + a.val_len.to_u64()
+            if ve <= tree.text_buf.len() {
+                return .Some((vs, ve))
+            }
+            return .Some((0, 0))
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn css_node_tag_eq_lower(tree: DomTree, node_id: u32, target_lower: str) -> bool {
+    let idx = node_id.to_u64()
+    let n = tree.nodes[idx]
+    let tid = n.tag_id.to_u64()
+    if tid >= tree.tag_pool.len() {
+        return false
+    }
+    if !n.is_svg {
+        tree.tag_pool[tid] == target_lower
+    } else {
+        std.text.eq_ignore_ascii_case(tree.tag_pool[tid], target_lower)
+    }
+}
+
+priv fn css_node_has_class(tree: DomTree, dom: CssDomIndex, node_id: u32, req_class: str) -> bool {
+    let .Some((vs, ve)) = css_node_find_attr_span(tree, node_id, dom.class_name_id) else {
+        return false
+    }
+    let i = vs
+    while i < ve {
+        while i < ve && css_is_space(tree.text_buf.byte(i)) {
+            i += 1
+        }
+        if i >= ve {
+            break
+        }
+        let s = i
+        while i < ve && !css_is_space(tree.text_buf.byte(i)) {
+            i += 1
+        }
+        let tok: view str = tree.text_buf[s..i]
+        if tok == req_class {
+            return true
+        }
+    }
+    false
+}
+
+priv fn css_node_id_eq(tree: DomTree, dom: CssDomIndex, node_id: u32, req_id: str) -> bool {
+    let .Some((vs, ve)) = css_node_find_attr_span(tree, node_id, dom.id_name_id) else {
+        return false
+    }
+    let v: view str = tree.text_buf[vs..ve]
+    v == req_id
+}
+
+priv fn css_build_dom_index_selective(
+    tree: DomTree,
+    need_elem_idx: bool,
+    need_elem_cnt: bool,
+    need_prev_elem: bool,
+    need_type: bool,
+) -> CssDomIndex {
+    let n = tree.nodes.len()
+    let pv = tree.tag_pool.view_of()
+    let id_name_id = css_find_pool_id(pv, "id")
+    let class_name_id = css_find_pool_id(pv, "class")
+    let style_name_id = css_find_pool_id(pv, "style")
+
+    let elem_index: Vec<u32> = if need_elem_idx { Vec.filled(n, 0u32) } else { [] }
+    let elem_count: Vec<u32> = if need_elem_cnt { Vec.filled(n, 0u32) } else { [] }
+    let prev_elem: Vec<u32> = if need_prev_elem { Vec.filled(n, DOM_NONE) } else { [] }
+    let type_index: Vec<u32> = if need_type { Vec.filled(n, 0u32) } else { [] }
+    let type_count: Vec<u32> = if need_type { Vec.filled(n, 0u32) } else { [] }
+
+    if need_elem_idx || need_elem_cnt || need_prev_elem || need_type {
+        // Scratch buffers reused across all parents (zero per-parent Map/Vec allocations!)
+        let elem_children: Vec<u32> = []
+        let tag_ids_seen: Vec<u16> = []
+        let tag_counts_seen: Vec<u32> = []
+        for pid in 0..n {
+            let first = tree.nodes[pid].first_child
+            if first == DOM_NONE {
+                continue
+            }
+            elem_children.truncate(0)
+            let cid = first
+            while cid != DOM_NONE {
+                let cidx = cid.to_u64()
+                if tree.nodes[cidx].kind == NodeKind.Element {
+                    elem_children.push(cid)
+                }
+                cid = tree.nodes[cidx].next_sibling
+            }
+            let total = elem_children.len().to_u32()
+            if total == 0 {
+                continue
+            }
+            if need_elem_idx || need_elem_cnt || need_prev_elem {
+                let prev = DOM_NONE
+                for ei in 0..elem_children.len() {
+                    let ecid = elem_children[ei]
+                    let cidx = ecid.to_u64()
+                    if need_elem_idx { elem_index[cidx] = ei.to_u32() + 1 }
+                    if need_elem_cnt { elem_count[cidx] = total }
+                    if need_prev_elem { prev_elem[cidx] = prev }
+                    prev = ecid
                 }
             }
-        }
-        classes.push(cls_list)
-        id_attr.push(id_val)
-        style_attr.push(st_val)
-    }
-
-    // Compute sibling indices in a single O(N) pass over parents
-    for pid in 0..n {
-        let ch_count = tree.nodes[pid].children.len()
-        if ch_count == 0 {
-            continue
-        }
-        let elem_children: Vec<u32> = []
-        for ci in 0..ch_count {
-            let cid = tree.nodes[pid].children[ci]
-            if tree.nodes[cid.to_u64()].kind == NodeKind.Element {
-                elem_children.push(cid)
-            }
-        }
-        let total: u32 = elem_children.len().to_u32()
-        let prev: Option<u32> = .None
-        let tag_counts: Map<str, u32> = Map.new()
-        for ei in 0..elem_children.len() {
-            let cid = elem_children[ei]
-            let cidx = cid.to_u64()
-            elem_index[cidx] = ei.to_u32() + 1
-            elem_count[cidx] = total
-            prev_elem[cidx] = prev
-            prev = .Some(cid)
-
-            let tg = lower_tag[cidx].clone()
-            let cur_tc: u32 = match tag_counts.get_view(tg) {
-                .Some(v) => v.to_owned() + 1
-                .None => 1
-            }
-            tag_counts.insert(tg, cur_tc)
-            type_index[cidx] = cur_tc
-        }
-        for ei in 0..elem_children.len() {
-            let cid = elem_children[ei]
-            let cidx = cid.to_u64()
-            if tag_counts.get_view(lower_tag[cidx]) is .Some(tc) {
-                type_count[cidx] = tc.to_owned()
+            if need_type {
+                if total == 1 {
+                    let cidx = elem_children[0].to_u64()
+                    type_index[cidx] = 1u32
+                    type_count[cidx] = 1u32
+                } else {
+                    tag_ids_seen.truncate(0)
+                    tag_counts_seen.truncate(0)
+                    for ei in 0..elem_children.len() {
+                        let cidx = elem_children[ei].to_u64()
+                        let tid = tree.nodes[cidx].tag_id
+                        let slot: Option<u64> = .None
+                        for si in 0..tag_ids_seen.len() {
+                            if tag_ids_seen[si] == tid {
+                                slot = .Some(si)
+                                break
+                            }
+                        }
+                        if slot is .Some(si) {
+                            let nc = tag_counts_seen[si] + 1
+                            tag_counts_seen[si] = nc
+                            type_index[cidx] = nc
+                        } else {
+                            tag_ids_seen.push(tid)
+                            tag_counts_seen.push(1u32)
+                            type_index[cidx] = 1u32
+                        }
+                    }
+                    for ei in 0..elem_children.len() {
+                        let cidx = elem_children[ei].to_u64()
+                        let tid = tree.nodes[cidx].tag_id
+                        for si in 0..tag_ids_seen.len() {
+                            if tag_ids_seen[si] == tid {
+                                type_count[cidx] = tag_counts_seen[si]
+                                break
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -3606,27 +3739,48 @@ priv fn css_build_dom_index(tree: DomTree) -> CssDomIndex {
         prev_elem
         type_index
         type_count
-        classes
-        id_attr
-        style_attr
-        lower_tag
+        id_name_id
+        class_name_id
+        style_name_id
     }
+}
+
+priv fn css_build_dom_index(tree: DomTree) -> CssDomIndex {
+    css_build_dom_index_selective(tree, true, true, true, true)
 }
 
 priv fn css_attr_matches(tree: DomTree, node_id: u32, sel: CssAttrSelector) -> bool {
     let idx = node_id.to_u64()
-    let found_val: Option<str> = for a in tree.nodes[idx].attrs {
-        if std.text.eq_ignore_ascii_case(a.name, sel.name) {
-            break .Some(a.value.clone())
-        }
-    } else {
-        .None
+    let n = tree.nodes[idx]
+    if n.kind != NodeKind.Element || n.data_len == 0 {
+        return false
     }
-    let .Some(raw_val) = found_val else { return false }
+    let start = n.data_start.to_u64()
+    let end = start + n.data_len.to_u64()
+    let found_span: Option<(u64, u64)> = .None
+    let ai = start
+    while ai < end && ai < tree.attrs.len() {
+        let a = tree.attrs[ai]
+        let nid = a.name_id.to_u64()
+        if nid < tree.tag_pool.len() && std.text.eq_ignore_ascii_case(tree.tag_pool[nid], sel.name) {
+            let vs = a.val_start.to_u64()
+            let ve = vs + a.val_len.to_u64()
+            if ve <= tree.text_buf.len() {
+                found_span = .Some((vs, ve))
+            } else {
+                found_span = .Some((0, 0))
+            }
+            break
+        }
+        ai += 1
+    }
+    let .Some((vs, ve)) = found_span else { return false }
     if sel.op == CssAttrOp.Exists {
         return true
     }
-    let v = if sel.case_insensitive { std.text.ascii_lower_str(raw_val) } else { raw_val }
+    let raw_v: view str = tree.text_buf[vs..ve]
+    let raw_owned = raw_v.to_owned()
+    let v = if sel.case_insensitive { std.text.ascii_lower_str(raw_owned) } else { raw_owned }
     let target = if sel.case_insensitive { std.text.ascii_lower_str(sel.value) } else { sel.value.clone() }
     match sel.op {
         CssAttrOp.Exists => true
@@ -3646,16 +3800,16 @@ priv fn css_attr_matches(tree: DomTree, node_id: u32, sel: CssAttrSelector) -> b
 }
 
 priv fn css_node_is_empty(tree: DomTree, node_id: u32) -> bool {
-    let idx = node_id.to_u64()
-    for ci in 0..tree.nodes[idx].children.len() {
-        let cid = tree.nodes[idx].children[ci]
-        let ck = tree.nodes[cid.to_u64()].kind
-        if ck == NodeKind.Element {
+    let cid = tree.nodes[node_id.to_u64()].first_child
+    while cid != DOM_NONE {
+        let cn = tree.nodes[cid.to_u64()]
+        if cn.kind == NodeKind.Element {
             return false
         }
-        if ck == NodeKind.Text && !tree.nodes[cid.to_u64()].text.is_empty() {
+        if cn.kind == NodeKind.Text && cn.data_len > 0 {
             return false
         }
+        cid = cn.next_sibling
     }
     true
 }
@@ -3668,15 +3822,14 @@ priv fn css_matches_compound(tree: DomTree, dom: CssDomIndex, node_id: u32, comp
     if idx >= tree.nodes.len() || tree.nodes[idx].kind != NodeKind.Element {
         return false
     }
-    if !comp.tag.is_empty() && dom.lower_tag[idx] != comp.tag {
+    if !comp.tag.is_empty() && !css_node_tag_eq_lower(tree, node_id, comp.tag) {
         return false
     }
-    if !comp.id.is_empty() && dom.id_attr[idx] != comp.id {
+    if !comp.id.is_empty() && !css_node_id_eq(tree, dom, node_id, comp.id) {
         return false
     }
     for ci in 0..comp.classes.len() {
-        let req = comp.classes[ci].clone()
-        if !dom.classes[idx].contains(req) {
+        if !css_node_has_class(tree, dom, node_id, comp.classes[ci]) {
             return false
         }
     }
@@ -3687,63 +3840,66 @@ priv fn css_matches_compound(tree: DomTree, dom: CssDomIndex, node_id: u32, comp
     }
     for pi in 0..comp.pseudos.len() {
         let ok = match comp.pseudos[pi] {
-            CssPseudoClass.FirstChild => dom.elem_index[idx] == 1
-            CssPseudoClass.LastChild => dom.elem_index[idx] > 0 && dom.elem_index[idx] == dom.elem_count[idx]
-            CssPseudoClass.OnlyChild => dom.elem_count[idx] == 1
-            CssPseudoClass.FirstOfType => dom.type_index[idx] == 1
-            CssPseudoClass.LastOfType => dom.type_index[idx] > 0 && dom.type_index[idx] == dom.type_count[idx]
-            CssPseudoClass.OnlyOfType => dom.type_count[idx] == 1
-            CssPseudoClass.NthChild { a, b } => dom.elem_index[idx] > 0 && css_matches_an_plus_b(dom.elem_index[idx], a, b)
+            CssPseudoClass.FirstChild => idx < dom.elem_index.len() && dom.elem_index[idx] == 1
+            CssPseudoClass.LastChild => idx < dom.elem_index.len() && dom.elem_index[idx] > 0 && dom.elem_index[idx] == dom.elem_count[idx]
+            CssPseudoClass.OnlyChild => idx < dom.elem_count.len() && dom.elem_count[idx] == 1
+            CssPseudoClass.FirstOfType => idx < dom.type_index.len() && dom.type_index[idx] == 1
+            CssPseudoClass.LastOfType => idx < dom.type_index.len() && dom.type_index[idx] > 0 && dom.type_index[idx] == dom.type_count[idx]
+            CssPseudoClass.OnlyOfType => idx < dom.type_count.len() && dom.type_count[idx] == 1
+            CssPseudoClass.NthChild { a, b } => idx < dom.elem_index.len() && dom.elem_index[idx] > 0 && css_matches_an_plus_b(dom.elem_index[idx], a, b)
             CssPseudoClass.NthLastChild { a, b } => {
-                if dom.elem_index[idx] == 0 {
+                if idx >= dom.elem_index.len() || dom.elem_index[idx] == 0 {
                     false
                 } else {
                     let from_end = dom.elem_count[idx] - dom.elem_index[idx] + 1
                     css_matches_an_plus_b(from_end, a, b)
                 }
             }
-            CssPseudoClass.NthOfType { a, b } => dom.type_index[idx] > 0 && css_matches_an_plus_b(dom.type_index[idx], a, b)
+            CssPseudoClass.NthOfType { a, b } => idx < dom.type_index.len() && dom.type_index[idx] > 0 && css_matches_an_plus_b(dom.type_index[idx], a, b)
             CssPseudoClass.NthLastOfType { a, b } => {
-                if dom.type_index[idx] == 0 {
+                if idx >= dom.type_index.len() || dom.type_index[idx] == 0 {
                     false
                 } else {
                     let from_end = dom.type_count[idx] - dom.type_index[idx] + 1
                     css_matches_an_plus_b(from_end, a, b)
                 }
             }
-            CssPseudoClass.Root => match tree.nodes[idx].parent {
-                .Some(pid) => tree.nodes[pid.to_u64()].kind == NodeKind.Document
-                .None => true
+            CssPseudoClass.Root => {
+                let p = tree.nodes[idx].parent
+                p == DOM_NONE || tree.nodes[p.to_u64()].kind == NodeKind.Document
             }
             CssPseudoClass.Empty => css_node_is_empty(tree, node_id)
-            CssPseudoClass.Link => dom.lower_tag[idx] == "a" && tree.nodes[idx].has_attr("href")
+            CssPseudoClass.Link => css_node_tag_eq_lower(tree, node_id, "a") && tree.node_has_attr(node_id, "href")
             CssPseudoClass.Checked => {
-                (dom.lower_tag[idx] == "input" && tree.nodes[idx].has_attr("checked"))
-                    || (dom.lower_tag[idx] == "option" && tree.nodes[idx].has_attr("selected"))
+                (css_node_tag_eq_lower(tree, node_id, "input") && tree.node_has_attr(node_id, "checked"))
+                    || (css_node_tag_eq_lower(tree, node_id, "option") && tree.node_has_attr(node_id, "selected"))
             }
             CssPseudoClass.Disabled => {
-                let is_ctrl = dom.lower_tag[idx] == "input" || dom.lower_tag[idx] == "button" || dom.lower_tag[idx] == "select"
-                    || dom.lower_tag[idx] == "textarea" || dom.lower_tag[idx] == "option" || dom.lower_tag[idx] == "optgroup" || dom.lower_tag[idx] == "fieldset"
-                is_ctrl && tree.nodes[idx].has_attr("disabled")
+                let is_ctrl = css_node_tag_eq_lower(tree, node_id, "input") || css_node_tag_eq_lower(tree, node_id, "button")
+                    || css_node_tag_eq_lower(tree, node_id, "select") || css_node_tag_eq_lower(tree, node_id, "textarea")
+                    || css_node_tag_eq_lower(tree, node_id, "option") || css_node_tag_eq_lower(tree, node_id, "optgroup")
+                    || css_node_tag_eq_lower(tree, node_id, "fieldset")
+                is_ctrl && tree.node_has_attr(node_id, "disabled")
             }
             CssPseudoClass.Enabled => {
-                let is_ctrl = dom.lower_tag[idx] == "input" || dom.lower_tag[idx] == "button" || dom.lower_tag[idx] == "select"
-                    || dom.lower_tag[idx] == "textarea" || dom.lower_tag[idx] == "option" || dom.lower_tag[idx] == "optgroup" || dom.lower_tag[idx] == "fieldset"
-                is_ctrl && !tree.nodes[idx].has_attr("disabled")
+                let is_ctrl = css_node_tag_eq_lower(tree, node_id, "input") || css_node_tag_eq_lower(tree, node_id, "button")
+                    || css_node_tag_eq_lower(tree, node_id, "select") || css_node_tag_eq_lower(tree, node_id, "textarea")
+                    || css_node_tag_eq_lower(tree, node_id, "option") || css_node_tag_eq_lower(tree, node_id, "optgroup")
+                    || css_node_tag_eq_lower(tree, node_id, "fieldset")
+                is_ctrl && !tree.node_has_attr(node_id, "disabled")
             }
             CssPseudoClass.Lang { code } => {
-                let cur_opt: Option<u32> = .Some(node_id)
+                let cur = node_id
                 let matched_lang = false
-                while cur_opt is .Some(cid) {
-                    let cidx = cid.to_u64()
-                    if tree.nodes[cidx].get_attr("lang") is .Some(lv) {
+                while cur != DOM_NONE {
+                    if tree.node_get_attr(cur, "lang") is .Some(lv) {
                         let ll = std.text.ascii_lower_str(lv.trim())
                         if ll == code || (ll.starts_with(code) && ll.len() > code.len() && ll.byte(code.len()) == '-') {
                             matched_lang = true
                         }
                         break
                     }
-                    cur_opt = tree.nodes[cidx].parent
+                    cur = tree.nodes[cur.to_u64()].parent
                 }
                 matched_lang
             }
@@ -3795,35 +3951,46 @@ priv fn css_matches_complex_at(tree: DomTree, dom: CssDomIndex, node_id: u32, se
     let next_comp = comp_idx - 1
     match comb {
         CssCombinator.Child => {
-            let .Some(pid) = tree.nodes[node_id.to_u64()].parent else { return false }
-            if tree.nodes[pid.to_u64()].kind != NodeKind.Element {
+            let pid = tree.nodes[node_id.to_u64()].parent
+            if pid == DOM_NONE || tree.nodes[pid.to_u64()].kind != NodeKind.Element {
                 return false
             }
             css_matches_complex_at(tree, dom, pid, sel, next_comp, depth + 1)
         }
         CssCombinator.Descendant => {
             let cur = tree.nodes[node_id.to_u64()].parent
-            while cur is .Some(pid) {
-                if tree.nodes[pid.to_u64()].kind == NodeKind.Element {
-                    if css_matches_complex_at(tree, dom, pid, sel, next_comp, depth + 1) {
+            while cur != DOM_NONE {
+                if tree.nodes[cur.to_u64()].kind == NodeKind.Element {
+                    if css_matches_complex_at(tree, dom, cur, sel, next_comp, depth + 1) {
                         return true
                     }
                 }
-                cur = tree.nodes[pid.to_u64()].parent
+                cur = tree.nodes[cur.to_u64()].parent
             }
             false
         }
         CssCombinator.AdjacentSibling => {
-            let .Some(sid) = dom.prev_elem[node_id.to_u64()] else { return false }
+            let nidx = node_id.to_u64()
+            if nidx >= dom.prev_elem.len() {
+                return false
+            }
+            let sid = dom.prev_elem[nidx]
+            if sid == DOM_NONE {
+                return false
+            }
             css_matches_complex_at(tree, dom, sid, sel, next_comp, depth + 1)
         }
         CssCombinator.GeneralSibling => {
-            let cur = dom.prev_elem[node_id.to_u64()]
-            while cur is .Some(sid) {
-                if css_matches_complex_at(tree, dom, sid, sel, next_comp, depth + 1) {
+            let nidx = node_id.to_u64()
+            if nidx >= dom.prev_elem.len() {
+                return false
+            }
+            let cur = dom.prev_elem[nidx]
+            while cur != DOM_NONE {
+                if css_matches_complex_at(tree, dom, cur, sel, next_comp, depth + 1) {
                     return true
                 }
-                cur = dom.prev_elem[sid.to_u64()]
+                cur = dom.prev_elem[cur.to_u64()]
             }
             false
         }
@@ -5898,6 +6065,7 @@ priv struct CssCompiledRule {
     order: u32
     layer: u32
     is_ua: bool
+    has_custom_prop: bool
 }
 
 priv struct CssRuleIndex {
@@ -5906,6 +6074,10 @@ priv struct CssRuleIndex {
     by_class: Map<str, Vec<u64>>
     by_tag: Map<str, Vec<u64>>
     universal: Vec<u64>
+    need_elem_idx: bool
+    need_elem_cnt: bool
+    need_prev_elem: bool
+    need_type_idx: bool
 }
 
 priv fn css_map_push_u64(mut m: Map<str, Vec<u64>>, move key: str, val: u64) {
@@ -5918,6 +6090,50 @@ priv fn css_map_push_u64(mut m: Map<str, Vec<u64>>, move key: str, val: u64) {
     }
 }
 
+priv fn css_sel_scan_requirements(
+    sel: CssComplexSelector,
+    mut need_elem_idx: bool,
+    mut need_elem_cnt: bool,
+    mut need_prev_elem: bool,
+    mut need_type: bool,
+) {
+    for ci in 0..sel.combinators.len() {
+        match sel.combinators[ci] {
+            CssCombinator.AdjacentSibling | CssCombinator.GeneralSibling => { need_prev_elem = true }
+            _ => {}
+        }
+    }
+    for ci in 0..sel.compounds.len() {
+        let comp = sel.compounds[ci]
+        for pi in 0..comp.pseudos.len() {
+            match comp.pseudos[pi] {
+                CssPseudoClass.FirstChild | CssPseudoClass.NthChild { .. } => {
+                    need_elem_idx = true
+                }
+                CssPseudoClass.LastChild | CssPseudoClass.OnlyChild | CssPseudoClass.NthLastChild { .. } => {
+                    need_elem_idx = true
+                    need_elem_cnt = true
+                }
+                CssPseudoClass.FirstOfType | CssPseudoClass.LastOfType | CssPseudoClass.OnlyOfType
+                | CssPseudoClass.NthOfType { .. } | CssPseudoClass.NthLastOfType { .. } => {
+                    need_type = true
+                }
+                CssPseudoClass.Not { raw } | CssPseudoClass.Is { raw } | CssPseudoClass.Where { raw } => {
+                    let rl = std.text.ascii_lower_str(raw)
+                    if rl.contains("child") { need_elem_idx = true }
+                    if rl.contains("last-child") || rl.contains("only-child") {
+                        need_elem_idx = true
+                        need_elem_cnt = true
+                    }
+                    if rl.contains("of-type") { need_type = true }
+                    if rl.contains("+") || rl.contains("~") { need_prev_elem = true }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 priv fn css_add_sheet_rules(
     sheet: Stylesheet,
     is_ua: bool,
@@ -5926,17 +6142,30 @@ priv fn css_add_sheet_rules(
     mut by_class: Map<str, Vec<u64>>,
     mut by_tag: Map<str, Vec<u64>>,
     mut universal: Vec<u64>,
+    mut need_elem_idx: bool,
+    mut need_elem_cnt: bool,
+    mut need_prev_elem: bool,
+    mut need_type: bool,
 ) {
     for r in sheet.rules {
         if css_parse_complex_selector(r.selector) is .Some(cs) {
+            css_sel_scan_requirements(cs, mut need_elem_idx, mut need_elem_cnt, mut need_prev_elem, mut need_type)
             let ridx = rules.len()
             let rightmost = cs.compounds[cs.compounds.len() - 1].clone()
+            let has_cp = for d in r.declarations {
+                if d.property.starts_with("--") {
+                    break true
+                }
+            } else {
+                false
+            }
             rules.push(CssCompiledRule {
                 sel: cs
                 declarations: r.declarations.clone()
                 order: r.order
                 layer: r.layer
                 is_ua
+                has_custom_prop: has_cp
             })
             // Single most-selective bucket guarantees O(1) lookup with zero duplicates
             if !rightmost.id.is_empty() {
@@ -5958,15 +6187,19 @@ priv fn css_index_rules(ua: Stylesheet, author: Stylesheet) -> CssRuleIndex {
     let by_class: Map<str, Vec<u64>> = Map.new()
     let by_tag: Map<str, Vec<u64>> = Map.new()
     let universal: Vec<u64> = []
+    let need_elem_idx = false
+    let need_elem_cnt = false
+    let need_prev_elem = false
+    let need_type = false
 
-    css_add_sheet_rules(ua, true, mut rules, mut by_id, mut by_class, mut by_tag, mut universal)
-    css_add_sheet_rules(author, false, mut rules, mut by_id, mut by_class, mut by_tag, mut universal)
+    css_add_sheet_rules(ua, true, mut rules, mut by_id, mut by_class, mut by_tag, mut universal, mut need_elem_idx, mut need_elem_cnt, mut need_prev_elem, mut need_type)
+    css_add_sheet_rules(author, false, mut rules, mut by_id, mut by_class, mut by_tag, mut universal, mut need_elem_idx, mut need_elem_cnt, mut need_prev_elem, mut need_type)
 
-    CssRuleIndex { rules, by_id, by_class, by_tag, universal }
+    CssRuleIndex { rules, by_id, by_class, by_tag, universal, need_elem_idx, need_elem_cnt, need_prev_elem, need_type_idx: need_type }
 }
 
 priv struct CssMatchedDecl {
-    priority_tier: u8 // 0=UA normal, 1=Author normal, 2=Inline normal, 3=Author !important, 4=Inline !important, 5=UA !important
+    priority_tier: u8 // 0=UA normal, 1=HTML pres, 2=Author normal, 3=Inline normal, 4=Author !important, 5=Inline !important, 6=UA !important
     layer_rank: u32
     spec_a: u32
     spec_b: u32
@@ -6002,7 +6235,9 @@ priv fn css_cmp_matched_decl(x: CssMatchedDecl, y: CssMatchedDecl) -> Ordering {
 priv fn css_inherit_from(parent: ComputedStyle) -> ComputedStyle {
     let s = ComputedStyle.default()
     s.color = parent.color
-    s.font_family = parent.font_family.clone()
+    if !parent.font_family.is_empty() {
+        s.font_family = parent.font_family.clone()
+    }
     s.font_size = parent.font_size
     s.font_weight = parent.font_weight
     s.font_style = parent.font_style
@@ -6020,8 +6255,12 @@ priv fn css_inherit_from(parent: ComputedStyle) -> ComputedStyle {
     s.white_space = parent.white_space
     s.visibility = parent.visibility
     s.direction = parent.direction
-    s.lang = parent.lang.clone()
-    s.page_name = parent.page_name.clone()
+    if !parent.lang.is_empty() {
+        s.lang = parent.lang.clone()
+    }
+    if !parent.page_name.is_empty() {
+        s.page_name = parent.page_name.clone()
+    }
     s.caption_side = parent.caption_side
     s.list_style_type = parent.list_style_type
     s.list_style_inside = parent.list_style_inside
@@ -6076,50 +6315,58 @@ priv fn css_apply_matched_list(
     mut matched: Vec<CssMatchedDecl>,
     tree: DomTree,
     node_id: u32,
-    mut node_props: Vec<Map<str, str>>,
+    mut node_props: Map<u32, Map<str, str>>,
     rem_pt: f64,
     vw_pt: f64,
     vh_pt: f64,
-) {
+) -> bool {
     if matched.is_empty() {
-        return
+        return false
     }
     matched.sort_by { a, b => css_cmp_matched_decl(a, b) }
 
     // Pass 1a: store ALL raw custom properties (`--*`) in cascade order first so
     // forward references (`--a: var(--b); --b: #ff0000;`) resolve lazily!
     let custom_keys: Vec<str> = []
+    let raw_map: Map<str, str> = Map.new()
     for i in 0..matched.len() {
         if matched[i].property.starts_with("--") {
             let k = matched[i].property.clone()
-            node_props[node_id.to_u64()].insert(k.clone(), matched[i].value.clone())
+            raw_map.insert(k.clone(), matched[i].value.clone())
             if !custom_keys.contains(k.clone()) {
                 custom_keys.push(k)
             }
         }
     }
+    let defined_custom_props = !custom_keys.is_empty()
     // Pass 1b: resolve all custom properties on this element with cycle detection
-    if !custom_keys.is_empty() {
+    if defined_custom_props {
+        node_props.insert(node_id, move raw_map)
         let resolved_vals: Vec<Option<str>> = []
         for k in custom_keys {
-            if node_props[node_id.to_u64()].get_view(k) is .Some(raw_v) {
+            let raw_opt: Option<str> = if node_props.get_view(node_id) is .Some(m) {
+                if m.get_view(k) is .Some(rv) { .Some(rv.to_owned()) } else { .None }
+            } else {
+                .None
+            }
+            if raw_opt is .Some(raw_v) {
                 let vis: Vec<str> = [k.clone()]
-                resolved_vals.push(css_resolve_var_chain_visited(raw_v.to_owned(), tree, node_id, node_props, vis, 0))
+                resolved_vals.push(css_resolve_var_chain_visited(raw_v, tree, node_id, node_props, vis, 0))
             } else {
                 resolved_vals.push(.None)
             }
         }
+        let final_map: Map<str, str> = Map.new()
         for ki in 0..custom_keys.len() {
             let k = custom_keys[ki].clone()
             if resolved_vals[ki] is .Some(rv) {
-                let rv_owned = rv.clone()
-                node_props[node_id.to_u64()].insert(k.clone(), rv_owned.clone())
-                style.custom_props.insert(k, rv_owned)
+                final_map.insert(k, rv.clone())
             } else {
                 // Cyclic/invalid custom property: mark invalid so fallbacks trigger
-                node_props[node_id.to_u64()].insert(k.clone(), "__css_invalid_var__")
+                final_map.insert(k, "__css_invalid_var__")
             }
         }
+        node_props.insert(node_id, move final_map)
     }
 
     // Pass 2: font-size and color (needed for `em` and `currentColor` on this element)
@@ -6165,6 +6412,7 @@ priv fn css_apply_matched_list(
             css_apply_declaration(mut style, parent, p, val, ctx)
         }
     }
+    defined_custom_props
 }
 
 priv fn css_push_pres_decl(mut matched: Vec<CssMatchedDecl>, prop: str, val: str, idx: u32) {
@@ -6181,99 +6429,163 @@ priv fn css_push_pres_decl(mut matched: Vec<CssMatchedDecl>, prop: str, val: str
     })
 }
 
+priv fn css_node_may_have_presentational(tree: DomTree, node_id: u32) -> bool {
+    let idx = node_id.to_u64()
+    let n = tree.nodes[idx]
+    if n.is_svg {
+        return false
+    }
+    if n.data_len > 0 {
+        let start = n.data_start.to_u64()
+        let end = start + n.data_len.to_u64()
+        let ai = start
+        while ai < end && ai < tree.attrs.len() {
+            let nid = tree.attrs[ai].name_id.to_u64()
+            if nid < tree.tag_pool.len() {
+                let aname: view str = tree.tag_pool[nid]
+                if aname == "lang" || aname == "dir" || aname == "type" || aname == "align"
+                    || aname == "valign" || aname == "bgcolor" || aname == "cellspacing"
+                    || aname == "width" || aname == "height"
+                {
+                    return true
+                }
+            }
+            ai += 1
+        }
+    }
+    let tag: view str = tree.tag_pool[n.tag_id.to_u64()]
+    if tag == "td" || tag == "th" {
+        let cur = n.parent
+        let steps: u32 = 0
+        while cur != DOM_NONE && steps < 4 {
+            steps += 1
+            let pnode = tree.nodes[cur.to_u64()]
+            if pnode.kind != NodeKind.Element {
+                break
+            }
+            let ptag: view str = tree.tag_pool[pnode.tag_id.to_u64()]
+            if (ptag == "tr" || ptag == "tbody" || ptag == "thead" || ptag == "tfoot") && pnode.data_len > 0 {
+                if tree.node_has_attr(cur, "valign") {
+                    return true
+                }
+            }
+            if ptag == "table" {
+                if pnode.data_len > 0 && tree.node_has_attr(cur, "cellpadding") {
+                    return true
+                }
+                break
+            }
+            cur = pnode.parent
+        }
+    }
+    false
+}
+
 priv fn css_collect_html_presentational_decls(
     tree: DomTree,
     node_id: u32,
     mut base: ComputedStyle,
     mut matched: Vec<CssMatchedDecl>,
 ) {
-    let node = tree.nodes[node_id.to_u64()]
+    let idx = node_id.to_u64()
+    let node = tree.nodes[idx]
     if node.is_svg {
         return
     }
+    let tag: view str = tree.tag_pool[node.tag_id.to_u64()]
     let di: u32 = 0
     let has_own_valign = false
-    for a in node.attrs {
-        if a.name == "lang" {
-            let lv = a.value.trim()
-            if !lv.is_empty() {
-                base.lang = lv
-            }
-        } else if a.name == "dir" {
-            let dl = std.text.ascii_lower_str(a.value.trim())
-            if dl == "rtl" { base.direction = Direction.Rtl }
-            else if dl == "ltr" { base.direction = Direction.Ltr }
-        } else if a.name == "type" && node.tag == "ol" {
-            let tv = a.value.trim()
-            if tv == "a" { base.list_style_type = ListStyleType.LowerAlpha }
-            else if tv == "A" { base.list_style_type = ListStyleType.UpperAlpha }
-            else if tv == "i" { base.list_style_type = ListStyleType.LowerRoman }
-            else if tv == "I" { base.list_style_type = ListStyleType.UpperRoman }
-            else if tv == "1" { base.list_style_type = ListStyleType.Decimal }
-        } else if a.name == "align" {
-            let al = std.text.ascii_lower_str(a.value.trim())
-            if al == "left" || al == "center" || al == "right" || al == "justify" {
-                css_push_pres_decl(mut matched, "text-align", al, di)
-                di += 1
-            }
-        } else if a.name == "valign" && (node.tag == "td" || node.tag == "th" || node.tag == "tr" || node.tag == "thead" || node.tag == "tbody" || node.tag == "tfoot") {
-            let vl = std.text.ascii_lower_str(a.value.trim())
-            if vl == "top" || vl == "middle" || vl == "bottom" || vl == "baseline" {
-                css_push_pres_decl(mut matched, "vertical-align", vl, di)
-                di += 1
-                has_own_valign = true
-            }
-        } else if a.name == "bgcolor" {
-            let bv = a.value.trim()
-            if !bv.is_empty() {
-                css_push_pres_decl(mut matched, "background-color", bv, di)
-                di += 1
-            }
-        } else if a.name == "cellspacing" && node.tag == "table" {
-            let raw = a.value.trim()
-            if css_parse_f64(raw) is .Some(px) {
-                if px >= 0.0 {
-                    css_push_pres_decl(mut matched, "border-spacing", "${raw}px", di)
+    if node.data_len > 0 {
+        let start = node.data_start.to_u64()
+        let end = start + node.data_len.to_u64()
+        let ai = start
+        while ai < end && ai < tree.attrs.len() {
+            let a = tree.attrs[ai]
+            let aname: view str = tree.tag_pool[a.name_id.to_u64()]
+            let aval = tree.attr_value(ai)
+            if aname == "lang" {
+                let lv = aval.trim()
+                if !lv.is_empty() {
+                    base.lang = lv
+                }
+            } else if aname == "dir" {
+                let dl = std.text.ascii_lower_str(aval.trim())
+                if dl == "rtl" { base.direction = Direction.Rtl }
+                else if dl == "ltr" { base.direction = Direction.Ltr }
+            } else if aname == "type" && tag == "ol" {
+                let tv = aval.trim()
+                if tv == "a" { base.list_style_type = ListStyleType.LowerAlpha }
+                else if tv == "A" { base.list_style_type = ListStyleType.UpperAlpha }
+                else if tv == "i" { base.list_style_type = ListStyleType.LowerRoman }
+                else if tv == "I" { base.list_style_type = ListStyleType.UpperRoman }
+                else if tv == "1" { base.list_style_type = ListStyleType.Decimal }
+            } else if aname == "align" {
+                let al = std.text.ascii_lower_str(aval.trim())
+                if al == "left" || al == "center" || al == "right" || al == "justify" {
+                    css_push_pres_decl(mut matched, "text-align", al, di)
+                    di += 1
+                }
+            } else if aname == "valign" && (tag == "td" || tag == "th" || tag == "tr" || tag == "thead" || tag == "tbody" || tag == "tfoot") {
+                let vl = std.text.ascii_lower_str(aval.trim())
+                if vl == "top" || vl == "middle" || vl == "bottom" || vl == "baseline" {
+                    css_push_pres_decl(mut matched, "vertical-align", vl, di)
+                    di += 1
+                    has_own_valign = true
+                }
+            } else if aname == "bgcolor" {
+                let bv = aval.trim()
+                if !bv.is_empty() {
+                    css_push_pres_decl(mut matched, "background-color", bv, di)
+                    di += 1
+                }
+            } else if aname == "cellspacing" && tag == "table" {
+                let raw = aval.trim()
+                if css_parse_f64(raw) is .Some(px) {
+                    if px >= 0.0 {
+                        css_push_pres_decl(mut matched, "border-spacing", "${raw}px", di)
+                        di += 1
+                    }
+                }
+            } else if aname == "width" && (tag == "table" || tag == "td" || tag == "th" || tag == "col" || tag == "img") {
+                let raw = aval.trim()
+                if raw.ends_with("%") || raw.ends_with("px") || raw.ends_with("pt") {
+                    css_push_pres_decl(mut matched, "width", raw, di)
+                    di += 1
+                } else if css_parse_f64(raw) is .Some(_) {
+                    css_push_pres_decl(mut matched, "width", "${raw}px", di)
+                    di += 1
+                }
+            } else if aname == "height" && (tag == "table" || tag == "td" || tag == "th" || tag == "tr" || tag == "img") {
+                let raw = aval.trim()
+                if raw.ends_with("%") || raw.ends_with("px") || raw.ends_with("pt") {
+                    css_push_pres_decl(mut matched, "height", raw, di)
+                    di += 1
+                } else if css_parse_f64(raw) is .Some(_) {
+                    css_push_pres_decl(mut matched, "height", "${raw}px", di)
                     di += 1
                 }
             }
-        } else if a.name == "width" && (node.tag == "table" || node.tag == "td" || node.tag == "th" || node.tag == "col" || node.tag == "img") {
-            let raw = a.value.trim()
-            if raw.ends_with("%") || raw.ends_with("px") || raw.ends_with("pt") {
-                css_push_pres_decl(mut matched, "width", raw, di)
-                di += 1
-            } else if css_parse_f64(raw) is .Some(_) {
-                css_push_pres_decl(mut matched, "width", "${raw}px", di)
-                di += 1
-            }
-        } else if a.name == "height" && (node.tag == "table" || node.tag == "td" || node.tag == "th" || node.tag == "tr" || node.tag == "img") {
-            let raw = a.value.trim()
-            if raw.ends_with("%") || raw.ends_with("px") || raw.ends_with("pt") {
-                css_push_pres_decl(mut matched, "height", raw, di)
-                di += 1
-            } else if css_parse_f64(raw) is .Some(_) {
-                css_push_pres_decl(mut matched, "height", "${raw}px", di)
-                di += 1
-            }
+            ai += 1
         }
     }
 
     // HTML5 table presentational inheritance for <td>/<th>:
     // - valign from parent <tr>/<tbody>/<thead>/<tfoot> if cell has no own valign
     // - cellpadding from enclosing <table>
-    if node.tag == "td" || node.tag == "th" {
+    if tag == "td" || tag == "th" {
         let cur = node.parent
         let found_valign = has_own_valign
         let found_cellpadding = false
         let steps: u32 = 0
-        while cur is .Some(pid) && steps < 4 {
+        while cur != DOM_NONE && steps < 4 {
             steps += 1
-            let pnode = tree.nodes[pid.to_u64()]
+            let pnode = tree.nodes[cur.to_u64()]
             if pnode.kind != NodeKind.Element {
                 break
             }
-            if !found_valign && (pnode.tag == "tr" || pnode.tag == "tbody" || pnode.tag == "thead" || pnode.tag == "tfoot") {
-                if pnode.get_attr("valign") is .Some(vv) {
+            let ptag: view str = tree.tag_pool[pnode.tag_id.to_u64()]
+            if !found_valign && (ptag == "tr" || ptag == "tbody" || ptag == "thead" || ptag == "tfoot") {
+                if tree.node_get_attr(cur, "valign") is .Some(vv) {
                     let vl = std.text.ascii_lower_str(vv.trim())
                     if vl == "top" || vl == "middle" || vl == "bottom" || vl == "baseline" {
                         css_push_pres_decl(mut matched, "vertical-align", vl, di)
@@ -6282,9 +6594,9 @@ priv fn css_collect_html_presentational_decls(
                     }
                 }
             }
-            if pnode.tag == "table" {
+            if ptag == "table" {
                 if !found_cellpadding {
-                    if pnode.get_attr("cellpadding") is .Some(cpv) {
+                    if tree.node_get_attr(cur, "cellpadding") is .Some(cpv) {
                         let raw = cpv.trim()
                         if raw.ends_with("px") || raw.ends_with("pt") || raw.ends_with("%") {
                             css_push_pres_decl(mut matched, "padding", raw, di)
@@ -6305,26 +6617,57 @@ priv fn css_collect_html_presentational_decls(
     }
 }
 
-priv fn css_check_rule_bucket(
+priv fn css_collect_matching_rule_ids(
     bucket: [u64],
     tree: DomTree,
     dom: CssDomIndex,
     index: CssRuleIndex,
     node_id: u32,
-    mut matched_main: Vec<CssMatchedDecl>,
-    mut matched_before: Vec<CssMatchedDecl>,
-    mut matched_after: Vec<CssMatchedDecl>,
+    mut main_ids: Vec<u32>,
+    mut before_ids: Vec<u32>,
+    mut after_ids: Vec<u32>,
+    mut any_custom_prop: bool,
 ) {
     for bi in 0..bucket.len() {
         let ridx = bucket[bi]
         if css_matches_complex(tree, dom, node_id, index.rules[ridx].sel) {
+            if index.rules[ridx].has_custom_prop {
+                any_custom_prop = true
+            }
             match index.rules[ridx].sel.pseudo_elem {
-                CssPseudoElem.None => css_push_rule_decls(mut matched_main, index.rules[ridx])
-                CssPseudoElem.Before => css_push_rule_decls(mut matched_before, index.rules[ridx])
-                CssPseudoElem.After => css_push_rule_decls(mut matched_after, index.rules[ridx])
+                CssPseudoElem.None => main_ids.push(ridx.to_u32())
+                CssPseudoElem.Before => before_ids.push(ridx.to_u32())
+                CssPseudoElem.After => after_ids.push(ridx.to_u32())
             }
         }
     }
+}
+
+priv struct CssStyleCacheEntry {
+    parent_sid: u32
+    cp_scope: u32
+    rule_ids: Vec<u32>
+    style_id: u32
+}
+
+@overflow(wrap)
+priv fn css_sig_hash(parent_sid: u32, cp_scope: u32, rule_ids: [u32]) -> u64 {
+    let h: u64 = 0xCBF29CE484222325u64
+    h = (h ^ parent_sid.to_u64()) * 0x100000001B3u64
+    h = (h ^ cp_scope.to_u64()) * 0x100000001B3u64
+    h = (h ^ rule_ids.len()) * 0x100000001B3u64
+    for i in 0..rule_ids.len() {
+        h = (h ^ rule_ids[i].to_u64()) * 0x100000001B3u64
+    }
+    h
+}
+
+priv fn css_u32_slice_eq(a: [u32], b: [u32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
 }
 
 @derive(Copy)
@@ -6332,6 +6675,7 @@ priv struct CssWalkItem {
     node_id: u32
     parent_id: u32
     depth: u32
+    cp_scope: u32
 }
 
 priv fn css_compute_single_element(
@@ -6340,107 +6684,219 @@ priv fn css_compute_single_element(
     index: CssRuleIndex,
     node_id: u32,
     parent_id: u32,
+    cp_scope: u32,
     mut rem_pt: f64,
     vw_pt: f64,
     vh_pt: f64,
-    mut styles: Vec<ComputedStyle>,
-    mut before_styles: Vec<Option<ComputedStyle>>,
-    mut after_styles: Vec<Option<ComputedStyle>>,
-    mut node_props: Vec<Map<str, str>>,
-) {
+    mut pool: StylePool,
+    mut node_style: Vec<u32>,
+    mut before_styles: Map<u32, u32>,
+    mut after_styles: Map<u32, u32>,
+    mut node_props: Map<u32, Map<str, str>>,
+    mut sig_cache: Map<u64, Vec<CssStyleCacheEntry>>,
+    mut main_ids: Vec<u32>,
+    mut before_ids: Vec<u32>,
+    mut after_ids: Vec<u32>,
+    mut matched_main: Vec<CssMatchedDecl>,
+    mut matched_before: Vec<CssMatchedDecl>,
+    mut matched_after: Vec<CssMatchedDecl>,
+) -> bool {
     let idx = node_id.to_u64()
-    let parent_style = styles[parent_id.to_u64()].clone()
-    let base = css_inherit_from(parent_style)
+    let parent_sid = node_style[parent_id.to_u64()]
+    main_ids.truncate(0)
+    before_ids.truncate(0)
+    after_ids.truncate(0)
+    let any_custom_prop = false
 
-    // Gather candidate rules from O(1) indexed buckets (zero bucket cloning!)
-    let matched_main: Vec<CssMatchedDecl> = []
-    let matched_before: Vec<CssMatchedDecl> = []
-    let matched_after: Vec<CssMatchedDecl> = []
-
-    css_collect_html_presentational_decls(tree, node_id, mut base, mut matched_main)
-
-    if !dom.id_attr[idx].is_empty() {
-        if index.by_id.get_view(dom.id_attr[idx]) is .Some(b) {
-            css_check_rule_bucket(b.view_of(), tree, dom, index, node_id, mut matched_main, mut matched_before, mut matched_after)
+    // Gather matching rule IDs from O(1) indexed buckets (zero allocations!)
+    if css_node_find_attr_span(tree, node_id, dom.id_name_id) is .Some((ivs, ive)) {
+        if ive > ivs {
+            let id_v: view str = tree.text_buf[ivs..ive]
+            if index.by_id.get_view(id_v) is .Some(b) {
+                css_collect_matching_rule_ids(b.view_of(), tree, dom, index, node_id, mut main_ids, mut before_ids, mut after_ids, mut any_custom_prop)
+            }
         }
     }
-    for ci in 0..dom.classes[idx].len() {
-        if index.by_class.get_view(dom.classes[idx][ci]) is .Some(b) {
-            css_check_rule_bucket(b.view_of(), tree, dom, index, node_id, mut matched_main, mut matched_before, mut matched_after)
+    if css_node_find_attr_span(tree, node_id, dom.class_name_id) is .Some((cvs, cve)) {
+        let ci = cvs
+        while ci < cve {
+            while ci < cve && css_is_space(tree.text_buf.byte(ci)) {
+                ci += 1
+            }
+            if ci >= cve {
+                break
+            }
+            let cs = ci
+            while ci < cve && !css_is_space(tree.text_buf.byte(ci)) {
+                ci += 1
+            }
+            let cls_v: view str = tree.text_buf[cs..ci]
+            if index.by_class.get_view(cls_v) is .Some(b) {
+                css_collect_matching_rule_ids(b.view_of(), tree, dom, index, node_id, mut main_ids, mut before_ids, mut after_ids, mut any_custom_prop)
+            }
         }
     }
-    if index.by_tag.get_view(dom.lower_tag[idx]) is .Some(b) {
-        css_check_rule_bucket(b.view_of(), tree, dom, index, node_id, mut matched_main, mut matched_before, mut matched_after)
+    let node = tree.nodes[idx]
+    let is_html_elem = !node.is_svg && tree.tag_pool[node.tag_id.to_u64()] == "html"
+    if !node.is_svg {
+        let tag_v: view str = tree.tag_pool[node.tag_id.to_u64()]
+        if index.by_tag.get_view(tag_v) is .Some(b) {
+            css_collect_matching_rule_ids(b.view_of(), tree, dom, index, node_id, mut main_ids, mut before_ids, mut after_ids, mut any_custom_prop)
+        }
+    } else {
+        let lt = std.text.ascii_lower_str(tree.tag_pool[node.tag_id.to_u64()])
+        if index.by_tag.get_view(lt) is .Some(b) {
+            css_collect_matching_rule_ids(b.view_of(), tree, dom, index, node_id, mut main_ids, mut before_ids, mut after_ids, mut any_custom_prop)
+        }
     }
     if !index.universal.is_empty() {
-        css_check_rule_bucket(index.universal.view_of(), tree, dom, index, node_id, mut matched_main, mut matched_before, mut matched_after)
+        css_collect_matching_rule_ids(index.universal.view_of(), tree, dom, index, node_id, mut main_ids, mut before_ids, mut after_ids, mut any_custom_prop)
+    }
+
+    let style_span = css_node_find_attr_span(tree, node_id, dom.style_name_id)
+    let has_inline_style = match style_span {
+        .Some((ss, se)) => se > ss
+        .None => false
+    }
+    let has_pres = css_node_may_have_presentational(tree, node_id)
+
+    // Fast exact rule-signature cache: identical (parent_sid, cp_scope, matched_rule_ids)
+    // with no inline style, no presentational hints, no pseudo-elements, no --* decls, and not <html>
+    let can_cache = !has_inline_style && !has_pres && before_ids.is_empty() && after_ids.is_empty()
+        && !any_custom_prop && !is_html_elem
+    let sig_h: u64 = if can_cache { css_sig_hash(parent_sid, cp_scope, main_ids.view_of()) } else { 0u64 }
+    if can_cache {
+        if sig_cache.get_view(sig_h) is .Some(entries) {
+            for ei in 0..entries.len() {
+                if entries[ei].parent_sid == parent_sid
+                    && entries[ei].cp_scope == cp_scope
+                    && css_u32_slice_eq(entries[ei].rule_ids.view_of(), main_ids.view_of())
+                {
+                    node_style[idx] = entries[ei].style_id
+                    return false
+                }
+            }
+        }
+    }
+
+    // Slow path (cache miss, ~25-40 unique element styles per document!)
+    matched_main.truncate(0)
+    matched_before.truncate(0)
+    matched_after.truncate(0)
+
+    let parent_style = pool.styles[parent_sid.to_u64()].clone()
+    let base = css_inherit_from(parent_style)
+
+    if has_pres {
+        css_collect_html_presentational_decls(tree, node_id, mut base, mut matched_main)
+    }
+    for i in 0..main_ids.len() {
+        css_push_rule_decls(mut matched_main, index.rules[main_ids[i].to_u64()])
+    }
+    for i in 0..before_ids.len() {
+        css_push_rule_decls(mut matched_before, index.rules[before_ids[i].to_u64()])
+    }
+    for i in 0..after_ids.len() {
+        css_push_rule_decls(mut matched_after, index.rules[after_ids[i].to_u64()])
     }
 
     // Inline style="..." attribute
-    if !dom.style_attr[idx].is_empty() {
-        let inline_decls = parse_inline_declarations(dom.style_attr[idx])
-        for di in 0..inline_decls.len() {
-            let d = inline_decls[di].clone()
-            let tier: u8 = if d.important { 5 } else { 3 }
-            matched_main.push(CssMatchedDecl {
-                priority_tier: tier
-                layer_rank: 0
-                spec_a: 0
-                spec_b: 0
-                spec_c: 0
-                order: 0
-                decl_idx: di.to_u32()
-                property: d.property
-                value: d.value
-            })
+    if style_span is .Some((ss, se)) {
+        if se > ss {
+            let st_v: view str = tree.text_buf[ss..se]
+            let inline_decls = parse_inline_declarations(st_v)
+            for di in 0..inline_decls.len() {
+                let d = inline_decls[di].clone()
+                let tier: u8 = if d.important { 5 } else { 3 }
+                matched_main.push(CssMatchedDecl {
+                    priority_tier: tier
+                    layer_rank: 0
+                    spec_a: 0
+                    spec_b: 0
+                    spec_c: 0
+                    order: 0
+                    decl_idx: di.to_u32()
+                    property: d.property
+                    value: d.value
+                })
+            }
         }
     }
 
     let computed = base
-    css_apply_matched_list(mut computed, parent_style, mut matched_main, tree, node_id, mut node_props, rem_pt, vw_pt, vh_pt)
+    let defined_cp = css_apply_matched_list(mut computed, parent_style, mut matched_main, tree, node_id, mut node_props, rem_pt, vw_pt, vh_pt)
 
     // Root element sets `rem_pt` for all descendants
-    if dom.lower_tag[idx] == "html" {
-        rem_pt = computed.font_size
+    if is_html_elem {
+        if computed.font_size != rem_pt {
+            rem_pt = computed.font_size
+            sig_cache = Map.new()
+        }
     }
 
     // Pseudo-elements ::before and ::after
     if !matched_before.is_empty() {
         let pb = css_inherit_from(computed)
-        css_apply_matched_list(mut pb, computed, mut matched_before, tree, node_id, mut node_props, rem_pt, vw_pt, vh_pt)
+        let _ = css_apply_matched_list(mut pb, computed, mut matched_before, tree, node_id, mut node_props, rem_pt, vw_pt, vh_pt)
         if pb.has_content {
-            before_styles[idx] = .Some(pb)
+            let b_sid = pool.intern(move pb)
+            before_styles.insert(node_id, b_sid)
         }
     }
     if !matched_after.is_empty() {
         let pa = css_inherit_from(computed)
-        css_apply_matched_list(mut pa, computed, mut matched_after, tree, node_id, mut node_props, rem_pt, vw_pt, vh_pt)
+        let _ = css_apply_matched_list(mut pa, computed, mut matched_after, tree, node_id, mut node_props, rem_pt, vw_pt, vh_pt)
         if pa.has_content {
-            after_styles[idx] = .Some(pa)
+            let a_sid = pool.intern(move pa)
+            after_styles.insert(node_id, a_sid)
         }
     }
 
-    styles[idx] = computed
+    let sid = pool.intern(move computed)
+    node_style[idx] = sid
+
+    if can_cache {
+        let entry = CssStyleCacheEntry {
+            parent_sid
+            cp_scope
+            rule_ids: main_ids.clone()
+            style_id: sid
+        }
+        if sig_cache.get_view(sig_h) is .Some(existing) {
+            let updated = existing.to_owned()
+            updated.push(move entry)
+            sig_cache.insert(sig_h, updated)
+        } else {
+            sig_cache.insert(sig_h, [move entry])
+        }
+    }
+
+    defined_cp
 }
 
 pub fn compute_styles(tree: DomTree, stylesheet: Stylesheet, viewport_w: f64, viewport_h: f64) -> StyledTree {
     let n = tree.nodes.len()
-    let dom = css_build_dom_index(tree)
     let index = css_index_rules(ua_stylesheet(), stylesheet)
+    let dom = css_build_dom_index_selective(tree, index.need_elem_idx, index.need_elem_cnt, index.need_prev_elem, index.need_type_idx)
 
-    let styles: Vec<ComputedStyle> = Vec.with_capacity(n)
-    let before_styles: Vec<Option<ComputedStyle>> = Vec.with_capacity(n)
-    let after_styles: Vec<Option<ComputedStyle>> = Vec.with_capacity(n)
-    let node_props: Vec<Map<str, str>> = Vec.with_capacity(n)
-    for _ in 0..n {
-        styles.push(ComputedStyle.default())
-        before_styles.push(.None)
-        after_styles.push(.None)
-        node_props.push(Map.new())
-    }
+    let pool = StylePool.new()
+    let node_style: Vec<u32> = Vec.filled(n, 0u32)
+    let before_styles: Map<u32, u32> = Map.new()
+    let after_styles: Map<u32, u32> = Map.new()
+    let node_props: Map<u32, Map<str, str>> = Map.new()
+    let sig_cache: Map<u64, Vec<CssStyleCacheEntry>> = Map.new()
+
+    // Reusable scratch vectors across all DOM elements
+    let main_ids: Vec<u32> = []
+    let before_ids: Vec<u32> = []
+    let after_ids: Vec<u32> = []
+    let matched_main: Vec<CssMatchedDecl> = []
+    let matched_before: Vec<CssMatchedDecl> = []
+    let matched_after: Vec<CssMatchedDecl> = []
+    let child_tmp: Vec<u32> = []
 
     let rem_pt: f64 = 12.0
-    let work: Vec<CssWalkItem> = [CssWalkItem { node_id: tree.root, parent_id: tree.root, depth: 0 }]
+    let work: Vec<CssWalkItem> = [CssWalkItem { node_id: tree.root, parent_id: tree.root, depth: 0, cp_scope: DOM_NONE }]
     while !work.is_empty() {
         let top = work.len() - 1
         let item = work[top]
@@ -6453,52 +6909,79 @@ pub fn compute_styles(tree: DomTree, stylesheet: Stylesheet, viewport_w: f64, vi
         let kind = tree.nodes[idx].kind
         if kind == NodeKind.Document {
             if item.depth < CSS_MAX_DEPTH {
-                let ci = tree.nodes[idx].children.len()
+                child_tmp.truncate(0)
+                let cid = tree.nodes[idx].first_child
+                while cid != DOM_NONE {
+                    child_tmp.push(cid)
+                    cid = tree.nodes[cid.to_u64()].next_sibling
+                }
+                let ci = child_tmp.len()
                 while ci > 0 {
                     ci -= 1
                     work.push(CssWalkItem {
-                        node_id: tree.nodes[idx].children[ci]
+                        node_id: child_tmp[ci]
                         parent_id: item.node_id
                         depth: item.depth + 1
+                        cp_scope: item.cp_scope
                     })
                 }
             }
             continue
         }
         if kind != NodeKind.Element {
-            styles[idx] = styles[item.parent_id.to_u64()].clone()
+            node_style[idx] = node_style[item.parent_id.to_u64()]
             continue
         }
 
-        css_compute_single_element(
+        let defined_cp = css_compute_single_element(
             tree,
             dom,
             index,
             item.node_id,
             item.parent_id,
+            item.cp_scope,
             mut rem_pt,
             viewport_w,
             viewport_h,
-            mut styles,
+            mut pool,
+            mut node_style,
             mut before_styles,
             mut after_styles,
             mut node_props,
+            mut sig_cache,
+            mut main_ids,
+            mut before_ids,
+            mut after_ids,
+            mut matched_main,
+            mut matched_before,
+            mut matched_after,
         )
+        let next_cp_scope = if defined_cp { item.node_id } else { item.cp_scope }
 
         if item.depth < CSS_MAX_DEPTH {
-            let ci = tree.nodes[idx].children.len()
-            while ci > 0 {
-                ci -= 1
-                work.push(CssWalkItem {
-                    node_id: tree.nodes[idx].children[ci]
-                    parent_id: item.node_id
-                    depth: item.depth + 1
-                })
+            let first = tree.nodes[idx].first_child
+            if first != DOM_NONE {
+                child_tmp.truncate(0)
+                let cid = first
+                while cid != DOM_NONE {
+                    child_tmp.push(cid)
+                    cid = tree.nodes[cid.to_u64()].next_sibling
+                }
+                let ci = child_tmp.len()
+                while ci > 0 {
+                    ci -= 1
+                    work.push(CssWalkItem {
+                        node_id: child_tmp[ci]
+                        parent_id: item.node_id
+                        depth: item.depth + 1
+                        cp_scope: next_cp_scope
+                    })
+                }
             }
         }
     }
 
-    StyledTree { styles, before_styles, after_styles }
+    StyledTree { pool, node_style, before_styles, after_styles }
 }
 
 // ============================================================================

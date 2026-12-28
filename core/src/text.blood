@@ -125,6 +125,18 @@ priv fn text_to_upper_cp(cp: u32) -> u32 {
     if cp == 0x0153 { return 0x0152 } // œ -> Œ
     if cp == 0x0161 { return 0x0160 } // š -> Š
     if cp == 0x017E { return 0x017D } // ž -> Ž
+    // Greek lowercase -> uppercase
+    if cp >= 0x03B1 && cp <= 0x03CB {
+        return if cp == 0x03C2 { 0x03A3u32 } else { cp - 32 }
+    }
+    if cp == 0x03AC { return 0x0386 }
+    if cp >= 0x03AD && cp <= 0x03AF { return cp - 0x25 }
+    if cp == 0x03CC { return 0x038C }
+    if cp >= 0x03CD && cp <= 0x03CE { return cp - 0x3F }
+    // Cyrillic lowercase -> uppercase
+    if cp >= 0x0430 && cp <= 0x044F { return cp - 32 }
+    if cp >= 0x0450 && cp <= 0x045F { return cp - 80 }
+    if cp == 0x0491 { return 0x0490 }
     cp
 }
 
@@ -146,6 +158,16 @@ priv fn text_to_lower_cp(cp: u32) -> u32 {
     if cp == 0x0152 { return 0x0153 } // Œ -> œ
     if cp == 0x0160 { return 0x0161 } // Š -> š
     if cp == 0x017D { return 0x017E } // Ž -> ž
+    // Greek uppercase -> lowercase
+    if cp >= 0x0391 && cp <= 0x03AB && cp != 0x03A2 { return cp + 32 }
+    if cp == 0x0386 { return 0x03AC }
+    if cp >= 0x0388 && cp <= 0x038A { return cp + 0x25 }
+    if cp == 0x038C { return 0x03CC }
+    if cp >= 0x038E && cp <= 0x038F { return cp + 0x3F }
+    // Cyrillic uppercase -> lowercase
+    if cp >= 0x0410 && cp <= 0x042F { return cp + 32 }
+    if cp >= 0x0400 && cp <= 0x040F { return cp + 80 }
+    if cp == 0x0490 { return 0x0491 }
     cp
 }
 
@@ -345,10 +367,245 @@ pub fn shape_small_caps_runs(
 }
 
 // ============================================================================
-// Basic RTL / BiDi Visual Run Reordering (direction: rtl)
+// Arabic Contextual Joining, Presentation Forms-B Fallback & BiDi Reordering
 // ============================================================================
 
-priv fn text_is_rtl_cp(cp: u32) -> bool {
+@derive(Copy, Eq, Show)
+pub enum ArabicJoinType {
+    NonJoining   // U (spaces, digits, Hamza U+0621, ZWNJ U+200C)
+    RightJoining // R (Alef, Dal, Thal, Reh, Zain, Waw, Teh Marbuta, ...)
+    DualJoining  // D (Beh, Teh, Seen, Lam, Meem, Noon, Heh, Yeh, ...)
+    JoinCausing  // C (Tatweel U+0640, ZWJ U+200D)
+    Transparent  // T (Harakat & combining marks)
+}
+
+@derive(Copy, Eq, Show)
+pub enum ArabicForm {
+    Isol
+    Init
+    Medi
+    Fina
+}
+
+@derive(Copy)
+pub struct BidiRunSpan {
+    pub start: u64
+    pub end: u64
+    pub is_rtl: bool
+}
+
+pub fn text_is_combining_mark(cp: u32) -> bool {
+    if cp < 0x0300 { return false }
+    (cp >= 0x064B && cp <= 0x065F)       // Arabic Harakat (Fathatan..Wavy Hamza Below)
+        || cp == 0x0670                   // Arabic Superscript Alef (Dagger Alef)
+        || (cp >= 0x0610 && cp <= 0x061A) // Arabic honorifics & small marks
+        || (cp >= 0x06D6 && cp <= 0x06DC) // Quranic annotation marks
+        || (cp >= 0x06DF && cp <= 0x06E4)
+        || cp == 0x06E7 || cp == 0x06E8
+        || (cp >= 0x06EA && cp <= 0x06ED)
+        || (cp >= 0x08D3 && cp <= 0x08FF && cp != 0x08E2) // Arabic Extended-A marks
+        || (cp >= 0x0591 && cp <= 0x05BD) // Hebrew cantillation & niqqud marks
+        || cp == 0x05BF || cp == 0x05C1 || cp == 0x05C2 || cp == 0x05C4 || cp == 0x05C5 || cp == 0x05C7
+        || (cp >= 0x0900 && cp <= 0x0902) // Devanagari chandrabindu / anusvara
+        || cp == 0x093A || cp == 0x093C || cp == 0x094D // Devanagari nukta / virama
+        || (cp >= 0x0941 && cp <= 0x0948) // Devanagari non-spacing vowel signs
+        || (cp >= 0x0951 && cp <= 0x0957) || cp == 0x0962 || cp == 0x0963
+        || cp == 0x0E31 || (cp >= 0x0E34 && cp <= 0x0E3A) // Thai non-spacing vowel marks
+        || (cp >= 0x0E47 && cp <= 0x0E4E)                 // Thai tone & sign marks
+        || (cp >= 0x0300 && cp <= 0x036F) // Combining Diacritical Marks (Latin/Vietnamese/Greek)
+        || (cp >= 0x1AB0 && cp <= 0x1AFF)
+        || (cp >= 0x1DC0 && cp <= 0x1DFF)
+        || (cp >= 0xFE20 && cp <= 0xFE2F)
+}
+
+pub fn arabic_join_type(cp: u32) -> ArabicJoinType {
+    if cp == 0x0640 || cp == 0x200D {
+        return ArabicJoinType.JoinCausing
+    }
+    if cp == 0x200C {
+        return ArabicJoinType.NonJoining
+    }
+    if text_is_combining_mark(cp) {
+        return ArabicJoinType.Transparent
+    }
+    // Standard Arabic block (U+0620..U+06FF)
+    if cp >= 0x0620 && cp <= 0x06FF {
+        // Right-Joining (R)
+        if cp == 0x0622 || cp == 0x0623 || cp == 0x0624 || cp == 0x0625
+            || cp == 0x0627 || cp == 0x0629
+            || (cp >= 0x062F && cp <= 0x0632)
+            || cp == 0x0648
+            || (cp >= 0x0671 && cp <= 0x0673)
+            || (cp >= 0x0675 && cp <= 0x0677)
+            || (cp >= 0x0688 && cp <= 0x0699)
+            || cp == 0x06C0
+            || (cp >= 0x06C3 && cp <= 0x06CB)
+            || cp == 0x06CD || cp == 0x06CF
+            || cp == 0x06D2 || cp == 0x06D3 || cp == 0x06D5
+            || cp == 0x06EE || cp == 0x06EF
+        {
+            return ArabicJoinType.RightJoining
+        }
+        // Dual-Joining (D)
+        if cp == 0x0620 || cp == 0x0626 || cp == 0x0628
+            || (cp >= 0x062A && cp <= 0x062E)
+            || (cp >= 0x0633 && cp <= 0x063F)
+            || (cp >= 0x0641 && cp <= 0x0647)
+            || cp == 0x0649 || cp == 0x064A
+            || cp == 0x066E || cp == 0x066F
+            || (cp >= 0x0678 && cp <= 0x0687)
+            || (cp >= 0x069A && cp <= 0x06BF)
+            || cp == 0x06C1 || cp == 0x06C2
+            || cp == 0x06CC || cp == 0x06CE
+            || cp == 0x06D0 || cp == 0x06D1
+            || (cp >= 0x06FA && cp <= 0x06FC)
+            || cp == 0x06FF
+        {
+            return ArabicJoinType.DualJoining
+        }
+        return ArabicJoinType.NonJoining
+    }
+    // Arabic Supplement (U+0750..U+077F)
+    if cp >= 0x0750 && cp <= 0x077F {
+        if (cp >= 0x0759 && cp <= 0x075B)
+            || cp == 0x076B || cp == 0x076C
+            || cp == 0x0771
+            || cp == 0x0773 || cp == 0x0774
+            || cp == 0x0778 || cp == 0x0779
+        {
+            return ArabicJoinType.RightJoining
+        }
+        return ArabicJoinType.DualJoining
+    }
+    // Arabic Extended-A (U+08A0..U+08D2)
+    if cp >= 0x08A0 && cp <= 0x08D2 {
+        if cp == 0x08AA || cp == 0x08AB || cp == 0x08AC || cp == 0x08AE || cp == 0x08B1 || cp == 0x08B2 || cp == 0x08B9 {
+            return ArabicJoinType.RightJoining
+        }
+        return ArabicJoinType.DualJoining
+    }
+    ArabicJoinType.NonJoining
+}
+
+// Compute contextual Arabic joining forms (Isol / Init / Medi / Fina) in logical order,
+// transparently skipping combining marks (T) on both sides per Unicode §9.2.
+pub fn arabic_compute_forms(cps: [u32]) -> Vec<ArabicForm> {
+    let n = cps.len()
+    let forms = Vec.filled<ArabicForm>(n, ArabicForm.Isol)
+    if n == 0 {
+        return forms
+    }
+    let jtypes = Vec.filled<ArabicJoinType>(n, ArabicJoinType.NonJoining)
+    for i in 0..n {
+        jtypes[i] = arabic_join_type(cps[i])
+    }
+    for i in 0..n {
+        let jt = jtypes[i]
+        if jt != ArabicJoinType.RightJoining && jt != ArabicJoinType.DualJoining {
+            continue
+        }
+        // Find previous non-transparent codepoint
+        let prev_causes_left = false
+        let p = i
+        while p > 0 {
+            p -= 1
+            let pjt = jtypes[p]
+            if pjt == ArabicJoinType.Transparent {
+                continue
+            }
+            if pjt == ArabicJoinType.DualJoining || pjt == ArabicJoinType.JoinCausing {
+                prev_causes_left = true
+            }
+            break
+        }
+        // Find next non-transparent codepoint
+        let next_causes_right = false
+        if jt == ArabicJoinType.DualJoining {
+            let q = i + 1
+            while q < n {
+                let qjt = jtypes[q]
+                if qjt == ArabicJoinType.Transparent {
+                    q += 1
+                    continue
+                }
+                if qjt == ArabicJoinType.RightJoining
+                    || qjt == ArabicJoinType.DualJoining
+                    || qjt == ArabicJoinType.JoinCausing
+                {
+                    next_causes_right = true
+                }
+                break
+            }
+        }
+        forms[i] = if prev_causes_left && next_causes_right {
+            ArabicForm.Medi
+        } else if prev_causes_left {
+            ArabicForm.Fina
+        } else if next_causes_right {
+            ArabicForm.Init
+        } else {
+            ArabicForm.Isol
+        }
+    }
+    forms
+}
+
+// Packed 41-byte table for Arabic U+0622..U+064A -> Presentation Forms-B (0xFE80 + low7)
+// Bit 7 (0x80) = dual-joining (4 forms), 0 = right-joining (2 forms), 0xFF = gap.
+const ARABIC_PFB_PACKED: [u8; 41] = [
+    1u8, 3u8, 5u8, 7u8, 137u8, 13u8, 143u8, 19u8, 149u8, 153u8,
+    157u8, 161u8, 165u8, 41u8, 43u8, 45u8, 47u8, 177u8, 181u8, 185u8,
+    189u8, 193u8, 197u8, 201u8, 205u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+    255u8, 209u8, 213u8, 217u8, 221u8, 225u8, 229u8, 233u8, 109u8, 111u8,
+    241u8
+]
+
+// Compact Arabic Presentation Forms-B (U+FE80..U+FEFC) + Persian/Urdu Forms-A fallback
+// Used when a font lacks OpenType GSUB Arabic contextual tables.
+pub fn arabic_presentation_form(cp: u32, form: ArabicForm) -> u32 {
+    if cp == 0x0621 {
+        return 0xFE80u32
+    }
+    let off: u32 = match form {
+        ArabicForm.Isol => 0u32
+        ArabicForm.Fina => 1u32
+        ArabicForm.Init => 2u32
+        ArabicForm.Medi => 3u32
+    }
+    let r_off: u32 = if form == ArabicForm.Fina || form == ArabicForm.Medi { 1u32 } else { 0u32 }
+    if cp >= 0x0622 && cp <= 0x064A {
+        let entry = ARABIC_PFB_PACKED[(cp - 0x0622).to_u64()]
+        if entry == 0xFFu8 {
+            return cp
+        }
+        let base = 0xFE80u32 + (entry & 0x7Fu8).to_u32()
+        return base + (if (entry & 0x80u8) != 0 { off } else { r_off })
+    }
+    // Compact Persian / Urdu Presentation Forms-A
+    if cp == 0x067E { return 0xFB56u32 + off }
+    if cp == 0x0686 { return 0xFB7Au32 + off }
+    if cp == 0x0698 { return 0xFB8Au32 + r_off }
+    if cp == 0x06A9 { return 0xFB8Eu32 + off }
+    if cp == 0x06AF { return 0xFB92u32 + off }
+    if cp == 0x06C1 { return 0xFBA6u32 + off }
+    if cp == 0x06CC { return 0xFBFCu32 + off }
+    if cp == 0x06D2 { return 0xFBAEu32 + r_off }
+    cp
+}
+
+// Lam (U+0644) + Alef variant ligature fallback in Presentation Forms-B
+pub fn arabic_lam_alef_form(alef_cp: u32, lam_joins_prev: bool) -> Option<u32> {
+    let f: u32 = if lam_joins_prev { 1u32 } else { 0u32 }
+    match alef_cp {
+        0x0622 => .Some(0xFEF5u32 + f) // لآ
+        0x0623 => .Some(0xFEF7u32 + f) // لأ
+        0x0625 => .Some(0xFEF9u32 + f) // لإ
+        0x0627 => .Some(0xFEFBu32 + f) // لا
+        _ => .None
+    }
+}
+
+pub fn text_is_rtl_cp(cp: u32) -> bool {
     (cp >= 0x0590 && cp <= 0x05FF)       // Hebrew
         || (cp >= 0x0600 && cp <= 0x06FF) // Arabic
         || (cp >= 0x0700 && cp <= 0x08FF) // Syriac / Thaana / NKo / Arabic Extended
@@ -356,54 +613,102 @@ priv fn text_is_rtl_cp(cp: u32) -> bool {
         || (cp >= 0xFE70 && cp <= 0xFEFF) // Arabic Presentation Forms-B
 }
 
+priv fn text_is_arabic_digit(cp: u32) -> bool {
+    (cp >= 0x0660 && cp <= 0x0669) || (cp >= 0x06F0 && cp <= 0x06F9)
+}
+
 priv fn text_is_ltr_cp(cp: u32) -> bool {
     (cp >= 48 && cp <= 57)                // 0..9
+        || text_is_arabic_digit(cp)       // Arabic-Indic / Extended Arabic-Indic digits flow LTR
         || (cp >= 65 && cp <= 90)         // A..Z
         || (cp >= 97 && cp <= 122)        // a..z
         || (cp >= 0x00C0 && cp <= 0x024F) // Latin Extended
         || (cp >= 0x0370 && cp <= 0x052F) // Greek / Cyrillic
 }
 
-priv fn text_mirror_rtl_cp(cp: u32) -> u32 {
-    if cp == 40 { 41 } else if cp == 41 { 40 }      // ( <-> )
-    else if cp == 91 { 93 } else if cp == 93 { 91 } // [ <-> ]
+pub fn text_mirror_rtl_cp(cp: u32) -> u32 {
+    if cp == 40 { 41 } else if cp == 41 { 40 }          // ( <-> )
+    else if cp == 91 { 93 } else if cp == 93 { 91 }     // [ <-> ]
     else if cp == 123 { 125 } else if cp == 125 { 123 } // { <-> }
-    else if cp == 60 { 62 } else if cp == 62 { 60 } // < <-> >
+    else if cp == 60 { 62 } else if cp == 62 { 60 }     // < <-> >
+    else if cp == 0x00AB { 0x00BB } else if cp == 0x00BB { 0x00AB } // « <-> »
+    else if cp == 0x2039 { 0x203A } else if cp == 0x203A { 0x2039 } // ‹ <-> ›
     else { cp }
 }
 
 pub fn text_has_rtl_chars(text: str) -> bool {
+    // Fast ASCII/Latin-1 check: UTF-8 RTL codepoints (>= U+0590) always have lead byte >= 0xD6
+    let has_hi = for i in 0..text.len() {
+        if text.byte(i) >= 0xD6u8 {
+            break true
+        }
+    } else {
+        false
+    }
+    if !has_hi {
+        return false
+    }
     for ch in text.chars() {
         let cp: u32 = ch
-        if text_is_rtl_cp(cp) {
+        if text_is_rtl_cp(cp) && !text_is_arabic_digit(cp) {
             return true
         }
     }
     false
 }
 
-// Reorder logical Unicode text into left-to-right visual order for an RTL paragraph:
-// - Strong RTL runs reverse character order (with bracket mirroring)
-// - Embedded LTR / digit runs keep left-to-right character order (including spaces between LTR words)
-// - Top-level runs reverse so RTL flow progresses right-to-left
-pub fn reorder_rtl_visual(text: str) -> str {
-    let cps = decode_utf8_codepoints(text)
+pub fn text_has_arabic_chars(text: str) -> bool {
+    let has_hi = for i in 0..text.len() {
+        if text.byte(i) >= 0xD8u8 {
+            break true
+        }
+    } else {
+        false
+    }
+    if !has_hi {
+        return false
+    }
+    for ch in text.chars() {
+        let cp: u32 = ch
+        if (cp >= 0x0600 && cp <= 0x06FF)
+            || (cp >= 0x0750 && cp <= 0x077F)
+            || (cp >= 0x08A0 && cp <= 0x08FF)
+            || (cp >= 0xFB50 && cp <= 0xFDFF)
+            || (cp >= 0xFE70 && cp <= 0xFEFF)
+        {
+            return true
+        }
+    }
+    false
+}
+
+// Split logical codepoints into visual-order BiDi runs (for an RTL base paragraph).
+// Combining marks inherit their preceding base character's direction.
+pub fn bidi_split_visual_runs(cps: [u32], base_rtl: bool) -> Vec<BidiRunSpan> {
     let n = cps.len()
+    let spans: Vec<BidiRunSpan> = []
     if n == 0 {
-        return ""
+        return spans
     }
 
     // 0 = neutral, 1 = LTR, 2 = RTL
     let dir = Vec.filled<u8>(n, 0u8)
     for i in 0..n {
-        if text_is_rtl_cp(cps[i]) {
-            dir[i] = 2u8
-        } else if text_is_ltr_cp(cps[i]) {
+        let cp = cps[i]
+        if text_is_combining_mark(cp) {
+            // Combining marks attach to their base character's direction
+            dir[i] = if i > 0 { dir[i - 1] } else if base_rtl { 2u8 } else { 1u8 }
+        } else if text_is_ltr_cp(cp) {
             dir[i] = 1u8
+        } else if text_is_rtl_cp(cp) {
+            dir[i] = 2u8
         }
     }
 
-    // Resolve neutrals: neutrals strictly between two LTR chars become LTR; all others become RTL (paragraph base)
+    // Resolve neutrals & weak LTR separators (-, ., /, :, @, _, ,, +, $, %, currency):
+    // 1) Common separators inside LTR tokens (e.g. SKU-WASM-01, bloodpdf.dev, 2026/12/28, $42,500.00)
+    //    bind to LTR whenever between LTR runs or attached to a digit.
+    let base_d: u8 = if base_rtl { 2u8 } else { 1u8 }
     let i: u64 = 0
     while i < n {
         if dir[i] != 0u8 {
@@ -414,9 +719,20 @@ pub fn reorder_rtl_visual(text: str) -> str {
         while j < n && dir[j] == 0u8 {
             j += 1
         }
-        let prev_is_ltr = i > 0 && dir[i - 1] == 1u8
-        let next_is_ltr = j < n && dir[j] == 1u8
-        let resolved: u8 = if prev_is_ltr && next_is_ltr { 1u8 } else { 2u8 }
+        let prev_d: u8 = if i > 0 { dir[i - 1] } else { base_d }
+        let next_d: u8 = if j < n { dir[j] } else { base_d }
+        let resolved: u8 = if prev_d == next_d {
+            prev_d
+        } else if j == i + 1 {
+            let sep = cps[i]
+            let is_num_prefix = (sep == 43 || sep == 45 || sep == 36 || sep == 0x20AC || sep == 0x00A3 || sep == 0x20BA)
+                && next_d == 1u8 && j < n && ((cps[j] >= 48 && cps[j] <= 57) || text_is_arabic_digit(cps[j]))
+            let is_num_suffix = (sep == 37) && prev_d == 1u8 && i > 0
+                && ((cps[i - 1] >= 48 && cps[i - 1] <= 57) || text_is_arabic_digit(cps[i - 1]))
+            if is_num_prefix || is_num_suffix { 1u8 } else { base_d }
+        } else {
+            base_d
+        }
         for k in i..j {
             dir[k] = resolved
         }
@@ -424,9 +740,7 @@ pub fn reorder_rtl_visual(text: str) -> str {
     }
 
     // Group into contiguous same-direction runs
-    let run_starts: Vec<u64> = []
-    let run_ends: Vec<u64> = []
-    let run_dirs: Vec<u8> = []
+    let logical_runs: Vec<BidiRunSpan> = []
     let pos: u64 = 0
     while pos < n {
         let d = dir[pos]
@@ -434,28 +748,65 @@ pub fn reorder_rtl_visual(text: str) -> str {
         while end < n && dir[end] == d {
             end += 1
         }
-        run_starts.push(pos)
-        run_ends.push(end)
-        run_dirs.push(d)
+        logical_runs.push(BidiRunSpan { start: pos, end, is_rtl: d == 2u8 })
         pos = end
     }
 
-    // Emit runs in reverse order (RTL base direction); within each RTL run reverse chars & mirror brackets
+    if base_rtl {
+        let r = logical_runs.len()
+        while r > 0 {
+            r -= 1
+            spans.push(logical_runs[r])
+        }
+    } else {
+        for r in 0..logical_runs.len() {
+            spans.push(logical_runs[r])
+        }
+    }
+    spans
+}
+
+// Reorder logical Unicode text into left-to-right visual order for an RTL paragraph:
+// - Strong RTL runs reverse base cluster order (keeping combining marks after their base!)
+// - Embedded LTR / digit runs keep left-to-right character order
+// - Top-level runs reverse so RTL flow progresses right-to-left
+pub fn reorder_rtl_visual(text: str) -> str {
+    let cps = decode_utf8_codepoints(text)
+    let n = cps.len()
+    if n == 0 {
+        return ""
+    }
+    let runs = bidi_split_visual_runs(cps.view_of(), true)
     let out = std.bytes.Bytes.with_capacity(text.len())
-    let r = run_starts.len()
-    while r > 0 {
-        r -= 1
-        let rs = run_starts[r]
-        let re = run_ends[r]
-        if run_dirs[r] == 1u8 {
-            for k in rs..re {
+    for ri in 0..runs.len() {
+        let span = runs[ri]
+        if !span.is_rtl {
+            for k in span.start..span.end {
                 let _ = out.push_scalar(cps[k])
             }
         } else {
-            let k = re
-            while k > rs {
-                k -= 1
-                let _ = out.push_scalar(text_mirror_rtl_cp(cps[k]))
+            // Collect base clusters [cluster_start..cluster_end) so combining marks stay after their base!
+            let c_starts: Vec<u64> = []
+            let c_ends: Vec<u64> = []
+            let p = span.start
+            while p < span.end {
+                let cs = p
+                p += 1
+                while p < span.end && text_is_combining_mark(cps[p]) {
+                    p += 1
+                }
+                c_starts.push(cs)
+                c_ends.push(p)
+            }
+            let ci = c_starts.len()
+            while ci > 0 {
+                ci -= 1
+                let cs = c_starts[ci]
+                let ce = c_ends[ci]
+                let _ = out.push_scalar(text_mirror_rtl_cp(cps[cs]))
+                for m in (cs + 1)..ce {
+                    let _ = out.push_scalar(cps[m])
+                }
             }
         }
     }
@@ -585,6 +936,31 @@ priv fn text_count_spaces(cps: [u32], from: u64, to: u64) -> u64 {
         }
     }
     count
+}
+
+// UAX #14 CJK Ideographs / Kana / Hangul line-breaking & Kinsoku Shori rules
+pub fn text_is_cjk_breakable(cp: u32) -> bool {
+    if cp < 0x1100 { return false }
+    (cp >= 0x4E00 && cp <= 0x9FFF)       // CJK Unified Ideographs
+        || (cp >= 0x3400 && cp <= 0x4DBF) // CJK Ext A
+        || (cp >= 0x3000 && cp <= 0x30FF) // CJK Punctuation, Hiragana, Katakana
+        || (cp >= 0x31F0 && cp <= 0x31FF) // Katakana Phonetic Extensions
+        || (cp >= 0xAC00 && cp <= 0xD7AF) // Hangul Syllables
+        || (cp >= 0x1100 && cp <= 0x11FF) // Hangul Jamo
+        || (cp >= 0xF900 && cp <= 0xFAFF) // CJK Compatibility Ideographs
+        || (cp >= 0xFF01 && cp <= 0xFF9F) // Fullwidth Forms & Halfwidth Katakana
+}
+
+pub fn text_is_kinsoku_no_start(cp: u32) -> bool {
+    cp == 0x3001 || cp == 0x3002 // 、 。
+        || cp == 0xFF0C || cp == 0xFF0E || cp == 0xFF01 || cp == 0xFF1F // ， ． ！ ？
+        || cp == 0xFF1A || cp == 0xFF1B || cp == 0xFF09                 // ： ； ）
+        || cp == 0x3009 || cp == 0x300B || cp == 0x300D || cp == 0x300F // 〉 》 」 』
+        || cp == 0x3011 || cp == 0x3015 || cp == 0x30FB || cp == 0x30FC // 】 〕 ・ ー
+}
+
+pub fn text_is_kinsoku_no_end(cp: u32) -> bool {
+    cp == 0xFF08 || cp == 0x3008 || cp == 0x300A || cp == 0x300C || cp == 0x300E || cp == 0x3010 || cp == 0x3014
 }
 
 priv fn text_is_break_after(cp: u32) -> bool {
@@ -739,9 +1115,18 @@ priv fn text_wrap_paragraph(
             if cp == 32u32 {
                 last_break_pos = i
                 has_break = true
-            } else if text_is_break_after(cp) && i < end {
-                last_break_pos = i
-                has_break = true
+            } else if i < end && !text_is_combining_mark(cps[i]) {
+                let nxt = cps[i]
+                if text_is_break_after(cp) {
+                    last_break_pos = i
+                    has_break = true
+                } else if (text_is_cjk_breakable(cp) || text_is_cjk_breakable(nxt))
+                    && !text_is_kinsoku_no_end(cp)
+                    && !text_is_kinsoku_no_start(nxt)
+                {
+                    last_break_pos = i
+                    has_break = true
+                }
             }
         }
 
@@ -943,18 +1328,22 @@ priv fn text_push_decoration_cmd(
     }
 }
 
-pub fn build_text_decoration_commands(
-    run: TextRun,
+pub fn build_text_decoration_commands_geom(
+    x: f64,
+    y: f64,
+    width: f64,
+    font_size: f64,
+    run_color: Color,
     style: ComputedStyle,
     metrics: FontMetrics,
 ) -> Vec<DrawCommand> {
     let cmds: Vec<DrawCommand> = []
-    let dec_color = style.text_decoration_color ?? run.color
-    if run.width <= 0.0 || dec_color.is_transparent() {
+    let dec_color = style.text_decoration_color ?? run_color
+    if width <= 0.0 || dec_color.is_transparent() {
         return cmds
     }
     let upem = if metrics.units_per_em > 0 { metrics.units_per_em.to_f64() } else { 1000.0 }
-    let fs_px = run.font_size * (96.0 / 72.0)
+    let fs_px = font_size * (96.0 / 72.0)
     // Exact Blink FontMetrics integer CSS-px ascent & TextDecorationInfo thickness (verified 6/6 vs Chrome 159)
     let asc_fixed = std.f64.floor((metrics.ascent.to_f64() * 65536.0) / upem) / 65536.0
     let asc_px = std.f64.floor(fs_px * asc_fixed + 0.5)
@@ -969,8 +1358,8 @@ pub fn build_text_decoration_commands(
         h_px * 0.75
     }
     let dec_style = style.text_decoration_style
-    let x1 = run.x
-    let x2 = run.x + run.width
+    let x1 = x
+    let x2 = x + width
 
     if style.text_underline {
         let up_units = if metrics.underline_position < 0 {
@@ -979,18 +1368,26 @@ pub fn build_text_decoration_commands(
             upem * 0.095
         }
         let u_top_px = std.f64.max(1.0, std.f64.floor(fs_px * (up_units / upem) - (h_px - 1.0) * 0.5))
-        let uy = run.y + (u_top_px + h_px * 0.5) * 0.75
+        let uy = y + (u_top_px + h_px * 0.5) * 0.75
         text_push_decoration_cmd(mut cmds, x1, uy, x2, dec_color, thickness, dec_style)
     }
     if style.text_line_through {
         let lt_top_px = -std.f64.floor(asc_px * 0.38 + 0.5)
-        let ly = run.y + (lt_top_px + h_px * 0.5) * 0.75
+        let ly = y + (lt_top_px + h_px * 0.5) * 0.75
         text_push_decoration_cmd(mut cmds, x1, ly, x2, dec_color, thickness, dec_style)
     }
     if style.text_overline {
         let ol_top_px = -(asc_px + h_px)
-        let oy = run.y + (ol_top_px + h_px * 0.5) * 0.75
+        let oy = y + (ol_top_px + h_px * 0.5) * 0.75
         text_push_decoration_cmd(mut cmds, x1, oy, x2, dec_color, thickness, dec_style)
     }
     cmds
+}
+
+pub fn build_text_decoration_commands(
+    run: TextRun,
+    style: ComputedStyle,
+    metrics: FontMetrics,
+) -> Vec<DrawCommand> {
+    build_text_decoration_commands_geom(run.x, run.y, run.width, run.font_size, run.color, style, metrics)
 }
