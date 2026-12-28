@@ -2,8 +2,8 @@
 
 Zero-dependency ESM + TypeScript SDK wrapping `bloodpdf.wasm` — a pure-Blood (`caps: []`, zero `unsafe`), **0-host-import** WebAssembly HTML5 + CSS3 Paged Media to PDF 1.7 engine.
 
-- **0.9983 SSIM (Mean MAE 0.11) Chrome 159 1:1 visual parity** across 29 verification cases (including Arabic/Persian RTL `0.9971` and 14 world scripts `0.9920`)
-- **`O(1)` streaming memory**: `4.3 MiB` peak Wasm linear memory on 51-page stress docs (`6.4 MiB` Native CLI RSS at 1,001 pages in 1.01s), with optional `maxMemoryBytes` cap
+- **0.9983 SSIM (Mean MAE 0.11) Chrome 159 1:1 visual parity** across 29 verification cases (Arabic/Persian RTL `0.9971`, 14 world scripts `0.9920`), plus **100% pass** on Unicode 18.0 `BidiCharacterTest` (`91,707/91,707`), `ArabicShaping` (`400/400`), and official `PngSuite` (`176/176`)
+- **`O(1)` streaming memory & extreme speed**: 51-page stress doc in **`17.9 ms` warm Wasm (`14.4 ms` uncompressed)** at **`3.69 MiB` linear memory** (`10.2 ms` Native CLI; **1,001 pages in `169.8 ms` = `5,895 pages/sec`** at **`6.34 MiB` RSS**), with optional `maxMemoryBytes` cap and `compress: false` mode
 - **SSRF-impossible by construction**: `WebAssembly.Module.imports(mod).length === 0` — zero network, zero filesystem, safe for untrusted HTML
 - **100% byte-for-byte deterministic** — identical SHA-256 across Node.js, Browsers, Cloudflare Workers, Deno, Bun, and Native CLI
 - **Sub-megabyte bundle (`< 1 MB`)** with zero-copy OpenType GDEF/GSUB/GPOS shaping + UAX #9 BiDi, TrueType (`.ttf`) subsetting, PNG `/Predictor 15` fast-path + persistent engine image cache (`registerImage`), JPEG/BMP/GIF, inline SVG, Flexbox, CSS Grid, repeating `<thead>`, bookmarks, and links
@@ -96,7 +96,7 @@ document.querySelector('iframe').src = url;
 - **`engine.registerFont({ family, weight?, style?, italic?, data })`**: Persistently registers a TrueType (`.ttf`) font on the engine handle.
 - **`engine.registerImage(name, data)` / `engine.clearImages()`**: Persistently registers & pre-encodes a PNG/JPEG/BMP/GIF image on the engine handle (reference via `<img src="name">` or `<img src="bloodpdf://name">`) for ~0 ms reuse across invoice/report batches.
 - **`engine.clearFonts()` / `engine.reset()` / `engine.dispose()`**: Manage registered resources and release Wasm memory.
-- **`engine.render(html, options?) -> Uint8Array`**: Synchronous deterministic PDF 1.7 rendering.
+- **`engine.render(html, options?) -> Uint8Array`**: Synchronous deterministic PDF 1.7 rendering (`options.compress = false` disables Flate compression for maximum raw throughput).
 - **`engine.renderDetailed(html, options?) -> { pdf, pageCount, renderMs, bytes, warnings }`**: Synchronous rendering with telemetry and warnings.
 - **`engine.renderAsync(html, options?)` / `engine.renderDetailedAsync(html, options?)`**: Async rendering with optional `imageDecoder` hook (for AVIF / lossy WebP transcoding without bloating Wasm).
 - **`renderPdf(html, options?) -> Promise<Uint8Array>`**: One-shot async helper using a cached default engine.

@@ -122,6 +122,29 @@ jobs:
           blood test
           blood lint
 
+      - name: Install bloodywasm-optimizer (zero-import Wasm second pass)
+        run: |
+          mkdir -p "$RUNNER_TEMP/bwo"
+          npm --prefix "$RUNNER_TEMP/bwo" install --no-save bloodywasm-optimizer@1.0.0
+          cat <<'EOF' > "$RUNNER_TEMP/bwo/bloodywasm-optimizer.mjs"
+          #!/usr/bin/env node
+          import fs from 'node:fs';
+          import { optimizeWasm } from './node_modules/bloodywasm-optimizer/index.mjs';
+          const args = process.argv.slice(2);
+          let outPath = null;
+          let inPath = null;
+          for (let i = 0; i < args.length; i++) {
+            if (args[i] === '-o' || args[i] === '--output') { outPath = args[++i]; }
+            else if (!args[i].startsWith('-')) { inPath = args[i]; }
+          }
+          const src = fs.readFileSync(inPath);
+          const res = await optimizeWasm(src, { level: 'Oz', converge: true });
+          fs.writeFileSync(outPath, res.bytes);
+          console.log(`bloodywasm-optimizer -Oz --converge (Wasm): ${src.length} B -> ${res.bytes.length} B (${res.savedBytes} B saved)`);
+          EOF
+          chmod +x "$RUNNER_TEMP/bwo/bloodywasm-optimizer.mjs"
+          echo "BLOODYWASM_OPTIMIZER=$RUNNER_TEMP/bwo/bloodywasm-optimizer.mjs" >> "$GITHUB_ENV"
+
       - name: Build release native CLI & zero-import Wasm
         run: |
           ./scripts/build.sh --release
