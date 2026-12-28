@@ -1148,6 +1148,36 @@ test "layout replaced svg and data-uri img preserve aspect ratio sizing" {
     assert lo.images.len() == 1u64
 }
 
+test "layout flex item img with auto width follows its height and natural ratio" {
+    let png_uri = lt_make_rgb_png_data_uri(4u32, 2u32) // 2:1 aspect ratio
+    let html = """
+    <html><head><style>
+      body { margin: 0; padding: 0; font-size: 10pt; }
+      .row { display: flex; align-items: center; gap: 10pt; width: 400pt; }
+      #a { height: 26pt; }
+      #b { height: 26pt; width: auto; max-width: 113pt; object-fit: contain; }
+      #c { height: 26pt; max-width: 30pt; }
+    </style></head><body>
+      <div class="row"><img id="a" src="$png_uri"><div id="ta">Name</div></div>
+      <div class="row"><img id="b" src="$png_uri"><div id="tb">Name</div></div>
+      <div class="row"><img id="c" src="$png_uri"><div id="tc">Name</div></div>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 600.0)
+    let a = lt_must_id(lo, "a")
+    let b = lt_must_id(lo, "b")
+    let c = lt_must_id(lo, "c")
+    assert lt_approx(a.rect.w, 52.0, 0.2)
+    assert lt_approx(a.rect.h, 26.0, 0.2)
+    assert lt_approx(b.rect.w, 52.0, 0.2)
+    assert lt_approx(c.rect.w, 30.0, 0.2)
+
+    // The text starts one gap after the picture, not after a placeholder width
+    assert lt_approx(lt_must_id(lo, "ta").rect.x, 62.0, 0.2)
+    assert lt_approx(lt_must_id(lo, "tb").rect.x, 62.0, 0.2)
+    assert lt_approx(lt_must_id(lo, "tc").rect.x, 40.0, 0.2)
+}
+
 test "layout inline text-align left center right and inline-block vertical-align" {
     let html = """
     <html><head><style>
