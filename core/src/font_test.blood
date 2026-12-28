@@ -1430,6 +1430,23 @@ test "blink trailing letter-spacing additivity and ligature ToUnicode expansion"
     assert cmap.contains("<0007> <00660066>")
 }
 
+test "ligatures without a unicode codepoint keep both letters in ToUnicode" {
+    // Carlito, Lato and Roboto join pairs such as "ti" and "tt", which have no codepoint of their own
+    let entries: Vec<GlyphUnicodeEntry> = [
+        GlyphUnicodeEntry { gid: 5, codepoint: font_liga_to_unicode_cp(116u32, 105u32) }, // ti
+        GlyphUnicodeEntry { gid: 6, codepoint: font_liga_to_unicode_cp(116u32, 116u32) }, // tt
+        GlyphUnicodeEntry { gid: 7, codepoint: font_liga_to_unicode_cp(102u32, 116u32) }, // ft
+        GlyphUnicodeEntry { gid: 8, codepoint: font_liga_to_unicode_cp(102u32, 105u32) }, // fi keeps U+FB01
+        GlyphUnicodeEntry { gid: 9, codepoint: 0x1F600u32 }, // a real supplementary codepoint is untouched
+    ]
+    let cmap = build_to_unicode_cmap(entries.view_of())
+    assert cmap.contains("<0005> <00740069>")
+    assert cmap.contains("<0006> <00740074>")
+    assert cmap.contains("<0007> <00660074>")
+    assert cmap.contains("<0008> <00660069>")
+    assert cmap.contains("<0009> <D83DDE00>")
+}
+
 test "font registry register_ttf_owned and reset_render_state" {
     let reg = FontRegistry.new()
     let data = font_test_build_synthetic_ttf()
