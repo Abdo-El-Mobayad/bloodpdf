@@ -907,3 +907,30 @@ test "goldmine arabic joining uax9 bidi explicit isolates brackets capitalize an
     assert wj[0].text != "aaa-"
     assert collapse_whitespace_tab("a\tb", WhiteSpace.BreakSpaces, 4.0) == "a   b"
 }
+
+test "issue11 arabic 256-byte property table and quranic joining bidi parity" {
+    // Spot-check key Quranic & Arabic U+0600..U+06FF entries in ARABIC_PROPS_0600
+    assert text_is_combining_mark(0x064Eu32) && arabic_join_type(0x064Eu32) == ArabicJoinType.Transparent && text_bidi_char_class(0x064Eu32) == 9u8 // Fatha
+    assert text_is_combining_mark(0x0651u32) && arabic_join_type(0x0651u32) == ArabicJoinType.Transparent && text_bidi_char_class(0x0651u32) == 9u8 // Shadda
+    assert text_is_combining_mark(0x0670u32) && arabic_join_type(0x0670u32) == ArabicJoinType.Transparent && text_bidi_char_class(0x0670u32) == 9u8 // Dagger Alef
+    assert text_is_combining_mark(0x06D6u32) && text_bidi_char_class(0x06D6u32) == 9u8 // Quranic waqf mark
+    assert text_is_combining_mark(0x06EDu32) && text_bidi_char_class(0x06EDu32) == 9u8
+    assert !text_is_combining_mark(0x0671u32) && arabic_join_type(0x0671u32) == ArabicJoinType.RightJoining && text_bidi_char_class(0x0671u32) == 3u8 // Alef Wasla
+    assert arabic_join_type(0x0640u32) == ArabicJoinType.JoinCausing && text_bidi_char_class(0x0640u32) == 3u8 // Tatweel
+    assert arabic_join_type(0x061Cu32) == ArabicJoinType.Transparent && text_bidi_char_class(0x061Cu32) == 3u8 // ALM
+    assert arabic_join_type(0x0661u32) == ArabicJoinType.NonJoining && text_bidi_char_class(0x0661u32) == 5u8 // Arabic-Indic digit ١ (AN)
+    assert text_bidi_char_class(0x06F1u32) == 4u8 // Extended Arabic-Indic digit ۱ (EN)
+    assert text_bidi_char_class(0x060Cu32) == 8u8 // Arabic Comma (CS)
+    assert text_bidi_char_class(0x066Au32) == 7u8 // Arabic Percent (ET)
+
+    // O(N) arabic_compute_forms on Issue #11 minimal Quranic input
+    let q = "وَٱلْقُرْءَانِ"
+    let qcps = decode_utf8_codepoints(q)
+    let qf = arabic_compute_forms(qcps.view_of())
+    assert qf.len() == qcps.len()
+    assert qf[0] == ArabicForm.Isol // و (RightJoining, start)
+    assert qf[2] == ArabicForm.Isol // ٱ (RightJoining after و)
+    assert qf[3] == ArabicForm.Init // ل (DualJoining before ق)
+    assert qf[5] == ArabicForm.Medi // ق (DualJoining between ل and ر)
+    assert qf[7] == ArabicForm.Fina // ر (RightJoining after ق)
+}

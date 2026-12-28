@@ -18,8 +18,10 @@
  *  - Strict byte-for-byte SHA-256 determinism across repeated renders and independent engine instances
  */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { deflateSync, inflateSync } from 'node:zlib';
@@ -1882,6 +1884,135 @@ async function main() {
       assert.ok(Math.abs(landBoxes[0][2] - 841.89) < 0.05 && Math.abs(landBoxes[0][3] - 595.28) < 0.05);
       for (const s of getPageContentObjs(uncompressedLandscape.pdf)) {
         assert.ok(!s.dict.includes('/FlateDecode'), 'landscape + compress: false page stream must NOT use /FlateDecode');
+      }
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // 11. GH #11: Quranic / Arabic / Hebrew / BiDi Logical Text Extraction
+  // --------------------------------------------------------------------------
+  await test('GH #11: Quranic/Arabic/Hebrew/BiDi logical text extraction (pdftotext, -layout, -raw) & attached diacritics', async () => {
+    const notoArabic = loadBundledFont('NotoSansArabic-Regular.ttf');
+    const notoHebrew = loadBundledFont('NotoSansHebrew-Regular.ttf');
+    const html = `<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><style>
+  @page { size: A4; margin: 18mm; }
+  body { font-family: "Noto Sans Arabic", "IBM Plex Sans", sans-serif; font-size: 14pt; line-height: 2.0; direction: rtl; text-align: right; color: #111; }
+  .he { font-family: "Noto Sans Hebrew", "IBM Plex Sans", sans-serif; }
+  .ltr { direction: ltr; text-align: left; }
+</style></head><body>
+  <p>يسٓ ﴿١﴾ وَٱلْقُرْءَانِ ٱلْحَكِيمِ ﴿٢﴾ إِنَّكَ لَمِنَ ٱلْمُرْسَلِينَ ﴿٣﴾</p>
+  <p>بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ ﴿١﴾ ٱلْحَمْدُ لِلَّهِ رَبِّ ٱلْعَٰلَمِينَ ﴿٢﴾ ٱهْدِنَا ٱلصِّرَٰطَ ٱلْمُسْتَقِيمَ ﴿٦﴾</p>
+  <p class="he">שָׁלוֹם עוֹלָם 2026</p>
+  <p>مرحبا World 123 (test)</p>
+</body></html>`;
+
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      engine.registerFont({ family: 'Noto Sans Arabic', weight: 400, style: 'normal', data: notoArabic });
+      engine.registerFont({ family: 'Noto Sans Hebrew', weight: 400, style: 'normal', data: notoHebrew });
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular });
+
+      const res = engine.renderDetailed(html, { pageSize: 'A4' });
+      const { text } = assertValidPdf(res.pdf, 'GH #11 Quranic/RTL');
+      assert.equal(res.pageCount, 1);
+      assert.ok(text.includes('/Subtype /Type0'), 'GH #11: expected embedded Type0 fonts');
+      assert.ok(text.includes('/ToUnicode '), 'GH #11: expected /ToUnicode CMaps');
+
+      // Two-pass S1 emission must NOT use Ts baseline shifts that shatter extractor line grouping
+      const pageStream = extractPageContentStreams(res.pdf).join('\n');
+      assert.ok(!/\bTs\b/.test(pageStream), 'GH #11: expected zero Ts mark-shift operators in content stream');
+
+      // Deterministic re-render check
+      const res2 = engine.renderDetailed(html, { pageSize: 'A4' });
+      assert.equal(sha256(res2.pdf), sha256(res.pdf), 'GH #11: Quranic render must be deterministic');
+
+      const hasPtt = (() => {
+        const r = spawnSync('pdftotext', ['-v'], { encoding: 'utf8', timeout: 5000 });
+        return !r.error && (r.status === 0 || (r.stderr && r.stderr.includes('pdftotext')));
+      })();
+      if (hasPtt) {
+        const tmp = mkdtempSync(join(tmpdir(), 'bloodpdf-gh11-sdk-'));
+        try {
+          const pdfPath = join(tmp, 'gh11.pdf');
+          writeFileSync(pdfPath, res.pdf);
+
+          const stripBidi = (s) => s.replace(/[\u202A-\u202E\u2066-\u2069\u200E\u200F]/g, '').normalize('NFC');
+          for (const [mode, extraArgs] of [['default', []], ['-layout', ['-layout']]]) {
+            const ptt = spawnSync('pdftotext', ['-enc', 'UTF-8', ...extraArgs, pdfPath, '-'], {
+              encoding: 'utf8',
+              timeout: 15_000,
+            });
+            assert.equal(ptt.status, 0, `GH #11 pdftotext ${mode} failed: ${ptt.stderr}`);
+            assert.ok(!ptt.stdout.includes('\uFFFD'), `GH #11 pdftotext ${mode} contains U+FFFD`);
+            const clean = stripBidi(ptt.stdout);
+
+            // Exact logical searchable Quranic words with attached diacritics (NOT detached before base!)
+            const expectedWords = [
+              'يسٓ',
+              'وَٱلْقُرْءَانِ',
+              'ٱلْحَكِيمِ',
+              'إِنَّكَ',
+              'لَمِنَ',
+              'ٱلْمُرْسَلِينَ',
+              'بِسْمِ',
+              'ٱللَّهِ',
+              'ٱلرَّحْمَٰنِ',
+              'ٱلرَّحِيمِ',
+              'ٱلْحَمْدُ',
+              'ٱلْمُسْتَقِيمَ',
+              'שָׁלוֹם',
+              'עוֹלָם',
+              '2026',
+              'مرحبا',
+              'World 123',
+              'test',
+            ];
+            for (const w of expectedWords) {
+              const nw = w.normalize('NFC');
+              assert.ok(
+                clean.includes(nw),
+                `GH #11 pdftotext ${mode} missing logical word ${JSON.stringify(w)} in:\n${clean}`
+              );
+            }
+
+            // Verify logical reading sequence of the minimal Surah Ya-Sin ayahs 1..3 & markers ١..٣
+            const ordered = ['يسٓ', '١', 'وَٱلْقُرْءَانِ', 'ٱلْحَكِيمِ', '٢', 'إِنَّكَ', 'لَمِنَ', 'ٱلْمُرْسَلِينَ', '٣'];
+            let prevPos = -1;
+            for (const tok of ordered) {
+              const idx = clean.indexOf(tok.normalize('NFC'), prevPos + 1);
+              assert.ok(
+                idx > prevPos,
+                `GH #11 pdftotext ${mode}: token ${JSON.stringify(tok)} out of logical order (prev=${prevPos}, idx=${idx})`
+              );
+              prevPos = idx;
+            }
+
+            // Ayah markers must keep opening ornate paren ﴿ before closing ﴾ and never detach leading diacritics
+            assert.ok(clean.includes('﴿') && clean.includes('﴾'), `GH #11 ${mode}: missing ornate ayah parentheses`);
+            assert.ok(!clean.includes('َوٱ'), `GH #11 ${mode}: fatha detached before waw in وَٱلْقُرْءَانِ`);
+            assert.ok(!clean.includes('ِإ'), `GH #11 ${mode}: kasra detached before hamza in إِنَّكَ`);
+          }
+
+          // Verify pdftotext -raw exits cleanly, 0 U+FFFD, preserves plain Arabic, BiDi LTR run, and ayah markers
+          const pttRaw = spawnSync('pdftotext', ['-enc', 'UTF-8', '-raw', pdfPath, '-'], {
+            encoding: 'utf8',
+            timeout: 15_000,
+          });
+          assert.equal(pttRaw.status, 0, `GH #11 pdftotext -raw failed: ${pttRaw.stderr}`);
+          assert.ok(!pttRaw.stdout.includes('\uFFFD'), 'GH #11 pdftotext -raw contains U+FFFD');
+          const cleanRaw = stripBidi(pttRaw.stdout);
+          for (const tok of ['مرحبا', 'World 123 (test)', '2026', '١', '٢', '٣', '﴿', '﴾']) {
+            assert.ok(
+              cleanRaw.includes(tok),
+              `GH #11 pdftotext -raw missing expected token ${JSON.stringify(tok)} in:\n${cleanRaw}`
+            );
+          }
+        } finally {
+          rmSync(tmp, { recursive: true, force: true });
+        }
       }
     } finally {
       engine.dispose();

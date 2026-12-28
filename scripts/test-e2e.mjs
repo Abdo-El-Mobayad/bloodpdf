@@ -1670,6 +1670,131 @@ async function main() {
       );
     });
 
+    await test('Regression [GH #11]: Quranic/Arabic/Hebrew/BiDi logical extraction (pdftotext/-layout/-raw) & CLI === Wasm SHA-256', async () => {
+      const gh11Html = `<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><style>
+  @page { size: A4; margin: 18mm; }
+  body { font-family: "Noto Sans Arabic", "IBM Plex Sans", sans-serif; font-size: 14pt; line-height: 2.0; direction: rtl; text-align: right; color: #111; }
+  .he { font-family: "Noto Sans Hebrew", "IBM Plex Sans", sans-serif; }
+  .ltr { direction: ltr; text-align: left; }
+</style></head><body>
+  <p>يسٓ ﴿١﴾ وَٱلْقُرْءَانِ ٱلْحَكِيمِ ﴿٢﴾ إِنَّكَ لَمِنَ ٱلْمُرْسَلِينَ ﴿٣﴾</p>
+  <p>بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ ﴿١﴾ ٱلْحَمْدُ لِلَّهِ رَبِّ ٱلْعَٰلَمِينَ ﴿٢﴾ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ ﴿٣﴾ مَٰلِكِ يَوْمِ ٱلدِّينِ ﴿٤﴾ إِيَّاكَ نَعْبُدُ وَإِيَّاكَ نَسْتَعِينُ ﴿٥﴾ ٱهْدِنَا ٱلصِّرَٰطَ ٱلْمُسْتَقِيمَ ﴿٦﴾</p>
+  <p class="he">שָׁלוֹם עוֹלָם 2026</p>
+  <p>مرحبا World 123 (test)</p>
+</body></html>`;
+
+      const gh11Fonts = [
+        ...bundledFonts.filter((f) => f.family === 'IBM Plex Sans' && f.weight === 400 && f.style === 'normal'),
+        ...scriptFonts.filter((f) => (f.family === 'Noto Sans Arabic' || f.family === 'Noto Sans Hebrew') && f.weight === 400),
+      ];
+      const inPath = join(workDir, 'gh11-quran.html');
+      const cliOut = join(workDir, 'gh11-quran-cli.pdf');
+      writeFileSync(inPath, gh11Html, 'utf8');
+
+      const cliFontArgs = gh11Fonts.flatMap((f) => ['--font', `${f.family}=${f.path}`]);
+      const cliRes = runCli([inPath, ...cliFontArgs, '-o', cliOut, '--json'], { encoding: 'utf8' });
+      assert.equal(cliRes.status, 0, `GH #11 CLI failed: ${cliRes.stderr}`);
+      const cliMeta = JSON.parse(cliRes.stdout.trim());
+      const cliPdf = new Uint8Array(readFileSync(cliOut));
+
+      const gh11Engine = await createEngine(distWasmPath);
+      let wasmRes;
+      try {
+        for (const f of gh11Fonts) {
+          gh11Engine.registerFont({ family: f.family, weight: f.weight, style: f.style, data: f.data });
+        }
+        wasmRes = gh11Engine.renderDetailed(gh11Html);
+      } finally {
+        gh11Engine.dispose();
+      }
+      const wasmPdf = wasmRes.pdf;
+
+      // 1. Strict CLI === Wasm SHA-256 bit-identity
+      const cliHash = sha256(cliPdf);
+      const wasmHash = sha256(wasmPdf);
+      assert.equal(cliHash, wasmHash, `GH #11 CLI (${cliPdf.byteLength}B) !== Wasm (${wasmPdf.byteLength}B)`);
+
+      // 2. Valid PDF 1.7 + /ToUnicode + zero Ts mark-shift fragmentation
+      const { text } = assertValidPdf(wasmPdf, 'GH #11 Quranic/RTL');
+      assert.equal(cliMeta.pages, wasmRes.pageCount);
+      assert.ok(text.includes('/ToUnicode '), 'GH #11 missing /ToUnicode CMap');
+
+      const cMatch = /\/Contents\s+(\d+)\s+0\s+R/.exec(text);
+      assert.ok(cMatch, 'GH #11 missing /Contents stream');
+      const objIdx = text.indexOf(`${cMatch[1]} 0 obj`);
+      const sStart = text.indexOf('\nstream\n', objIdx) + '\nstream\n'.length;
+      const sEnd = text.indexOf('\nendstream', sStart);
+      const streamTxt = inflateSync(wasmPdf.subarray(sStart, sEnd)).toString('latin1');
+      assert.ok(!/\bTs\b/.test(streamTxt), 'GH #11 content stream must not emit Ts mark shifts');
+
+      // 3. Verify pdftotext (default, -layout, -raw) when on PATH
+      if (pdftotextAvailable) {
+        const stripBidi = (s) => s.replace(/[\u202A-\u202E\u2066-\u2069\u200E\u200F]/g, '').normalize('NFC');
+        for (const [mode, extraArgs] of [['default', []], ['-layout', ['-layout']]]) {
+          const ptt = spawnSync('pdftotext', ['-enc', 'UTF-8', ...extraArgs, cliOut, '-'], {
+            encoding: 'utf8',
+            timeout: 15_000,
+          });
+          assert.equal(ptt.status, 0, `GH #11 pdftotext ${mode} failed: ${ptt.stderr}`);
+          assert.ok(!ptt.stdout.includes('\uFFFD'), `GH #11 pdftotext ${mode} contains U+FFFD`);
+          const clean = stripBidi(ptt.stdout);
+
+          for (const w of [
+            'يسٓ',
+            'وَٱلْقُرْءَانِ',
+            'ٱلْحَكِيمِ',
+            'إِنَّكَ',
+            'لَمِنَ',
+            'ٱلْمُرْسَلِينَ',
+            'بِسْمِ',
+            'ٱللَّهِ',
+            'ٱلرَّحْمَٰنِ',
+            'ٱلرَّحِيمِ',
+            'إِيَّاكَ',
+            'نَسْتَعِينُ',
+            'ٱلْمُسْتَقِيمَ',
+            'שָׁלוֹם',
+            'עוֹלָם',
+            '2026',
+            'مرحبا',
+            'World 123',
+            'test',
+          ]) {
+            assert.ok(
+              clean.includes(w.normalize('NFC')),
+              `GH #11 pdftotext ${mode} missing logical word ${JSON.stringify(w)}`
+            );
+          }
+
+          // Strict logical reading order for Ya-Sin 1..3 + ayah markers ١..٣
+          const ordered = ['يسٓ', '١', 'وَٱلْقُرْءَانِ', 'ٱلْحَكِيمِ', '٢', 'إِنَّكَ', 'لَمِنَ', 'ٱلْمُرْسَلِينَ', '٣'];
+          let prev = -1;
+          for (const tok of ordered) {
+            const pos = clean.indexOf(tok.normalize('NFC'), prev + 1);
+            assert.ok(pos > prev, `GH #11 ${mode}: ${JSON.stringify(tok)} out of logical order`);
+            prev = pos;
+          }
+          assert.ok(!clean.includes('َوٱ') && !clean.includes('ِإ'), `GH #11 ${mode}: detached diacritic detected`);
+        }
+
+        const pttRaw = spawnSync('pdftotext', ['-enc', 'UTF-8', '-raw', cliOut, '-'], {
+          encoding: 'utf8',
+          timeout: 15_000,
+        });
+        assert.equal(pttRaw.status, 0, `GH #11 pdftotext -raw failed: ${pttRaw.stderr}`);
+        assert.ok(!pttRaw.stdout.includes('\uFFFD'), 'GH #11 pdftotext -raw contains U+FFFD');
+        const cleanRaw = stripBidi(pttRaw.stdout);
+        for (const tok of ['مرحبا', 'World 123 (test)', '2026', '١', '٢', '٣', '﴿', '﴾']) {
+          assert.ok(cleanRaw.includes(tok), `GH #11 pdftotext -raw missing ${JSON.stringify(tok)}`);
+        }
+      }
+
+      console.log(
+        `        (${wasmRes.pageCount}p, ${(wasmPdf.byteLength / 1024).toFixed(1)} KiB, CLI===Wasm sha256=${cliHash.slice(0, 12)}, CLI ${cliMeta.render_ms}ms / Wasm ${wasmRes.renderMs.toFixed(1)}ms)`
+      );
+    });
+
     // ========================================================================
     // PART 3: Security & Repository Hygiene Checks
     // ========================================================================

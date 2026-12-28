@@ -638,6 +638,83 @@ priv fn is_solid_vis_border(b: BorderSide) -> bool {
     b.width > 0.0 && b.style == BorderStyle.Solid && !b.color.is_transparent()
 }
 
+priv fn emit_box_runs_fast(
+    mut p: Paginator,
+    b: LayoutBox,
+    pw: f64,
+    ph: f64,
+    fonts: FontRegistry,
+) -> () {
+    let rl = b.run_len.to_u64()
+    if rl == 0u64 {
+        return
+    }
+    let rstart = b.run_start.to_u64()
+    for k in 0..rl {
+        let r_idx = rstart + k
+        if r_idx >= p.run_pool.len() { break }
+        let rc = p.run_pool.get(r_idx)
+        let rst = p.run_pool.get_run_style(rc.run_style_idx)
+        let y_eff = if (rst.flags & COMPACT_RUN_FLAG_SNAP_Y) != 0u16 && fonts.is_truetype(rst.font_id.to_u32()) {
+            blink_snap_px_pt(rc.y)
+        } else {
+            rc.y
+        }
+        if !p.stream_enc.emit_pool_run_fast(p.run_pool, r_idx, ph, y_eff) {
+            let run = p.run_pool.materialize(r_idx)
+            run.y = y_eff
+            p.stream_cmds.push(DrawCommand.DrawText { run: move run })
+            p.stream_enc.append_commands(pw, ph, mut p.stream_cmds, p.stream_compress)
+        }
+    }
+}
+
+priv fn extra_has_paint_content(b: LayoutBox, extras: [LayoutExtra]) -> bool {
+    if b.extra_id == BOX_EXTRA_NONE {
+        return false
+    }
+    let eidx = b.extra_id.to_u64()
+    if eidx >= extras.len() {
+        return false
+    }
+    let ex = extras[eidx]
+    ex.z_index != 0
+        || ex.image_id.is_some()
+        || !ex.svg_commands.is_empty()
+        || ex.background_image_id.is_some()
+        || !ex.column_rule_xs.is_empty()
+}
+
+priv fn is_plain_text_block_fast(b: LayoutBox, style_pool: StylePool, extras: [LayoutExtra]) -> bool {
+    if (b.kind != BoxKind.Block && b.kind != BoxKind.TextLine) || extra_has_paint_content(b, extras) {
+        return false
+    }
+    let st = style_pool.styles[b.style_id.to_u64()]
+    if !is_plain_table_style(st)
+        || !st.background_color.is_transparent()
+        || st.border_top.width > 0.0
+        || st.border_right.width > 0.0
+        || st.border_bottom.width > 0.0
+        || st.border_left.width > 0.0
+        || st.text_underline
+        || st.text_line_through
+        || st.text_overline
+    {
+        return false
+    }
+    for ci in 0..b.children.len() {
+        let c = b.children[ci]
+        if c.kind != BoxKind.TextLine
+            || !c.children.is_empty()
+            || c.style_id != style_pool.minimal_line_style_id
+            || extra_has_paint_content(c, extras)
+        {
+            return false
+        }
+    }
+    true
+}
+
 priv fn paint_plain_table_rows_batch(
     mut p: Paginator,
     boxes: [LayoutBox],
@@ -677,27 +754,7 @@ priv fn paint_plain_table_rows_batch(
         for ri in start_i..end_i {
             let row = boxes[ri]
             if ci >= row.children.len() { continue }
-            let c = row.children[ci]
-            let rl = c.run_len.to_u64()
-            if rl == 0u64 { continue }
-            let rstart = c.run_start.to_u64()
-            for k in 0..rl {
-                let r_idx = rstart + k
-                if r_idx >= p.run_pool.len() { break }
-                let rc = p.run_pool.get(r_idx)
-                let rst = p.run_pool.get_run_style(rc.run_style_idx)
-                let y_eff = if (rst.flags & COMPACT_RUN_FLAG_SNAP_Y) != 0u16 && fonts.is_truetype(rst.font_id.to_u32()) {
-                    blink_snap_px_pt(rc.y)
-                } else {
-                    rc.y
-                }
-                if !p.stream_enc.emit_pool_run_fast(p.run_pool, r_idx, ph, y_eff) {
-                    let run = p.run_pool.materialize(r_idx)
-                    run.y = y_eff
-                    p.stream_cmds.push(DrawCommand.DrawText { run: move run })
-                    p.stream_enc.append_commands(pw, ph, mut p.stream_cmds, p.stream_compress)
-                }
-            }
+            emit_box_runs_fast(mut p, row.children[ci], pw, ph, fonts)
         }
     }
 
@@ -824,6 +881,16 @@ priv fn flush_ready_pages(
                             boxes[clr_i].children = []
                         }
                         bi = run_end
+                    } else if is_plain_text_block_fast(boxes[bi], p.style_pool, p.extras.view_of()) {
+                        if !p.stream_cmds.is_empty() {
+                            p.stream_enc.append_commands(pw, ph, mut p.stream_cmds, p.stream_compress)
+                        }
+                        emit_box_runs_fast(mut p, boxes[bi], pw, ph, fonts)
+                        for ci in 0..boxes[bi].children.len() {
+                            emit_box_runs_fast(mut p, boxes[bi].children[ci], pw, ph, fonts)
+                        }
+                        boxes[bi].children = []
+                        bi += 1u64
                     } else {
                         let top_b = std.mem.replace(mut boxes[bi], empty_box_sid(BoxKind.Block, 0u32))
                         paint_box(

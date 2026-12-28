@@ -2137,6 +2137,7 @@ pub struct TextRun {
     pub snap_y: bool = true
     pub actual_text: bool = false
     pub y_offsets: Vec<f32> = []
+    pub pos_marks: bool = false
 }
 
 // ============================================================================
@@ -2308,6 +2309,7 @@ pub const BOX_EXTRA_NONE: u32 = 0xFFFF_FFFFu32
 pub const COMPACT_RUN_FLAG_SNAP_Y: u16 = 1u16
 pub const COMPACT_RUN_FLAG_ACTUAL_TEXT: u16 = 2u16
 pub const COMPACT_RUN_FLAG_HAS_Y_OFF: u16 = 4u16
+pub const COMPACT_RUN_FLAG_POS_MARKS: u16 = 8u16
 pub const TEXT_KERN_NONE: u32 = 0xFFFF_FFFFu32
 
 const TEXT_RUN_CHUNK_SHIFT: u64 = 9u64
@@ -2826,6 +2828,7 @@ pub fn TextRunPool.push_text_run(mut pool: TextRunPool, run: TextRun) -> u32 {
     let flags: u16 = (if run.snap_y { COMPACT_RUN_FLAG_SNAP_Y } else { 0u16 })
         | (if run.actual_text { COMPACT_RUN_FLAG_ACTUAL_TEXT } else { 0u16 })
         | (if !run.y_offsets.is_empty() { COMPACT_RUN_FLAG_HAS_Y_OFF } else { 0u16 })
+        | (if run.pos_marks { COMPACT_RUN_FLAG_POS_MARKS } else { 0u16 })
     let run_style_idx = pool.intern_run_style(
         run.font_size.to_f32(), run.color, run.font_id.to_u16(), spacing_idx, flags
     )
@@ -2896,6 +2899,7 @@ pub fn TextRunPool.materialize(pool: TextRunPool, run_idx: u64) -> TextRun {
         snap_y: (rs.flags & COMPACT_RUN_FLAG_SNAP_Y) != 0u16
         actual_text: (rs.flags & COMPACT_RUN_FLAG_ACTUAL_TEXT) != 0u16
         y_offsets
+        pos_marks: (rs.flags & COMPACT_RUN_FLAG_POS_MARKS) != 0u16
     }
 }
 

@@ -797,13 +797,13 @@ priv fn svg_apply_prop(mut st: SvgState, prop: str, val: str, vb_w: f64) {
     let vl = svg_lower_ascii(v)
     match pid {
         0 => if vl == "none" { st.visible = false }
-        1 => st.visible = vl != "hidden" && vl != "collapse"
+        1 => st.visible = !packed_str_has(";hidden;collapse;", vl)
         2 => if svg_parse_color(v, st.color) is .Some(c) { st.color = c }
         3 => st.fill = svg_parse_paint(v, st.color)
         4 => st.stroke = svg_parse_paint(v, st.color)
         5 => if svg_parse_length(v, vb_w, st.font_size) is .Some(w) { st.stroke_width = std.f64.max(0.0, w) }
-        6 => st.line_cap = if vl == "round" { LineCap.Round } else if vl == "square" { LineCap.Square } else { LineCap.Butt }
-        7 => st.line_join = if vl == "round" { LineJoin.Round } else if vl == "bevel" { LineJoin.Bevel } else { LineJoin.Miter }
+        6 => st.line_cap = match packed_str_idx(";round;square;", vl) { 0 => LineCap.Round, 1 => LineCap.Square, _ => LineCap.Butt }
+        7 => st.line_join = match packed_str_idx(";round;bevel;", vl) { 0 => LineJoin.Round, 1 => LineJoin.Bevel, _ => LineJoin.Miter }
         8 => st.fill_rule = if vl == "evenodd" { FillRule.EvenOdd } else { FillRule.NonZero }
         9 => st.dash_array = if vl == "none" { [] } else { svg_parse_all_numbers(v) }
         10 => st.dash_offset = svg_parse_f64(v, 0.0)
@@ -820,13 +820,13 @@ priv fn svg_apply_prop(mut st: SvgState, prop: str, val: str, vb_w: f64) {
             if !fams.is_empty() { st.font_family = fams }
         }
         15 => if svg_parse_length(v, st.font_size, st.font_size) is .Some(fs) { if fs > 0.0 { st.font_size = fs } }
-        16 => {
-            if vl == "bold" || vl == "bolder" { st.font_weight = 700 }
-            else if vl == "normal" { st.font_weight = 400 }
-            else if vl == "lighter" { st.font_weight = 300 }
-            else { st.font_weight = std.f64.clamp(svg_parse_f64(v, 400.0), 100.0, 900.0).to_u16() }
+        16 => st.font_weight = match packed_str_idx(";bold;bolder;normal;lighter;", vl) {
+            0 | 1 => 700
+            2 => 400
+            3 => 300
+            _ => std.f64.clamp(svg_parse_f64(v, 400.0), 100.0, 900.0).to_u16()
         }
-        17 => st.font_style = if vl == "italic" { FontStyle.Italic } else if vl == "oblique" { FontStyle.Oblique } else { FontStyle.Normal }
+        17 => st.font_style = match packed_str_idx(";italic;oblique;", vl) { 0 => FontStyle.Italic, 1 => FontStyle.Oblique, _ => FontStyle.Normal }
         18 => st.text_anchor = vl
         19 | 20 => st.dominant_baseline = vl
         _ => {}
@@ -978,17 +978,9 @@ priv fn svg_collect_defs_single(dom: DomTree, node_id: u32, mut defs: SvgDefs) -
                 defs.clip_paths.insert(trimmed, node_id)
             }
         }
-    } else if tag == "lineargradient" {
+    } else if tag == "lineargradient" || tag == "radialgradient" {
         if svg_get_attr_ci(dom, node_id, "id") is .Some(gid) {
-            let x1 = if svg_get_attr_ci(dom, node_id, "x1") is .Some(s) { svg_parse_grad_coord(s, 0.0) } else { 0.0 }
-            let y1 = if svg_get_attr_ci(dom, node_id, "y1") is .Some(s) { svg_parse_grad_coord(s, 0.0) } else { 0.0 }
-            let x2 = if svg_get_attr_ci(dom, node_id, "x2") is .Some(s) { svg_parse_grad_coord(s, 1.0) } else { 1.0 }
-            let y2 = if svg_get_attr_ci(dom, node_id, "y2") is .Some(s) { svg_parse_grad_coord(s, 0.0) } else { 0.0 }
-            let dx = x2 - x1
-            let dy = y2 - y1
-            let angle_deg = std.f64.rem_euclid(std.f64.atan2(dx, -dy) * (180.0 / std.f64.PI), 360.0)
-            let spread = svg_lower_ascii(svg_get_attr_ci(dom, node_id, "spreadmethod") ?? "pad")
-            let repeating = spread == "repeat"
+            let repeating = svg_lower_ascii(svg_get_attr_ci(dom, node_id, "spreadmethod") ?? "pad") == "repeat"
             let stops = svg_collect_gradient_stops(dom, node_id)
             if stops.is_empty() {
                 if svg_parse_href_id(dom, node_id) is .Some(ref_id) {
@@ -1000,40 +992,27 @@ priv fn svg_collect_defs_single(dom: DomTree, node_id: u32, mut defs: SvgDefs) -
                 }
             }
             if !stops.is_empty() {
-                let gi = defs.linear_grads.len().to_u32()
-                defs.linear_grads.push(LinearGradient { angle_deg, stops, repeating })
-                defs.linear_grad_ids.insert(gid, gi)
-            }
-        }
-        return true
-    } else if tag == "radialgradient" {
-        if svg_get_attr_ci(dom, node_id, "id") is .Some(gid) {
-            let units = svg_lower_ascii(svg_get_attr_ci(dom, node_id, "gradientunits") ?? "objectboundingbox")
-            let is_pct = units != "userspaceonuse"
-            let cx = if svg_get_attr_ci(dom, node_id, "cx") is .Some(s) { svg_parse_grad_coord(s, 0.5) } else { 0.5 }
-            let cy = if svg_get_attr_ci(dom, node_id, "cy") is .Some(s) { svg_parse_grad_coord(s, 0.5) } else { 0.5 }
-            let r = if svg_get_attr_ci(dom, node_id, "r") is .Some(s) { svg_parse_grad_coord(s, 0.5) } else { 0.5 }
-            let fx = if svg_get_attr_ci(dom, node_id, "fx") is .Some(s) { svg_parse_grad_coord(s, cx) } else { cx }
-            let fy = if svg_get_attr_ci(dom, node_id, "fy") is .Some(s) { svg_parse_grad_coord(s, cy) } else { cy }
-            let r0 = if svg_get_attr_ci(dom, node_id, "fr") is .Some(s) { svg_parse_grad_coord(s, 0.0) } else { 0.0 }
-            let spread = svg_lower_ascii(svg_get_attr_ci(dom, node_id, "spreadmethod") ?? "pad")
-            let repeating = spread == "repeat"
-            let stops = svg_collect_gradient_stops(dom, node_id)
-            if stops.is_empty() {
-                if svg_parse_href_id(dom, node_id) is .Some(ref_id) {
-                    if defs.radial_grad_ids.lookup(ref_id) is .Some(ri) {
-                        stops = defs.radial_grads[ri.to_u64()].stops.clone()
-                    } else if defs.linear_grad_ids.lookup(ref_id) is .Some(li) {
-                        stops = defs.linear_grads[li.to_u64()].stops.clone()
-                    }
+                if tag == "lineargradient" {
+                    let x1 = if svg_get_attr_ci(dom, node_id, "x1") is .Some(s) { svg_parse_grad_coord(s, 0.0) } else { 0.0 }
+                    let y1 = if svg_get_attr_ci(dom, node_id, "y1") is .Some(s) { svg_parse_grad_coord(s, 0.0) } else { 0.0 }
+                    let x2 = if svg_get_attr_ci(dom, node_id, "x2") is .Some(s) { svg_parse_grad_coord(s, 1.0) } else { 1.0 }
+                    let y2 = if svg_get_attr_ci(dom, node_id, "y2") is .Some(s) { svg_parse_grad_coord(s, 0.0) } else { 0.0 }
+                    let angle_deg = std.f64.rem_euclid(std.f64.atan2(x2 - x1, -(y2 - y1)) * (180.0 / std.f64.PI), 360.0)
+                    let gi = defs.linear_grads.len().to_u32()
+                    defs.linear_grads.push(LinearGradient { angle_deg, stops, repeating })
+                    defs.linear_grad_ids.insert(gid, gi)
+                } else {
+                    let is_pct = svg_lower_ascii(svg_get_attr_ci(dom, node_id, "gradientunits") ?? "objectboundingbox") != "userspaceonuse"
+                    let cx = if svg_get_attr_ci(dom, node_id, "cx") is .Some(s) { svg_parse_grad_coord(s, 0.5) } else { 0.5 }
+                    let cy = if svg_get_attr_ci(dom, node_id, "cy") is .Some(s) { svg_parse_grad_coord(s, 0.5) } else { 0.5 }
+                    let r = if svg_get_attr_ci(dom, node_id, "r") is .Some(s) { svg_parse_grad_coord(s, 0.5) } else { 0.5 }
+                    let fx = if svg_get_attr_ci(dom, node_id, "fx") is .Some(s) { svg_parse_grad_coord(s, cx) } else { cx }
+                    let fy = if svg_get_attr_ci(dom, node_id, "fy") is .Some(s) { svg_parse_grad_coord(s, cy) } else { cy }
+                    let r0 = if svg_get_attr_ci(dom, node_id, "fr") is .Some(s) { svg_parse_grad_coord(s, 0.0) } else { 0.0 }
+                    let gi = defs.radial_grads.len().to_u32()
+                    defs.radial_grads.push(RadialGradient { cx, cy, rx: r, ry: r, fx, fy, r0, is_pct, repeating, stops })
+                    defs.radial_grad_ids.insert(gid, gi)
                 }
-            }
-            if !stops.is_empty() {
-                let gi = defs.radial_grads.len().to_u32()
-                defs.radial_grads.push(RadialGradient {
-                    cx, cy, rx: r, ry: r, fx, fy, r0, is_pct, repeating, stops
-                })
-                defs.radial_grad_ids.insert(gid, gi)
             }
         }
         return true
@@ -1340,42 +1319,25 @@ priv fn svg_emit_text_span(
         svg_clamp_u8(st.fill.color.a.to_f64() * eff_alpha),
     )
 
-    let baseline_dy = if st.dominant_baseline == "middle" || st.dominant_baseline == "central" {
-        st.font_size * 0.35
-    } else if st.dominant_baseline == "hanging" || st.dominant_baseline == "text-before-edge" {
-        st.font_size * 0.78
-    } else {
-        0.0
+    let baseline_dy = match packed_str_idx(";middle;central;hanging;text-before-edge;", st.dominant_baseline) {
+        0 | 1 => st.font_size * 0.35
+        2 | 3 => st.font_size * 0.78
+        _ => 0.0
     }
+    let anchor_k: f64 = match packed_str_idx(";middle;end;", st.text_anchor) { 0 => 0.5, 1 => 1.0, _ => 0.0 }
 
     let w_user = reg.measure_text(font_id, txt, st.font_size, 0.0)
     let has_rot_skew = std.f64.abs(st.ctm.b) > 1.0e-5 || std.f64.abs(st.ctm.c) > 1.0e-5
     if !has_rot_skew {
         let scale = svg_matrix_scale_factor(st.ctm)
         let pt_size = st.font_size * scale
-        if pt_size <= 0.05 {
-            return w_user
-        }
+        if pt_size <= 0.05 { return w_user }
         let w_pt = reg.measure_text(font_id, txt, pt_size, 0.0)
         let p = Matrix2D.apply(st.ctm, Point { x: ux, y: uy + baseline_dy })
-        let tx = if st.text_anchor == "middle" {
-            p.x - w_pt * 0.5
-        } else if st.text_anchor == "end" {
-            p.x - w_pt
-        } else {
-            p.x
-        }
-        let run = reg.shape_run(font_id, txt, pt_size, col, tx, p.y, 0.0, 0.0)
+        let run = reg.shape_run(font_id, txt, pt_size, col, p.x - w_pt * anchor_k, p.y, 0.0, 0.0)
         cmds.push(DrawCommand.DrawText { run })
     } else {
-        let tx_user = if st.text_anchor == "middle" {
-            ux - w_user * 0.5
-        } else if st.text_anchor == "end" {
-            ux - w_user
-        } else {
-            ux
-        }
-        let run = reg.shape_run(font_id, txt, st.font_size, col, tx_user, uy + baseline_dy, 0.0, 0.0)
+        let run = reg.shape_run(font_id, txt, st.font_size, col, ux - w_user * anchor_k, uy + baseline_dy, 0.0, 0.0)
         cmds.push(DrawCommand.SaveState)
         cmds.push(DrawCommand.Transform { matrix: st.ctm })
         cmds.push(DrawCommand.DrawText { run })

@@ -1856,6 +1856,48 @@ priv fn push_pdf_utf16be_hex(mut s: std.bytes.Bytes, text: str) -> () {
     s.push_byte(62u8) // '>'
 }
 
+priv fn f64_to_centi(v: f64) -> i64 {
+    if std.f64.is_nan(v) || std.f64.is_infinite(v) {
+        return 0i64
+    }
+    let sf = if v < 0.0 { v * 100.0 - 0.5 } else { v * 100.0 + 0.5 }
+    sf.to_i64()
+}
+
+priv fn emit_pos_marks_slice(
+    mut st: PdfStreamState,
+    mut s: std.bytes.Bytes,
+    marks: [f32],
+    run_x: f64,
+    base_pdf_y: f64,
+) -> () {
+    let n = marks.len()
+    s.reserve(n * 8u64)
+    let i: u64 = 0u64
+    while i + 2u64 < n {
+        let xm = f64_to_centi(run_x + marks[i].to_f64()) * 10i64
+        let ym = f64_to_centi(base_pdf_y + marks[i + 1u64].to_f64()) * 10i64
+        push_num_milli(mut s, xm - st.tx_m)
+        s.push_byte(32u8)
+        push_num_milli(mut s, ym - st.ty_m)
+        s.push_str(" Td")
+        st.tx_m = xm
+        st.ty_m = ym
+        let gv = marks[i + 2u64]
+        let u = if gv > 0.0f32 { gv.to_u32().to_u64() } else { 0u64 }
+        let tj: [u8; 9] = [
+            60u8,
+            HEX_DIGITS[(u >> 12u64) & 0xFu64],
+            HEX_DIGITS[(u >> 8u64) & 0xFu64],
+            HEX_DIGITS[(u >> 4u64) & 0xFu64],
+            HEX_DIGITS[u & 0xFu64],
+            62u8, 84u8, 106u8, 10u8,
+        ]
+        s.push_bytes(tj)
+        i += 3u64
+    }
+}
+
 priv fn emit_text_run(
     mut w: PdfWriter,
     mut tr: PageResourceTracker,
@@ -1933,7 +1975,7 @@ priv fn emit_text_run(
             }
         }
         let ws_matches = use_ws && is_space.len() == run.gids.len()
-        let has_y_off = !run.y_offsets.is_empty()
+        let has_y_off = !run.pos_marks && !run.y_offsets.is_empty()
         if has_y_off {
             let ws_1000 = if ws_matches { run.word_spacing * 1000.0 / run.font_size } else { 0.0 }
             let cur_ts = 0.0
@@ -2031,6 +2073,18 @@ priv fn emit_text_run(
     }
     if !use_tt && run.word_spacing != 0.0 {
         s.push_str("0 Tw\n")
+    }
+    if use_tt && run.pos_marks && !run.y_offsets.is_empty() {
+        let base_pdf_y = page_h - run.y
+        if isolated {
+            let loc_st = PdfStreamState.unknown()
+            loc_st.has_pos = true
+            loc_st.tx_m = f64_to_milli(run.x)
+            loc_st.ty_m = f64_to_milli(base_pdf_y)
+            emit_pos_marks_slice(mut loc_st, mut s, run.y_offsets.view_of(), run.x, base_pdf_y)
+        } else {
+            emit_pos_marks_slice(mut st, mut s, run.y_offsets.view_of(), run.x, base_pdf_y)
+        }
     }
     if isolated {
         s.push_str("ET\n")
@@ -2586,11 +2640,14 @@ pub fn PageStreamEncoder.emit_pool_run_fast(
     }
     let fid = rs.font_id.to_u32()
     let gl = r.gid_len.to_u64()
+    let has_pos_marks = (rs.flags & COMPACT_RUN_FLAG_POS_MARKS) != 0u16
+    let has_legacy_y = !has_pos_marks && (rs.flags & COMPACT_RUN_FLAG_HAS_Y_OFF) != 0u16
     if rs.color.a < 255u8
         || gl == 0u64
         || fid < 14u32
         || fid >= enc.tt_end_id
-        || (rs.flags & (COMPACT_RUN_FLAG_ACTUAL_TEXT | COMPACT_RUN_FLAG_HAS_Y_OFF)) != 0u16
+        || (rs.flags & COMPACT_RUN_FLAG_ACTUAL_TEXT) != 0u16
+        || has_legacy_y
         || rs.spacing_idx != 0u16
     {
         return false
@@ -2598,7 +2655,9 @@ pub fn PageStreamEncoder.emit_pool_run_fast(
     enc_ensure_page_header(mut enc, height)
     set_fill_rgb_tracked(mut enc.stream_state, mut enc.raw_buf, rs.color)
     ensure_text_font(mut enc.stream_state, mut enc.raw_buf, fid, rs.font_size.to_f64())
-    push_text_pos_tracked(mut enc.stream_state, mut enc.raw_buf, r.x.to_f64(), height - y_override)
+    let base_pdf_y = height - y_override
+    let rx = r.x.to_f64()
+    push_text_pos_tracked(mut enc.stream_state, mut enc.raw_buf, rx, base_pdf_y)
 
     let gs = r.gid_start.to_u64()
     let has_k = false
@@ -2646,6 +2705,21 @@ pub fn PageStreamEncoder.emit_pool_run_fast(
             enc.raw_buf.push_bytes(hbuf[0..hlen])
         }
         enc.raw_buf.push_str("> Tj\n")
+    }
+    if has_pos_marks {
+        if pool.run_y_offsets_span(run_idx.to_u32()) is .Some((ys, yl)) {
+            let ysu = ys.to_u64()
+            let yeu = ysu + yl.to_u64()
+            if yeu <= pool.mark_y_offsets.len() {
+                emit_pos_marks_slice(
+                    mut enc.stream_state,
+                    mut enc.raw_buf,
+                    pool.mark_y_offsets.view_of()[ysu..yeu],
+                    rx,
+                    base_pdf_y,
+                )
+            }
+        }
     }
     true
 }

@@ -1364,11 +1364,12 @@ test "font registry normal_line_height_pt underline metrics and gpos pairpos ker
     ]
 
     // Explicit Fmt1 match (-45) overrides Fmt2 class match (-30) in same lookup
-    assert gpos_lookup_kern_units(gpos_bytes.view_of(), subs.view_of(), 10, 20) == -45
+    let empty_km: Vec<u64> = []
+    assert gpos_lookup_kern_units(gpos_bytes.view_of(), subs.view_of(), empty_km.view_of(), 10, 20) == -45
     // Non-Fmt1 pair falls through to Fmt2 class match (-30)
-    assert gpos_lookup_kern_units(gpos_bytes.view_of(), subs.view_of(), 11, 22) == -30
+    assert gpos_lookup_kern_units(gpos_bytes.view_of(), subs.view_of(), empty_km.view_of(), 11, 22) == -30
     // Uncovered glyph returns 0
-    assert gpos_lookup_kern_units(gpos_bytes.view_of(), subs.view_of(), 50, 22) == 0
+    assert gpos_lookup_kern_units(gpos_bytes.view_of(), subs.view_of(), empty_km.view_of(), 50, 22) == 0
 
     // Verify Blink integer-px quantization on a TTF with hhea 1025/-275/0 (IBM Plex metrics)
     let plex_ttf = font_test_build_custom_ttf("PlexLike", "PlexLike-Reg", 1000, false, 400, false, false, 8)
@@ -1666,11 +1667,11 @@ test "arabic gsub contextual shaping rlig ignore-marks gpos mark and mkmk" {
     assert shaped[1].orig_gid == 4 && shaped[1].is_mark
     assert shaped[2].orig_gid == 6 // ب_init rightmost
     assert shaped[3].orig_gid == 5 && shaped[3].has_gpos
-    assert std.f64.abs(shaped[3].x_off_1000 - 210.0) < 0.01
-    assert std.f64.abs(shaped[3].y_off_1000 - 400.0) < 0.01
+    assert std.f64.abs(shaped[3].x_off_1000.to_f64() - 210.0) < 0.01
+    assert std.f64.abs(shaped[3].y_off_1000.to_f64() - 400.0) < 0.01
     assert shaped[4].orig_gid == 4 && shaped[4].has_gpos
-    assert std.f64.abs(shaped[4].x_off_1000 - 210.0) < 0.01
-    assert std.f64.abs(shaped[4].y_off_1000 - 580.0) < 0.01
+    assert std.f64.abs(shaped[4].x_off_1000.to_f64() - 210.0) < 0.01
+    assert std.f64.abs(shaped[4].y_off_1000.to_f64() - 580.0) < 0.01
 
     // shape_run & shape_run_into MUST preserve logical UTF-8 text while emitting visual GIDs & TJ kerns!
     let reg = FontRegistry.new()
@@ -1687,15 +1688,20 @@ test "arabic gsub contextual shaping rlig ignore-marks gpos mark and mkmk" {
     let run = reg.shape_run(fid, word, 10.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
     assert run.text == word
     assert !run.actual_text // Matching Chrome 1:1 (#196): Poppler runs UAX #9 once on visual runs via /ToUnicode!
+    // S1 Pass 1: [inv_Fatha, لا_fina, inv_Fatha, inv_Shadda, ب_init] — zero kerns, zero Ts!
     assert run.gids.len() == 5
-    assert run.kerns.len() == 5
-    assert run.y_offsets.len() == 5
-    assert std.f64.abs(run.y_offsets[3].to_f64() - 400.0) < 0.05
-    assert std.f64.abs(run.y_offsets[4].to_f64() - 580.0) < 0.05
-    // After ب_init (idx 2, adv=520), kern moves cursor to x_off=210 -> kern[2] = -310;
-    // after Shadda (idx 3) kern[3] = 0; after Fatha (idx 4) restores cursor to 520 -> kern[4] = +310!
-    assert std.f64.abs(run.kerns[2] - (-310.0)) < 0.01
-    assert std.f64.abs(run.kerns[4] - 310.0) < 0.01
+    assert run.kerns.is_empty()
+    assert run.pos_marks
+    // S1 Pass 2: 3 visible silent marks stored as [dx_pt, dy_pt, silent_gid] triples (9 floats total)
+    assert run.y_offsets.len() == 9
+    // Effective Blink size for 10pt = floor(10 * 400/3) / 100 * 0.75 = 9.9975pt
+    // Shadda on ب_init (base_x = 620, x_off = 210, y_off = 400) -> dx = 830/1000 * eff_sz, dy = 400/1000 * eff_sz
+    let eff10 = font_blink_effective_size(10.0)
+    assert std.f64.abs(run.y_offsets[3].to_f64() - (0.830 * eff10)) < 0.01
+    assert std.f64.abs(run.y_offsets[4].to_f64() - (0.400 * eff10)) < 0.01
+    // Fatha on Shadda (base_x = 620, x_off = 210, y_off = 580) -> dx = 830/1000 * eff_sz, dy = 580/1000 * eff_sz
+    assert std.f64.abs(run.y_offsets[6].to_f64() - (0.830 * eff10)) < 0.01
+    assert std.f64.abs(run.y_offsets[7].to_f64() - (0.580 * eff10)) < 0.01
 
     // Verify Lam-Alef /ToUnicode multi-codepoint expansion (0xFEF5..0xFEFC -> base Lam + Alef)
     let lam_cmap = build_to_unicode_cmap([
@@ -1719,7 +1725,7 @@ test "arabic gsub contextual shaping rlig ignore-marks gpos mark and mkmk" {
     let r2 = pool.clone_run_at_x(r1.to_u64(), 77.5)
     let m2 = pool.materialize(r2.to_u64())
     assert std.f64.abs(m2.x - 77.5) < 0.01
-    assert !m2.actual_text && m2.y_offsets.len() == 5
+    assert !m2.actual_text && m2.pos_marks && m2.y_offsets.len() == 9
     pool.shift_run(r2.to_u64(), 2.5, 10.0)
     assert std.f64.abs(pool.run_y(r2.to_u64()) - 50.0) < 0.01
     let mk = pool.mark()
@@ -1918,4 +1924,99 @@ test "ascii cache parity for gid advance kern and subset reset" {
     let r3 = reg.shape_run(fid, "AV AV", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
     assert r3.gids == r1.gids
     assert r3.width == r1.width
+}
+
+test "issue11 s1 silent gids empty-outline marks mirrored brackets and word cache parity" {
+    let raw = font_test_build_arabic_ot_ttf()
+    let reg = FontRegistry.new()
+    let fid = try {
+        reg.register_ttf_owned(FontInput {
+            family: "ArabicS1", weight: 400, style: FontStyle.Normal, data: move raw
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+
+    // 1. Word cache parity across measure_text_mut, measure_text, and shape_run (single & repeated words)
+    let word = "بَّلَا"
+    let w_uncached = reg.measure_text(fid, word, 12.0, 0.0)
+    let w_mut1 = reg.measure_text_mut(fid, word, 12.0, 0.0)
+    let w_mut2 = reg.measure_text_mut(fid, word, 12.0, 0.0)
+    let w_cached_ro = reg.measure_text(fid, word, 12.0, 0.0)
+    assert std.f64.abs(w_uncached - w_mut1) < 0.001
+    assert w_mut1 == w_mut2 && w_mut1 == w_cached_ro
+
+    let r1 = reg.shape_run(fid, word, 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    let r2 = reg.shape_run(fid, word, 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert r1.gids == r2.gids && r1.y_offsets == r2.y_offsets && r1.pos_marks
+    assert std.f64.abs(r1.width - w_mut1) < 0.001
+
+    // 2. Finalize resources: verify empty-outline 0xFFFF mark GIDs have width=0 + /ToUnicode,
+    //    while Pass 2 silent visible mark GIDs (cp == 0) are STRICTLY OMITTED from /ToUnicode!
+    let res = reg.finalize_resources()
+    assert res.len() == 1
+    let fr = res[0]
+    // Pass 1 GIDs [inv_Fatha, لا_fina, inv_Fatha, inv_Shadda, ب_init]
+    let inv_fatha = r1.gids[0]
+    let inv_shadda = r1.gids[3]
+    // Pass 2 silent visible mark GIDs
+    let vis_fatha = r1.y_offsets[2].to_u16()
+    let vis_shadda = r1.y_offsets[5].to_u16()
+    assert inv_fatha != vis_fatha && inv_shadda != vis_shadda
+
+    // Empty-outline Pass 1 marks have width 0 in /W and map to 0x064E / 0x0651 in /ToUnicode
+    let found_inv_fatha_w = false
+    let found_inv_shadda_w = false
+    for wi in 0..fr.widths.len() {
+        if fr.widths[wi].gid == inv_fatha {
+            assert fr.widths[wi].width == 0u16
+            found_inv_fatha_w = true
+        }
+        if fr.widths[wi].gid == inv_shadda {
+            assert fr.widths[wi].width == 0u16
+            found_inv_shadda_w = true
+        }
+    }
+    assert found_inv_fatha_w && found_inv_shadda_w
+
+    let has_inv_fatha_u = false
+    let has_inv_shadda_u = false
+    for ui in 0..fr.to_unicode_entries.len() {
+        let e = fr.to_unicode_entries[ui]
+        assert e.gid != vis_fatha && e.gid != vis_shadda // Silent Pass 2 GIDs MUST NOT appear in /ToUnicode!
+        if e.gid == inv_fatha && e.codepoint == 0x064Eu32 { has_inv_fatha_u = true }
+        if e.gid == inv_shadda && e.codepoint == 0x0651u32 { has_inv_shadda_u = true }
+    }
+    assert has_inv_fatha_u && has_inv_shadda_u
+
+    // Subset TTF re-parses cleanly even with 0xFFFF sentinel empty-outline glyphs
+    let reparsed = try { parse_truetype(fr.ttf_bytes)? } catch { PdfError { .. } => { assert false; return } }
+    assert ttf_raw_advance_width(reparsed, inv_fatha) == 0u16
+    assert ttf_raw_advance_width(reparsed, inv_shadda) == 0u16
+
+    // 3. RTL mirrored brackets store unmirrored logical cp in to_uni_cp (matching Chrome 159 / Poppler / PDFKit),
+    //    while Quranic ornate parentheses ﴿ (U+FD3E) / ﴾ (U+FD3F) stay UNMIRRORED!
+    let ttf_ar = try { parse_truetype(font_test_build_arabic_ot_ttf())? } catch { PdfError { .. } => { assert false; return } }
+    let br_items = font_shape_complex_ttf(ttf_ar, "(ب)", true)
+    // Logical: '(' (pos 0, rightmost -> glyph ')', to_uni = 40), 'ب' (middle), ')' (pos 2, leftmost -> glyph '(', to_uni = 41)
+    assert br_items.len() == 3
+    assert br_items[0].to_uni_cp == 41u32 // leftmost visual '(' maps to logical ')'
+    assert br_items[2].to_uni_cp == 40u32 // rightmost visual ')' maps to logical '('
+    let q_items = font_shape_complex_ttf(ttf_ar, "﴿ب﴾", true)
+    assert q_items.len() == 3
+    assert q_items[0].to_uni_cp == 0xFD3Eu32 // ﴾ (U+FD3E) on left, unmirrored
+    assert q_items[2].to_uni_cp == 0xFD3Fu32 // ﴿ (U+FD3F) on right, unmirrored
+
+    // 4. Word cache space+mark fusing (Quranic waqf marks like "ب َ ب") must match uncached shaping bit-for-bit!
+    let reg2 = FontRegistry.new()
+    let fid2 = try {
+        reg2.register_ttf_owned(FontInput {
+            family: "ArabicOT2", weight: 400, style: FontStyle.Normal, data: font_test_build_arabic_ot_ttf()
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let waqf_line = "بَ َ بَ"
+    let w_waqf_uncached = reg2.measure_text(fid2, waqf_line, 12.0, 0.0)
+    let w_waqf_mut = reg2.measure_text_mut(fid2, waqf_line, 12.0, 0.0)
+    assert std.f64.abs(w_waqf_uncached - w_waqf_mut) < 0.001
+    let r_waqf = reg2.shape_run(fid2, waqf_line, 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert std.f64.abs(r_waqf.width - w_waqf_uncached) < 0.001
+    assert r_waqf.pos_marks
 }

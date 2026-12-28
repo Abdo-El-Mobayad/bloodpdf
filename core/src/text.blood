@@ -152,67 +152,45 @@ priv fn text_encode_range(cps: [u32], from: u64, to: u64, append_hyphen: bool) -
 // Text Transform (Unicode + Turkish Aware)
 // ============================================================================
 
+priv const TEXT_CASE_PAIRS: [u16; 20] = [
+    0x011F, 0x011E, 0x015F, 0x015E, 0x00FF, 0x0178, 0x0153, 0x0152, 0x0161, 0x0160,
+    0x017E, 0x017D, 0x03AC, 0x0386, 0x03CC, 0x038C, 0x0491, 0x0490, 0x0131, 0x0049,
+]
+
 priv fn text_to_upper_cp(cp: u32) -> u32 {
-    if cp >= 97 && cp <= 122 {
-        return cp - 32
-    }
-    // Turkish & common Latin-Extended
-    if cp == 0x011F { return 0x011E } // ğ -> Ğ
-    if cp == 0x015F { return 0x015E } // ş -> Ş
-    if cp == 0x0131 { return 0x0049 } // ı -> I
-    if cp == 0x00FC { return 0x00DC } // ü -> Ü
-    if cp == 0x00F6 { return 0x00D6 } // ö -> Ö
-    if cp == 0x00E7 { return 0x00C7 } // ç -> Ç
-    if cp >= 0x00E0 && cp <= 0x00FE && cp != 0x00F7 {
-        return cp - 32
-    }
-    if cp == 0x00FF { return 0x0178 } // ÿ -> Ÿ
-    if cp == 0x0153 { return 0x0152 } // œ -> Œ
-    if cp == 0x0161 { return 0x0160 } // š -> Š
-    if cp == 0x017E { return 0x017D } // ž -> Ž
-    // Greek lowercase -> uppercase
-    if cp >= 0x03B1 && cp <= 0x03CB {
-        return if cp == 0x03C2 { 0x03A3u32 } else { cp - 32 }
-    }
-    if cp == 0x03AC { return 0x0386 }
+    if (cp >= 97 && cp <= 122) || (cp >= 0x00E0 && cp <= 0x00FE && cp != 0x00F7)
+        || (cp >= 0x0430 && cp <= 0x044F) { return cp - 32 }
+    if cp >= 0x03B1 && cp <= 0x03CB { return if cp == 0x03C2 { 0x03A3u32 } else { cp - 32 } }
     if cp >= 0x03AD && cp <= 0x03AF { return cp - 0x25 }
-    if cp == 0x03CC { return 0x038C }
     if cp >= 0x03CD && cp <= 0x03CE { return cp - 0x3F }
-    // Cyrillic lowercase -> uppercase
-    if cp >= 0x0430 && cp <= 0x044F { return cp - 32 }
     if cp >= 0x0450 && cp <= 0x045F { return cp - 80 }
-    if cp == 0x0491 { return 0x0490 }
+    if cp <= 0xFFFF {
+        let c16 = cp.to_u16()
+        let i: u64 = 0
+        while i < 20 {
+            if TEXT_CASE_PAIRS[i] == c16 { return TEXT_CASE_PAIRS[i + 1].to_u32() }
+            i += 2
+        }
+    }
     cp
 }
 
 priv fn text_to_lower_cp(cp: u32) -> u32 {
-    if cp >= 65 && cp <= 90 {
-        return cp + 32
-    }
-    // Turkish & common Latin-Extended
-    if cp == 0x011E { return 0x011F } // Ğ -> ğ
-    if cp == 0x015E { return 0x015F } // Ş -> ş
-    if cp == 0x0130 { return 0x0069 } // İ -> i
-    if cp == 0x00DC { return 0x00FC } // Ü -> ü
-    if cp == 0x00D6 { return 0x00F6 } // Ö -> ö
-    if cp == 0x00C7 { return 0x00E7 } // Ç -> ç
-    if cp >= 0x00C0 && cp <= 0x00DE && cp != 0x00D7 {
-        return cp + 32
-    }
-    if cp == 0x0178 { return 0x00FF } // Ÿ -> ÿ
-    if cp == 0x0152 { return 0x0153 } // Œ -> œ
-    if cp == 0x0160 { return 0x0161 } // Š -> š
-    if cp == 0x017D { return 0x017E } // Ž -> ž
-    // Greek uppercase -> lowercase
-    if cp >= 0x0391 && cp <= 0x03AB && cp != 0x03A2 { return cp + 32 }
-    if cp == 0x0386 { return 0x03AC }
+    if (cp >= 65 && cp <= 90) || (cp >= 0x00C0 && cp <= 0x00DE && cp != 0x00D7)
+        || (cp >= 0x0391 && cp <= 0x03AB && cp != 0x03A2)
+        || (cp >= 0x0410 && cp <= 0x042F) { return cp + 32 }
     if cp >= 0x0388 && cp <= 0x038A { return cp + 0x25 }
-    if cp == 0x038C { return 0x03CC }
     if cp >= 0x038E && cp <= 0x038F { return cp + 0x3F }
-    // Cyrillic uppercase -> lowercase
-    if cp >= 0x0410 && cp <= 0x042F { return cp + 32 }
     if cp >= 0x0400 && cp <= 0x040F { return cp + 80 }
-    if cp == 0x0490 { return 0x0491 }
+    if cp == 0x0130 { return 0x0069 }
+    if cp <= 0xFFFF {
+        let c16 = cp.to_u16()
+        let i: u64 = 0
+        while i < 18 {
+            if TEXT_CASE_PAIRS[i + 1] == c16 { return TEXT_CASE_PAIRS[i].to_u32() }
+            i += 2
+        }
+    }
     cp
 }
 
@@ -448,16 +426,33 @@ pub struct BidiRunSpan {
     pub is_rtl: bool
 }
 
+// Packed 256-byte O(1) property table for U+0600..U+06FF:
+// bits 0..2 = ArabicJoinType (0=U, 1=R, 2=D, 3=C, 4=T), bit 3 = is_combining_mark, bits 4..7 = bidi_char_class
+priv const ARABIC_PROPS_0600: [u8; 256] = [
+    80u8, 80u8, 80u8, 80u8, 80u8, 80u8, 48u8, 48u8, 48u8, 48u8, 48u8, 48u8, 128u8, 48u8, 48u8, 48u8,
+    156u8, 156u8, 156u8, 156u8, 156u8, 156u8, 156u8, 156u8, 156u8, 156u8, 156u8, 48u8, 52u8, 48u8, 48u8, 48u8,
+    50u8, 48u8, 49u8, 49u8, 49u8, 49u8, 50u8, 49u8, 50u8, 49u8, 50u8, 50u8, 50u8, 50u8, 50u8, 49u8,
+    49u8, 49u8, 49u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8,
+    51u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 49u8, 50u8, 50u8, 156u8, 156u8, 156u8, 156u8, 156u8,
+    156u8, 156u8, 156u8, 156u8, 156u8, 156u8, 156u8, 156u8, 156u8, 156u8, 156u8, 156u8, 156u8, 156u8, 156u8, 156u8,
+    80u8, 80u8, 80u8, 80u8, 80u8, 80u8, 80u8, 80u8, 80u8, 80u8, 112u8, 80u8, 80u8, 48u8, 50u8, 50u8,
+    156u8, 49u8, 49u8, 49u8, 48u8, 49u8, 49u8, 49u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8,
+    50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 49u8, 49u8, 49u8, 49u8, 49u8, 49u8, 49u8, 49u8,
+    49u8, 49u8, 49u8, 49u8, 49u8, 49u8, 49u8, 49u8, 49u8, 49u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8,
+    50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8,
+    50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8, 50u8,
+    49u8, 50u8, 50u8, 49u8, 49u8, 49u8, 49u8, 49u8, 49u8, 49u8, 49u8, 49u8, 50u8, 49u8, 50u8, 49u8,
+    50u8, 50u8, 49u8, 49u8, 48u8, 49u8, 156u8, 156u8, 156u8, 156u8, 156u8, 156u8, 156u8, 80u8, 48u8, 156u8,
+    156u8, 156u8, 156u8, 156u8, 156u8, 48u8, 48u8, 156u8, 156u8, 48u8, 156u8, 156u8, 156u8, 156u8, 49u8, 49u8,
+    64u8, 64u8, 64u8, 64u8, 64u8, 64u8, 64u8, 64u8, 64u8, 64u8, 50u8, 50u8, 50u8, 48u8, 48u8, 50u8
+]
+
 pub fn text_is_combining_mark(cp: u32) -> bool {
+    if cp >= 0x0600 && cp <= 0x06FF {
+        return (ARABIC_PROPS_0600[(cp - 0x0600).to_u64()] & 8u8) != 0u8
+    }
     if cp < 0x0300 { return false }
-    (cp >= 0x064B && cp <= 0x065F)       // Arabic Harakat (Fathatan..Wavy Hamza Below)
-        || cp == 0x0670                   // Arabic Superscript Alef (Dagger Alef)
-        || (cp >= 0x0610 && cp <= 0x061A) // Arabic honorifics & small marks
-        || (cp >= 0x06D6 && cp <= 0x06DC) // Quranic annotation marks
-        || (cp >= 0x06DF && cp <= 0x06E4)
-        || cp == 0x06E7 || cp == 0x06E8
-        || (cp >= 0x06EA && cp <= 0x06ED)
-        || (cp >= 0x08CA && cp <= 0x08FF && cp != 0x08E2) // Arabic Extended-A marks
+    (cp >= 0x08CA && cp <= 0x08FF && cp != 0x08E2) // Arabic Extended-A marks
         || (cp >= 0x0591 && cp <= 0x05BD) // Hebrew cantillation & niqqud marks
         || cp == 0x05BF || cp == 0x05C1 || cp == 0x05C2 || cp == 0x05C4 || cp == 0x05C5 || cp == 0x05C7
         || (cp >= 0x0900 && cp <= 0x0902) // Devanagari chandrabindu / anusvara
@@ -474,7 +469,15 @@ pub fn text_is_combining_mark(cp: u32) -> bool {
 }
 
 pub fn arabic_join_type(cp: u32) -> ArabicJoinType {
-    if cp == 0x0640 || cp == 0x200D {
+    if cp >= 0x0600 && cp <= 0x06FF {
+        let jt = ARABIC_PROPS_0600[(cp - 0x0600).to_u64()] & 7u8
+        if jt == 2u8 { return ArabicJoinType.DualJoining }
+        if jt == 4u8 { return ArabicJoinType.Transparent }
+        if jt == 1u8 { return ArabicJoinType.RightJoining }
+        if jt == 3u8 { return ArabicJoinType.JoinCausing }
+        return ArabicJoinType.NonJoining
+    }
+    if cp == 0x200D {
         return ArabicJoinType.JoinCausing
     }
     if cp == 0x200B || cp == 0x200C {
@@ -482,43 +485,6 @@ pub fn arabic_join_type(cp: u32) -> ArabicJoinType {
     }
     if text_is_combining_mark(cp) || is_format_ignorable_cp(cp) {
         return ArabicJoinType.Transparent
-    }
-    // Standard Arabic block (U+0620..U+06FF)
-    if cp >= 0x0620 && cp <= 0x06FF {
-        // Right-Joining (R)
-        if cp == 0x0622 || cp == 0x0623 || cp == 0x0624 || cp == 0x0625
-            || cp == 0x0627 || cp == 0x0629
-            || (cp >= 0x062F && cp <= 0x0632)
-            || cp == 0x0648
-            || (cp >= 0x0671 && cp <= 0x0673)
-            || (cp >= 0x0675 && cp <= 0x0677)
-            || (cp >= 0x0688 && cp <= 0x0699)
-            || cp == 0x06C0
-            || (cp >= 0x06C3 && cp <= 0x06CB)
-            || cp == 0x06CD || cp == 0x06CF
-            || cp == 0x06D2 || cp == 0x06D3 || cp == 0x06D5
-            || cp == 0x06EE || cp == 0x06EF
-        {
-            return ArabicJoinType.RightJoining
-        }
-        // Dual-Joining (D)
-        if cp == 0x0620 || cp == 0x0626 || cp == 0x0628
-            || (cp >= 0x062A && cp <= 0x062E)
-            || (cp >= 0x0633 && cp <= 0x063F)
-            || (cp >= 0x0641 && cp <= 0x0647)
-            || cp == 0x0649 || cp == 0x064A
-            || cp == 0x066E || cp == 0x066F
-            || (cp >= 0x0678 && cp <= 0x0687)
-            || (cp >= 0x069A && cp <= 0x06BF)
-            || cp == 0x06C1 || cp == 0x06C2
-            || cp == 0x06CC || cp == 0x06CE
-            || cp == 0x06D0 || cp == 0x06D1
-            || (cp >= 0x06FA && cp <= 0x06FC)
-            || cp == 0x06FF
-        {
-            return ArabicJoinType.DualJoining
-        }
-        return ArabicJoinType.NonJoining
     }
     // Arabic Supplement (U+0750..U+077F)
     if cp >= 0x0750 && cp <= 0x077F {
@@ -554,55 +520,38 @@ pub fn arabic_compute_forms(cps: [u32]) -> Vec<ArabicForm> {
         return forms
     }
     let jtypes = Vec.filled<ArabicJoinType>(n, ArabicJoinType.NonJoining)
+    let prev_left = Vec.filled<bool>(n, false)
+    let cur_left = false
     for i in 0..n {
-        jtypes[i] = arabic_join_type(cps[i])
+        let jt = arabic_join_type(cps[i])
+        jtypes[i] = jt
+        prev_left[i] = cur_left
+        if jt != ArabicJoinType.Transparent {
+            cur_left = jt == ArabicJoinType.DualJoining || jt == ArabicJoinType.JoinCausing
+        }
     }
-    for i in 0..n {
+    let cur_right = false
+    let i = n
+    while i > 0 {
+        i -= 1
         let jt = jtypes[i]
-        if jt != ArabicJoinType.RightJoining && jt != ArabicJoinType.DualJoining {
-            continue
-        }
-        // Find previous non-transparent codepoint
-        let prev_causes_left = false
-        let p = i
-        while p > 0 {
-            p -= 1
-            let pjt = jtypes[p]
-            if pjt == ArabicJoinType.Transparent {
-                continue
-            }
-            if pjt == ArabicJoinType.DualJoining || pjt == ArabicJoinType.JoinCausing {
-                prev_causes_left = true
-            }
-            break
-        }
-        // Find next non-transparent codepoint
-        let next_causes_right = false
-        if jt == ArabicJoinType.DualJoining {
-            let q = i + 1
-            while q < n {
-                let qjt = jtypes[q]
-                if qjt == ArabicJoinType.Transparent {
-                    q += 1
-                    continue
-                }
-                if qjt == ArabicJoinType.RightJoining
-                    || qjt == ArabicJoinType.DualJoining
-                    || qjt == ArabicJoinType.JoinCausing
-                {
-                    next_causes_right = true
-                }
-                break
+        if jt == ArabicJoinType.RightJoining {
+            forms[i] = if prev_left[i] { ArabicForm.Fina } else { ArabicForm.Isol }
+        } else if jt == ArabicJoinType.DualJoining {
+            forms[i] = if prev_left[i] && cur_right {
+                ArabicForm.Medi
+            } else if prev_left[i] {
+                ArabicForm.Fina
+            } else if cur_right {
+                ArabicForm.Init
+            } else {
+                ArabicForm.Isol
             }
         }
-        forms[i] = if prev_causes_left && next_causes_right {
-            ArabicForm.Medi
-        } else if prev_causes_left {
-            ArabicForm.Fina
-        } else if next_causes_right {
-            ArabicForm.Init
-        } else {
-            ArabicForm.Isol
+        if jt != ArabicJoinType.Transparent {
+            cur_right = jt == ArabicJoinType.RightJoining
+                || jt == ArabicJoinType.DualJoining
+                || jt == ArabicJoinType.JoinCausing
         }
     }
     forms
@@ -640,15 +589,11 @@ pub fn arabic_presentation_form(cp: u32, form: ArabicForm) -> u32 {
         return base + (if (entry & 0x80u8) != 0 { off } else { r_off })
     }
     // Compact Persian / Urdu Presentation Forms-A
-    if cp == 0x067E { return 0xFB56u32 + off }
-    if cp == 0x0686 { return 0xFB7Au32 + off }
-    if cp == 0x0698 { return 0xFB8Au32 + r_off }
-    if cp == 0x06A9 { return 0xFB8Eu32 + off }
-    if cp == 0x06AF { return 0xFB92u32 + off }
-    if cp == 0x06C1 { return 0xFBA6u32 + off }
-    if cp == 0x06CC { return 0xFBFCu32 + off }
-    if cp == 0x06D2 { return 0xFBAEu32 + r_off }
-    cp
+    match cp {
+        0x067E => 0xFB56u32 + off, 0x0686 => 0xFB7Au32 + off, 0x0698 => 0xFB8Au32 + r_off
+        0x06A9 => 0xFB8Eu32 + off, 0x06AF => 0xFB92u32 + off, 0x06C1 => 0xFBA6u32 + off
+        0x06CC => 0xFBFCu32 + off, 0x06D2 => 0xFBAEu32 + r_off, _ => cp
+    }
 }
 
 // Lam (U+0644) + Alef variant ligature fallback in Presentation Forms-B
@@ -675,26 +620,19 @@ priv fn text_is_arabic_digit(cp: u32) -> bool {
     (cp >= 0x0660 && cp <= 0x0669) || (cp >= 0x06F0 && cp <= 0x06F9)
 }
 
-priv fn text_is_ltr_cp(cp: u32) -> bool {
-    (cp >= 48 && cp <= 57)                // 0..9
-        || text_is_arabic_digit(cp)       // Arabic-Indic / Extended Arabic-Indic digits flow LTR
-        || (cp >= 65 && cp <= 90)         // A..Z
-        || (cp >= 97 && cp <= 122)        // a..z
-        || (cp >= 0x00C0 && cp <= 0x024F) // Latin Extended
-        || (cp >= 0x0370 && cp <= 0x052F) // Greek / Cyrillic
-}
+priv const RTL_MIRROR_PAIRS: [u16; 18] = [
+    40, 41, 91, 93, 123, 125, 60, 62, 0x00AB, 0x00BB,
+    0x2039, 0x203A, 0x2329, 0x232A, 0x3008, 0x3009, 0xFF08, 0xFF09,
+]
 
 pub fn text_mirror_rtl_cp(cp: u32) -> u32 {
-    if cp == 40 { 41 } else if cp == 41 { 40 }          // ( <-> )
-    else if cp == 91 { 93 } else if cp == 93 { 91 }     // [ <-> ]
-    else if cp == 123 { 125 } else if cp == 125 { 123 } // { <-> }
-    else if cp == 60 { 62 } else if cp == 62 { 60 }     // < <-> >
-    else if cp == 0x00AB { 0x00BB } else if cp == 0x00BB { 0x00AB } // « <-> »
-    else if cp == 0x2039 { 0x203A } else if cp == 0x203A { 0x2039 } // ‹ <-> ›
-    else if cp == 0x2329 { 0x232A } else if cp == 0x232A { 0x2329 } // 〈 <-> 〉
-    else if cp == 0x3008 { 0x3009 } else if cp == 0x3009 { 0x3008 } // 〈 <-> 〉
-    else if cp == 0xFF08 { 0xFF09 } else if cp == 0xFF09 { 0xFF08 } // （ <-> ）
-    else { cp }
+    if cp <= 0xFFFF {
+        let c16 = cp.to_u16()
+        for i in 0u64..18u64 {
+            if RTL_MIRROR_PAIRS[i] == c16 { return RTL_MIRROR_PAIRS[i ^ 1u64].to_u32() }
+        }
+    }
+    cp
 }
 
 pub fn text_has_bidi_controls(text: str) -> bool {
@@ -765,6 +703,9 @@ pub fn text_has_arabic_chars(text: str) -> bool {
 // 10=BN, 11=WS, 12=LRE, 13=RLE, 14=PDF, 15=LRO, 16=RLO,
 // 17=LRI, 18=RLI, 19=FSI, 20=PDI, 21=B, 22=S
 priv fn bidi_char_class(cp: u32) -> u8 {
+    if cp >= 0x0600 && cp <= 0x06FF {
+        return ARABIC_PROPS_0600[(cp - 0x0600).to_u64()] >> 4u8
+    }
     if cp == 0x200Eu32 { return 1u8 }
     if cp == 0x200Fu32 { return 2u8 }
     if cp == 0x061Cu32 { return 3u8 }
@@ -825,21 +766,42 @@ priv fn bidi_char_class(cp: u32) -> u8 {
     1u8
 }
 
+pub fn text_bidi_char_class(cp: u32) -> u8 {
+    bidi_char_class(cp)
+}
+
 priv fn bidi_norm_bracket(cp: u32) -> u32 {
     if cp == 0x2329u32 { 0x3008u32 } else if cp == 0x232Au32 { 0x3009u32 } else { cp }
 }
 
+priv const BIDI_BRACKETS: [u16; 14] = [
+    40, 41, 91, 93, 123, 125, 0x3008, 0x3009, 0xFF08, 0xFF09, 0xFF3B, 0xFF3D, 0xFF5B, 0xFF5D,
+]
+
 priv fn bidi_open_bracket_close(cp: u32) -> u32 {
     let n = bidi_norm_bracket(cp)
-    if n == 40 { 41u32 } else if n == 91 { 93u32 } else if n == 123 { 125u32 }
-    else if n == 0x3008u32 { 0x3009u32 } else if n == 0xFF08u32 { 0xFF09u32 }
-    else if n == 0xFF3Bu32 { 0xFF3Du32 } else if n == 0xFF5Bu32 { 0xFF5Du32 }
-    else { 0u32 }
+    if n <= 0xFFFF {
+        let c16 = n.to_u16()
+        let i: u64 = 0
+        while i < 14 {
+            if BIDI_BRACKETS[i] == c16 { return BIDI_BRACKETS[i + 1].to_u32() }
+            i += 2
+        }
+    }
+    0u32
 }
 
 priv fn bidi_is_close_bracket(cp: u32) -> bool {
     let n = bidi_norm_bracket(cp)
-    n == 41 || n == 93 || n == 125 || n == 0x3009u32 || n == 0xFF09u32 || n == 0xFF3Du32 || n == 0xFF5Du32
+    if n <= 0xFFFF {
+        let c16 = n.to_u16()
+        let i: u64 = 1
+        while i < 14 {
+            if BIDI_BRACKETS[i] == c16 { return true }
+            i += 2
+        }
+    }
+    false
 }
 
 priv fn bidi_strong_for_neutral(c: u8) -> u8 {

@@ -92,45 +92,34 @@ priv fn html_fix_numeric_cp(cp: u32) -> u32 {
     cp
 }
 
-const HTML_ENTITIES_PACKED: str = ";amp=26;AMP=26;lt=3c;LT=3c;gt=3e;GT=3e;quot=22;QUOT=22;apos=27;Tab=9;NewLine=a;lrm=200e;rlm=200f;nbsp=a0;ensp=2002;emsp=2003;thinsp=2009;zwnj=200c;zwj=200d;shy=ad;ndash=2013;mdash=2014;hellip=2026;lsquo=2018;rsquo=2019;sbquo=201a;ldquo=201c;rdquo=201d;bdquo=201e;laquo=ab;raquo=bb;lsaquo=2039;rsaquo=203a;bull=2022;middot=b7;sect=a7;para=b6;dagger=2020;Dagger=2021;permil=2030;prime=2032;Prime=2033;iexcl=a1;iquest=bf;brvbar=a6;macr=af;acute=b4;cedil=b8;uml=a8;ordf=aa;ordm=ba;copy=a9;COPY=a9;reg=ae;REG=ae;trade=2122;TRADE=2122;euro=20ac;pound=a3;yen=a5;cent=a2;curren=a4;times=d7;divide=f7;plusmn=b1;minus=2212;deg=b0;micro=b5;frac14=bc;frac12=bd;frac34=be;sup1=b9;sup2=b2;sup3=b3;not=ac;ne=2260;le=2264;ge=2265;asymp=2248;approx=2248;equiv=2261;infin=221e;sum=2211;prod=220f;radic=221a;part=2202;int=222b;prop=221d;empty=2205;nabla=2207;isin=2208;notin=2209;ni=220b;cap=2229;cup=222a;sub=2282;sup=2283;sube=2286;supe=2287;oplus=2295;otimes=2297;perp=22a5;sdot=22c5;and=2227;or=2228;forall=2200;exist=2203;there4=2234;lowast=2217;ang=2220;sim=223c;cong=2245;larr=2190;uarr=2191;rarr=2192;darr=2193;harr=2194;crarr=21b5;lArr=21d0;uArr=21d1;rArr=21d2;dArr=21d3;hArr=21d4;check=2713;checkmark=2713;cross=2717;star=2606;starf=2605;spades=2660;clubs=2663;hearts=2665;diams=2666;loz=25ca;Agrave=c0;Aacute=c1;Acirc=c2;Atilde=c3;Auml=c4;Aring=c5;AElig=c6;Ccedil=c7;Egrave=c8;Eacute=c9;Ecirc=ca;Euml=cb;Igrave=cc;Iacute=cd;Icirc=ce;Iuml=cf;Ntilde=d1;Ograve=d2;Oacute=d3;Ocirc=d4;Otilde=d5;Ouml=d6;Oslash=d8;Ugrave=d9;Uacute=da;Ucirc=db;Uuml=dc;Yacute=dd;szlig=df;agrave=e0;aacute=e1;acirc=e2;atilde=e3;auml=e4;aring=e5;aelig=e6;ccedil=e7;egrave=e8;eacute=e9;ecirc=ea;euml=eb;igrave=ec;iacute=ed;icirc=ee;iuml=ef;ntilde=f1;ograve=f2;oacute=f3;ocirc=f4;otilde=f5;ouml=f6;oslash=f8;ugrave=f9;uacute=fa;ucirc=fb;uuml=fc;yacute=fd;yuml=ff;OElig=152;oelig=153;Scaron=160;scaron=161;Yuml=178;Gbreve=11e;gbreve=11f;Idot=130;inodot=131;imath=131;Scedil=15e;scedil=15f;Alpha=391;Beta=392;Gamma=393;Delta=394;Epsilon=395;Zeta=396;Eta=397;Theta=398;Iota=399;Kappa=39a;Lambda=39b;Mu=39c;Nu=39d;Xi=39e;Omicron=39f;Pi=3a0;Rho=3a1;Sigma=3a3;Tau=3a4;Upsilon=3a5;Phi=3a6;Chi=3a7;Psi=3a8;Omega=3a9;alpha=3b1;beta=3b2;gamma=3b3;delta=3b4;epsilon=3b5;zeta=3b6;eta=3b7;theta=3b8;iota=3b9;kappa=3ba;lambda=3bb;mu=3bc;nu=3bd;xi=3be;omicron=3bf;pi=3c0;rho=3c1;sigmaf=3c2;sigma=3c3;tau=3c4;upsilon=3c5;phi=3c6;chi=3c7;psi=3c8;omega=3c9;ETH=d0;eth=f0;THORN=de;thorn=fe;fnof=192;Ccaron=10c;ccaron=10d;Zcaron=17d;zcaron=17e;Lstrok=141;lstrok=142;Nacute=143;nacute=144;Sacute=15a;sacute=15b;Zacute=179;zacute=17a;Zdot=17b;zdot=17c;Aogon=104;aogon=105;Eogon=118;eogon=119;ZeroWidthSpace=200b;hairsp=200a;NoBreak=2060;hyphen=2010;dash=2010;horbar=2015;lira=20a4;won=20a9;rupee=20b9;ruble=20bd;alefsym=2135;aleph=2135;weierp=2118;image=2111;real=211c;lceil=2308;rceil=2309;lfloor=230a;rfloor=230b;lang=27e8;rang=27e9;ballot=2610;blacktriangleright=25b8;blacktriangledown=25be;sol=2f;bsol=5c;num=23;percnt=25;commat=40;dollar=24;equals=3d;plus=2b;colon=3a;semi=3b;excl=21;quest=3f;lpar=28;rpar=29;lsqb=5b;rsqb=5d;lcub=7b;rcub=7d;ast=2a;lowbar=5f;tilde=2dc;circ=2c6;vert=7c;"
+const HTML_ENT_NAMES: str = ";amp;AMP;lt;LT;gt;GT;quot;QUOT;apos;Tab;NewLine;lrm;rlm;nbsp;ensp;emsp;thinsp;zwnj;zwj;shy;ndash;mdash;hellip;lsquo;rsquo;sbquo;ldquo;rdquo;bdquo;laquo;raquo;lsaquo;rsaquo;bull;middot;sect;para;dagger;Dagger;permil;prime;Prime;iexcl;iquest;brvbar;macr;acute;cedil;uml;ordf;ordm;copy;COPY;reg;REG;trade;TRADE;euro;pound;yen;cent;curren;times;divide;plusmn;minus;deg;micro;frac14;frac12;frac34;sup1;sup2;sup3;not;ne;le;ge;asymp;approx;equiv;infin;sum;prod;radic;part;int;prop;empty;nabla;isin;notin;ni;cap;cup;sub;sup;sube;supe;oplus;otimes;perp;sdot;and;or;forall;exist;there4;lowast;ang;sim;cong;larr;uarr;rarr;darr;harr;crarr;lArr;uArr;rArr;dArr;hArr;check;checkmark;cross;star;starf;spades;clubs;hearts;diams;loz;Agrave;Aacute;Acirc;Atilde;Auml;Aring;AElig;Ccedil;Egrave;Eacute;Ecirc;Euml;Igrave;Iacute;Icirc;Iuml;Ntilde;Ograve;Oacute;Ocirc;Otilde;Ouml;Oslash;Ugrave;Uacute;Ucirc;Uuml;Yacute;szlig;agrave;aacute;acirc;atilde;auml;aring;aelig;ccedil;egrave;eacute;ecirc;euml;igrave;iacute;icirc;iuml;ntilde;ograve;oacute;ocirc;otilde;ouml;oslash;ugrave;uacute;ucirc;uuml;yacute;yuml;OElig;oelig;Scaron;scaron;Yuml;Gbreve;gbreve;Idot;inodot;imath;Scedil;scedil;Alpha;Beta;Gamma;Delta;Epsilon;Zeta;Eta;Theta;Iota;Kappa;Lambda;Mu;Nu;Xi;Omicron;Pi;Rho;Sigma;Tau;Upsilon;Phi;Chi;Psi;Omega;alpha;beta;gamma;delta;epsilon;zeta;eta;theta;iota;kappa;lambda;mu;nu;xi;omicron;pi;rho;sigmaf;sigma;tau;upsilon;phi;chi;psi;omega;ETH;eth;THORN;thorn;fnof;Ccaron;ccaron;Zcaron;zcaron;Lstrok;lstrok;Nacute;nacute;Sacute;sacute;Zacute;zacute;Zdot;zdot;Aogon;aogon;Eogon;eogon;ZeroWidthSpace;hairsp;NoBreak;hyphen;dash;horbar;lira;won;rupee;ruble;alefsym;aleph;weierp;image;real;lceil;rceil;lfloor;rfloor;lang;rang;ballot;blacktriangleright;blacktriangledown;sol;bsol;num;percnt;commat;dollar;equals;plus;colon;semi;excl;quest;lpar;rpar;lsqb;rsqb;lcub;rcub;ast;lowbar;tilde;circ;vert;"
+priv const HTML_ENT_CPS: [u16; 322] = [
+    0x0026u16, 0x0026u16, 0x003Cu16, 0x003Cu16, 0x003Eu16, 0x003Eu16, 0x0022u16, 0x0022u16, 0x0027u16, 0x0009u16, 0x000Au16, 0x200Eu16, 0x200Fu16, 0x00A0u16, 0x2002u16, 0x2003u16,
+    0x2009u16, 0x200Cu16, 0x200Du16, 0x00ADu16, 0x2013u16, 0x2014u16, 0x2026u16, 0x2018u16, 0x2019u16, 0x201Au16, 0x201Cu16, 0x201Du16, 0x201Eu16, 0x00ABu16, 0x00BBu16, 0x2039u16,
+    0x203Au16, 0x2022u16, 0x00B7u16, 0x00A7u16, 0x00B6u16, 0x2020u16, 0x2021u16, 0x2030u16, 0x2032u16, 0x2033u16, 0x00A1u16, 0x00BFu16, 0x00A6u16, 0x00AFu16, 0x00B4u16, 0x00B8u16,
+    0x00A8u16, 0x00AAu16, 0x00BAu16, 0x00A9u16, 0x00A9u16, 0x00AEu16, 0x00AEu16, 0x2122u16, 0x2122u16, 0x20ACu16, 0x00A3u16, 0x00A5u16, 0x00A2u16, 0x00A4u16, 0x00D7u16, 0x00F7u16,
+    0x00B1u16, 0x2212u16, 0x00B0u16, 0x00B5u16, 0x00BCu16, 0x00BDu16, 0x00BEu16, 0x00B9u16, 0x00B2u16, 0x00B3u16, 0x00ACu16, 0x2260u16, 0x2264u16, 0x2265u16, 0x2248u16, 0x2248u16,
+    0x2261u16, 0x221Eu16, 0x2211u16, 0x220Fu16, 0x221Au16, 0x2202u16, 0x222Bu16, 0x221Du16, 0x2205u16, 0x2207u16, 0x2208u16, 0x2209u16, 0x220Bu16, 0x2229u16, 0x222Au16, 0x2282u16,
+    0x2283u16, 0x2286u16, 0x2287u16, 0x2295u16, 0x2297u16, 0x22A5u16, 0x22C5u16, 0x2227u16, 0x2228u16, 0x2200u16, 0x2203u16, 0x2234u16, 0x2217u16, 0x2220u16, 0x223Cu16, 0x2245u16,
+    0x2190u16, 0x2191u16, 0x2192u16, 0x2193u16, 0x2194u16, 0x21B5u16, 0x21D0u16, 0x21D1u16, 0x21D2u16, 0x21D3u16, 0x21D4u16, 0x2713u16, 0x2713u16, 0x2717u16, 0x2606u16, 0x2605u16,
+    0x2660u16, 0x2663u16, 0x2665u16, 0x2666u16, 0x25CAu16, 0x00C0u16, 0x00C1u16, 0x00C2u16, 0x00C3u16, 0x00C4u16, 0x00C5u16, 0x00C6u16, 0x00C7u16, 0x00C8u16, 0x00C9u16, 0x00CAu16,
+    0x00CBu16, 0x00CCu16, 0x00CDu16, 0x00CEu16, 0x00CFu16, 0x00D1u16, 0x00D2u16, 0x00D3u16, 0x00D4u16, 0x00D5u16, 0x00D6u16, 0x00D8u16, 0x00D9u16, 0x00DAu16, 0x00DBu16, 0x00DCu16,
+    0x00DDu16, 0x00DFu16, 0x00E0u16, 0x00E1u16, 0x00E2u16, 0x00E3u16, 0x00E4u16, 0x00E5u16, 0x00E6u16, 0x00E7u16, 0x00E8u16, 0x00E9u16, 0x00EAu16, 0x00EBu16, 0x00ECu16, 0x00EDu16,
+    0x00EEu16, 0x00EFu16, 0x00F1u16, 0x00F2u16, 0x00F3u16, 0x00F4u16, 0x00F5u16, 0x00F6u16, 0x00F8u16, 0x00F9u16, 0x00FAu16, 0x00FBu16, 0x00FCu16, 0x00FDu16, 0x00FFu16, 0x0152u16,
+    0x0153u16, 0x0160u16, 0x0161u16, 0x0178u16, 0x011Eu16, 0x011Fu16, 0x0130u16, 0x0131u16, 0x0131u16, 0x015Eu16, 0x015Fu16, 0x0391u16, 0x0392u16, 0x0393u16, 0x0394u16, 0x0395u16,
+    0x0396u16, 0x0397u16, 0x0398u16, 0x0399u16, 0x039Au16, 0x039Bu16, 0x039Cu16, 0x039Du16, 0x039Eu16, 0x039Fu16, 0x03A0u16, 0x03A1u16, 0x03A3u16, 0x03A4u16, 0x03A5u16, 0x03A6u16,
+    0x03A7u16, 0x03A8u16, 0x03A9u16, 0x03B1u16, 0x03B2u16, 0x03B3u16, 0x03B4u16, 0x03B5u16, 0x03B6u16, 0x03B7u16, 0x03B8u16, 0x03B9u16, 0x03BAu16, 0x03BBu16, 0x03BCu16, 0x03BDu16,
+    0x03BEu16, 0x03BFu16, 0x03C0u16, 0x03C1u16, 0x03C2u16, 0x03C3u16, 0x03C4u16, 0x03C5u16, 0x03C6u16, 0x03C7u16, 0x03C8u16, 0x03C9u16, 0x00D0u16, 0x00F0u16, 0x00DEu16, 0x00FEu16,
+    0x0192u16, 0x010Cu16, 0x010Du16, 0x017Du16, 0x017Eu16, 0x0141u16, 0x0142u16, 0x0143u16, 0x0144u16, 0x015Au16, 0x015Bu16, 0x0179u16, 0x017Au16, 0x017Bu16, 0x017Cu16, 0x0104u16,
+    0x0105u16, 0x0118u16, 0x0119u16, 0x200Bu16, 0x200Au16, 0x2060u16, 0x2010u16, 0x2010u16, 0x2015u16, 0x20A4u16, 0x20A9u16, 0x20B9u16, 0x20BDu16, 0x2135u16, 0x2135u16, 0x2118u16,
+    0x2111u16, 0x211Cu16, 0x2308u16, 0x2309u16, 0x230Au16, 0x230Bu16, 0x27E8u16, 0x27E9u16, 0x2610u16, 0x25B8u16, 0x25BEu16, 0x002Fu16, 0x005Cu16, 0x0023u16, 0x0025u16, 0x0040u16,
+    0x0024u16, 0x003Du16, 0x002Bu16, 0x003Au16, 0x003Bu16, 0x0021u16, 0x003Fu16, 0x0028u16, 0x0029u16, 0x005Bu16, 0x005Du16, 0x007Bu16, 0x007Du16, 0x002Au16, 0x005Fu16, 0x02DCu16,
+    0x02C6u16, 0x007Cu16,
+]
 
 priv fn html_lookup_named_entity(name: str) -> Option<u32> {
-    let klen = name.len()
-    if klen == 0 || klen > 24 {
-        return .None
-    }
-    // Hot XML/HTML entities fast-path
-    if name == "amp" { return .Some(0x0026) }
-    if name == "lt" { return .Some(0x003C) }
-    if name == "gt" { return .Some(0x003E) }
-    if name == "quot" { return .Some(0x0022) }
-    if name == "nbsp" { return .Some(0x00A0) }
-    let b0 = name.byte(0)
-    let tbl = HTML_ENTITIES_PACKED
-    let tlen = tbl.len()
-    let i: u64 = 1
-    while i < tlen {
-        if i + klen < tlen && tbl.byte(i) == b0 && tbl.byte(i + klen) == '=' {
-            let eq = for k in 1..klen {
-                if tbl.byte(i + k) != name.byte(k) { break false }
-            } else { true }
-            if eq {
-                let p = i + klen + 1
-                let val: u32 = 0
-                while p < tlen && tbl.byte(p) != ';' {
-                    if html_hex_val(tbl.byte(p)) is .Some(d) {
-                        val = (val << 4) | d
-                    }
-                    p += 1
-                }
-                return .Some(val)
-            }
-        }
-        while i < tlen && tbl.byte(i) != ';' {
-            i += 1
-        }
-        i += 1
-    }
+    let idx = packed_str_idx(HTML_ENT_NAMES, name)
+    if idx >= 0 { return .Some(HTML_ENT_CPS[idx.to_u64()].to_u32()) }
     .None
 }
 
@@ -677,37 +666,6 @@ priv fn HtmlBuilder.auto_close_before_start_id(mut b: HtmlBuilder, tag_id: u16, 
             let tbody_id = b.append_node(NodeKind.Element, b.id_tbody, false, 0u32, 0u32)
             let _ = b.push_open(tbody_id, b.id_tbody, false)
         }
-    } else if tag_lower == "li" {
-        b.close_if_open_in_scope("li", STOP_LI)
-    } else if tag_lower == "dt" || tag_lower == "dd" {
-        b.close_if_open_in_scope("dt", STOP_DL)
-        b.close_if_open_in_scope("dd", STOP_DL)
-    } else if tag_lower == "option" {
-        b.close_if_open_in_scope("option", STOP_OPT)
-    } else if tag_lower == "optgroup" {
-        b.close_if_open_in_scope("option", STOP_SEL)
-        b.close_if_open_in_scope("optgroup", STOP_SEL)
-    } else if tag_lower == "thead" || tag_lower == "tbody" || tag_lower == "tfoot" {
-        b.close_if_open_in_scope("td", STOP_TABLE)
-        b.close_if_open_in_scope("th", STOP_TABLE)
-        b.close_if_open_in_scope("tr", STOP_TABLE)
-        b.close_if_open_in_scope("thead", STOP_TABLE)
-        b.close_if_open_in_scope("tbody", STOP_TABLE)
-        b.close_if_open_in_scope("tfoot", STOP_TABLE)
-        b.close_if_open_in_scope("colgroup", STOP_TABLE)
-        b.close_if_open_in_scope("caption", STOP_TABLE)
-    } else if tag_lower == "caption" {
-        b.close_if_open_in_scope("td", STOP_TABLE)
-        b.close_if_open_in_scope("th", STOP_TABLE)
-        b.close_if_open_in_scope("tr", STOP_TABLE)
-        b.close_if_open_in_scope("thead", STOP_TABLE)
-        b.close_if_open_in_scope("tbody", STOP_TABLE)
-        b.close_if_open_in_scope("tfoot", STOP_TABLE)
-        b.close_if_open_in_scope("colgroup", STOP_TABLE)
-        b.close_if_open_in_scope("caption", STOP_TABLE)
-    } else if tag_lower == "colgroup" {
-        b.close_if_open_in_scope("colgroup", STOP_TABLE)
-        b.close_if_open_in_scope("caption", STOP_TABLE)
     } else if (fl & HTML_TF_HEADING) != 0u8 {
         // Auto-close an unclosed heading if another heading immediately starts
         let parent_id = b.current_parent()
@@ -715,8 +673,35 @@ priv fn HtmlBuilder.auto_close_before_start_id(mut b: HtmlBuilder, tag_id: u16, 
         if (b.tag_flags[ptid] & HTML_TF_HEADING) != 0u8 {
             b.pop_top()
         }
-    } else if tag_lower == "body" {
-        b.close_if_open_in_scope("head", STOP_HTML)
+    } else {
+        match packed_str_idx(";li;dt;dd;option;optgroup;thead;tbody;tfoot;caption;colgroup;body;", tag_lower) {
+            0 => b.close_if_open_in_scope("li", STOP_LI)
+            1 | 2 => {
+                b.close_if_open_in_scope("dt", STOP_DL)
+                b.close_if_open_in_scope("dd", STOP_DL)
+            }
+            3 => b.close_if_open_in_scope("option", STOP_OPT)
+            4 => {
+                b.close_if_open_in_scope("option", STOP_SEL)
+                b.close_if_open_in_scope("optgroup", STOP_SEL)
+            }
+            5 | 6 | 7 | 8 => {
+                b.close_if_open_in_scope("td", STOP_TABLE)
+                b.close_if_open_in_scope("th", STOP_TABLE)
+                b.close_if_open_in_scope("tr", STOP_TABLE)
+                b.close_if_open_in_scope("thead", STOP_TABLE)
+                b.close_if_open_in_scope("tbody", STOP_TABLE)
+                b.close_if_open_in_scope("tfoot", STOP_TABLE)
+                b.close_if_open_in_scope("colgroup", STOP_TABLE)
+                b.close_if_open_in_scope("caption", STOP_TABLE)
+            }
+            9 => {
+                b.close_if_open_in_scope("colgroup", STOP_TABLE)
+                b.close_if_open_in_scope("caption", STOP_TABLE)
+            }
+            10 => b.close_if_open_in_scope("head", STOP_HTML)
+            _ => {}
+        }
     }
 }
 

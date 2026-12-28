@@ -603,6 +603,10 @@ priv fn is_svg_tag(tag: str, is_svg: bool) -> bool {
     is_svg || tag == "svg" || tag == "SVG"
 }
 
+priv fn is_replaced_elem(tag: str, is_svg: bool) -> bool {
+    is_svg_tag(tag, is_svg) || tag == "img" || is_form_control_tag(tag)
+}
+
 priv fn is_replaced_tag(tag: str) -> bool {
     packed_str_has(";img;svg;SVG;input;textarea;select;progress;meter;", tag)
 }
@@ -2239,7 +2243,7 @@ priv fn inline_has_chrome(s: ComputedStyle) -> bool {
 
 priv fn push_small_caps_word_atoms(
     mut atoms: Vec<InlineAtom>,
-    fonts: FontRegistry,
+    mut fonts: FontRegistry,
     word: str,
     s: ComputedStyle,
     style_id: u32,
@@ -2276,7 +2280,7 @@ priv fn push_small_caps_word_atoms(
         let seg_ascent = fonts.ascent_pt(font_id, s.font_size)
         let seg_descent = -fonts.descent_pt(font_id, s.font_size)
         let seg_lh = resolve_line_height_for_font(fonts, font_id, s)
-        let ww = fonts.measure_text(font_id, txt_seg, eff_sz, s.letter_spacing)
+        let ww = fonts.measure_text_mut(font_id, txt_seg, eff_sz, s.letter_spacing)
         atoms.push(InlineAtom {
             kind: InlineAtomKind.Word { text: txt_seg }
             props: seg_props
@@ -2331,31 +2335,31 @@ priv fn push_styled_atom(
 
 priv fn push_text_atoms(
     mut atoms: Vec<InlineAtom>,
-    fonts: FontRegistry,
+    mut fonts: FontRegistry,
     raw_text: str,
     s: ComputedStyle,
     style_id: u32,
     link_href: str,
     span_chrome: bool,
 ) -> () {
-    push_text_atoms_impl(mut atoms, fonts, raw_text, s, style_id, link_href, span_chrome, false)
+    push_text_atoms_impl(mut atoms, mut fonts, raw_text, s, style_id, link_href, span_chrome, false)
 }
 
 priv fn push_block_text_atoms(
     mut atoms: Vec<InlineAtom>,
-    fonts: FontRegistry,
+    mut fonts: FontRegistry,
     raw_text: str,
     s: ComputedStyle,
     style_id: u32,
     link_href: str,
     span_chrome: bool,
 ) -> () {
-    push_text_atoms_impl(mut atoms, fonts, raw_text, s, style_id, link_href, span_chrome, true)
+    push_text_atoms_impl(mut atoms, mut fonts, raw_text, s, style_id, link_href, span_chrome, true)
 }
 
 priv fn push_word_atom_fallback(
     mut atoms: Vec<InlineAtom>,
-    fonts: FontRegistry,
+    mut fonts: FontRegistry,
     move word: str,
     s: ComputedStyle,
     style_id: u32,
@@ -2373,9 +2377,9 @@ priv fn push_word_atom_fallback(
 ) -> () {
     if fonts.text_all_in_font(primary_fid, word) {
         if s.font_variant == FontVariant.SmallCaps {
-            push_small_caps_word_atoms(mut atoms, fonts, word, s, style_id, primary_fid, link_href, span_chrome, need_span_style, 0.0, 0.0, pad_t, pad_b)
+            push_small_caps_word_atoms(mut atoms, mut fonts, word, s, style_id, primary_fid, link_href, span_chrome, need_span_style, 0.0, 0.0, pad_t, pad_b)
         } else {
-            let ww = fonts.measure_text(primary_fid, word, s.font_size, s.letter_spacing)
+            let ww = fonts.measure_text_mut(primary_fid, word, s.font_size, s.letter_spacing)
             push_styled_atom(mut atoms, InlineAtomKind.Word { text: word }, props, sp_sid, primary_fid, ww, ascent, descent, lh, link_href, span_chrome, pad_t, pad_b)
         }
         return
@@ -2407,14 +2411,14 @@ priv fn push_word_atom_fallback(
         let seg_asc = if use_fb_metrics { fonts.ascent_pt(fid, s.font_size) } else { ascent }
         let seg_desc = if use_fb_metrics { -fonts.descent_pt(fid, s.font_size) } else { descent }
         let seg_lh = if use_fb_metrics { fonts.normal_line_height_pt(fid, s.font_size) } else { lh }
-        let ww = fonts.measure_text(fid, seg, s.font_size, s.letter_spacing)
+        let ww = fonts.measure_text_mut(fid, seg, s.font_size, s.letter_spacing)
         push_styled_atom(mut atoms, InlineAtomKind.Word { text: seg }, props, sp_sid, fid, ww, seg_asc, seg_desc, seg_lh, link_href, span_chrome, pad_t, pad_b)
     }
 }
 
 priv fn push_text_atoms_impl(
     mut atoms: Vec<InlineAtom>,
-    fonts: FontRegistry,
+    mut fonts: FontRegistry,
     raw_text: str,
     s: ComputedStyle,
     style_id: u32,
@@ -2577,7 +2581,7 @@ priv fn push_text_atoms_impl(
             let word = text[start..i].clone()
             push_word_atom_fallback(
                 mut atoms,
-                fonts,
+                mut fonts,
                 move word,
                 s,
                 style_id,
@@ -2821,7 +2825,7 @@ priv fn push_inline_pseudo_atoms(
         if ps.has_content && ps.display != Display.None {
             let txt = eval_pseudo_content_with_state(state, ps.content.view_of(), node_id)
             if !txt.is_empty() {
-                push_text_atoms(mut atoms, fonts, txt, ps, ps_sid, href, inline_has_chrome(ps))
+                push_text_atoms(mut atoms, mut fonts, txt, ps, ps_sid, href, inline_has_chrome(ps))
             } else if pseudo_box_has_visual(ps) {
                 let pb = build_empty_pseudo_box(mut state, ps_sid, avail_w, avail_h, false)
                 let pbm = box_margin(pb, state.edges)
@@ -2873,7 +2877,7 @@ priv fn collect_inline_atoms_inner(
     }
     if node.kind == NodeKind.Text {
         let txt = state.dom.node_text(node_id)
-        push_text_atoms(mut atoms, fonts, txt, state.styled.pool.styles[parent_sid.to_u64()], parent_sid, inherited_href, false)
+        push_text_atoms(mut atoms, mut fonts, txt, state.styled.pool.styles[parent_sid.to_u64()], parent_sid, inherited_href, false)
         return
     }
     let tag = state.dom.node_tag(node_id)
@@ -2907,9 +2911,7 @@ priv fn collect_inline_atoms_inner(
         return
     }
 
-    if is_svg_tag(tag, node.is_svg)
-        || tag == "img"
-        || is_form_control_tag(tag)
+    if is_replaced_elem(tag, node.is_svg)
         || disp == Display.InlineBlock
         || disp == Display.InlineFlex
         || disp == Display.InlineGrid
@@ -2940,7 +2942,7 @@ priv fn collect_inline_atoms_inner(
         let cn = state.dom.nodes[cid.to_u64()]
         if cn.kind == NodeKind.Text {
             let ctxt = state.dom.node_text(cid)
-            push_text_atoms(mut atoms, fonts, ctxt, state.styled.pool.styles[sid.to_u64()], sid, href, has_chrome)
+            push_text_atoms(mut atoms, mut fonts, ctxt, state.styled.pool.styles[sid.to_u64()], sid, href, has_chrome)
         } else {
             collect_inline_atoms_from_node(mut state, mut fonts, mut atoms, cid, sid, avail_w, avail_h, href)
         }
@@ -2957,7 +2959,7 @@ priv fn collect_inline_atoms_inner(
 }
 
 priv fn split_word_atom_at_width(
-    fonts: FontRegistry,
+    mut fonts: FontRegistry,
     atom: InlineAtom,
     avail_w: f64,
     force_one_char: bool,
@@ -2992,7 +2994,7 @@ priv fn split_word_atom_at_width(
         while lo < hi {
             let mid = lo + (hi - lo + 1u64) / 2u64
             let cand = text[0..cp_offsets[mid]]
-            let cw = fonts.measure_text(atom.font_id, cand, atom.props.font_size, atom.props.letter_spacing)
+            let cw = fonts.measure_text_mut(atom.font_id, cand, atom.props.font_size, atom.props.letter_spacing)
             if cw <= budget + 0.001 {
                 lo = mid
             } else {
@@ -3015,8 +3017,8 @@ priv fn split_word_atom_at_width(
     let split_byte = cp_offsets[split_k]
     let left_text = text[0..split_byte].clone()
     let right_text = text[split_byte..byte_len].clone()
-    let lw = fonts.measure_text(atom.font_id, left_text, atom.props.font_size, atom.props.letter_spacing)
-    let rw = fonts.measure_text(atom.font_id, right_text, atom.props.font_size, atom.props.letter_spacing)
+    let lw = fonts.measure_text_mut(atom.font_id, left_text, atom.props.font_size, atom.props.letter_spacing)
+    let rw = fonts.measure_text_mut(atom.font_id, right_text, atom.props.font_size, atom.props.letter_spacing)
     let left_atom = atom.clone()
     left_atom.kind = InlineAtomKind.Word { text: left_text }
     left_atom.width = lw
@@ -3317,7 +3319,7 @@ priv fn layout_inline_atoms_with_floats(
                 // word-break: break-all splits immediately on the current line before rewinding
                 if is_break_all && (a.kind is InlineAtomKind.Word { .. }) {
                     let rem_w = line_limit - cur_w - boundary_kern
-                    if split_word_atom_at_width(fonts, a, rem_w, cur_len == line_start) is .Some(pair) {
+                    if split_word_atom_at_width(mut fonts, a, rem_w, cur_len == line_start) is .Some(pair) {
                         let (left_atom, right_atom) = move pair
                         atoms.push(move left_atom)
                         if !from_rem {
@@ -3356,7 +3358,7 @@ priv fn layout_inline_atoms_with_floats(
                 if is_break_word {
                     if a.kind is InlineAtomKind.Word { .. } {
                         let rem_w = line_limit - cur_w - boundary_kern
-                        if split_word_atom_at_width(fonts, a, rem_w, cur_len == line_start) is .Some(pair) {
+                        if split_word_atom_at_width(mut fonts, a, rem_w, cur_len == line_start) is .Some(pair) {
                             let (left_atom, right_atom) = move pair
                             atoms.push(move left_atom)
                             if !from_rem {
@@ -3413,6 +3415,7 @@ priv fn layout_inline_atoms_with_floats(
     if line_ranges.is_empty() {
         return ([], 0.0)
     }
+    src_atoms = []
 
     // Build TextLine LayoutBoxes for each line
     let line_boxes: Vec<LayoutBox> = Vec.with_capacity<LayoutBox>(line_ranges.len())
@@ -4250,9 +4253,7 @@ priv fn emit_bidi_line_atoms(
                         txt.push(text)
                         est_w = est_w + cur.width
                     } else {
-                        let sub = text[cs.byte_start..cs.byte_end]
-                        txt.push(sub)
-                        est_w = est_w + fonts.measure_text(run_font, sub, run_props.font_size, run_props.letter_spacing)
+                        txt.push(text[cs.byte_start..cs.byte_end])
                     }
                     let seg_pr = if cs.byte_end == text.len() { cur.span_pad_right } else { 0.0 }
                     if seg_pr > 0.0 {
@@ -4337,7 +4338,20 @@ priv fn emit_bidi_line_atoms(
                 }
                 let has_rtl = text_has_rtl_chars(text)
                 let eff_txt = if (item.level & 1u8) == 1u8 {
-                    if !has_rtl { reverse_and_mirror_rtl_neutral(text) } else { text.clone() }
+                    if !has_rtl {
+                        if text == " " {
+                            text.clone()
+                        } else if fonts.is_truetype(font_id) {
+                            let wrapped = "\u{202E}"
+                            wrapped.push(text)
+                            wrapped.push("\u{200F}\u{202C}")
+                            wrapped
+                        } else {
+                            reverse_and_mirror_rtl_neutral(text)
+                        }
+                    } else {
+                        text.clone()
+                    }
                 } else if has_rtl {
                     let wrapped = "\u{202D}"
                     wrapped.push(text)
@@ -4691,7 +4705,7 @@ priv fn layout_block_pseudo_elem(
     let txt = eval_pseudo_content_with_state(state, ps.content.view_of(), node_id)
     if is_inline_level_display(ps_disp) {
         if !txt.is_empty() {
-            push_text_atoms(mut pending_inline, fonts, txt, state.styled.pool.styles[ps_sid.to_u64()], ps_sid, href, has_chrome)
+            push_text_atoms(mut pending_inline, mut fonts, txt, state.styled.pool.styles[ps_sid.to_u64()], ps_sid, href, has_chrome)
         } else if has_vis {
             let pb = build_empty_pseudo_box(mut state, ps_sid, flow_w, child_avail_h, false)
             let pbm = box_margin(pb, state.edges)
@@ -4712,7 +4726,7 @@ priv fn layout_block_pseudo_elem(
             cursor_y = cursor_y + lh
         }
         let p_atoms: Vec<InlineAtom> = []
-        push_block_text_atoms(mut p_atoms, fonts, txt, state.styled.pool.styles[ps_sid.to_u64()], ps_sid, href, false)
+        push_block_text_atoms(mut p_atoms, mut fonts, txt, state.styled.pool.styles[ps_sid.to_u64()], ps_sid, href, false)
         let (plines, ph) = layout_inline_atoms_with_floats(mut state, mut fonts, move p_atoms, content_x, cursor_y, flow_w, ps_sid, active_floats)
         for lb in move plines { children_boxes.push(move lb) }
         cursor_y = cursor_y + ph
@@ -5575,7 +5589,7 @@ priv struct BlockFrame {
 priv fn is_plain_block_element(state: LayoutState, node_id: u32) -> bool {
     let idx = node_id.to_u64()
     let tag = state.dom.node_tag(node_id)
-    if is_svg_tag(tag, state.dom.nodes[idx].is_svg) || tag == "img" || is_form_control_tag(tag) {
+    if is_replaced_elem(tag, state.dom.nodes[idx].is_svg) {
         return false
     }
     let sid = state.styled.node_style_id(node_id)
@@ -5854,7 +5868,7 @@ priv fn prepare_block_child_floats(
     let ctag = state.dom.node_tag(cid)
     let csid = state.styled.node_style_id(cid)
     let cs = state.styled.pool.styles[csid.to_u64()]
-    let is_replaced = is_svg_tag(ctag, cn.is_svg) || ctag == "img" || is_form_control_tag(ctag)
+    let is_replaced = is_replaced_elem(ctag, cn.is_svg)
     let is_bfc_child = is_replaced
         || cs_disp == Display.FlowRoot
         || cs_disp == Display.Flex
@@ -6021,7 +6035,7 @@ priv fn layout_block_push_into(
                     continue
                 }
                 let fhref = frames[top].href.clone()
-                push_block_text_atoms(mut frames[top].pending_inline, fonts, ctxt, state.styled.pool.styles[f_sid.to_u64()], f_sid, fhref, false)
+                push_block_text_atoms(mut frames[top].pending_inline, mut fonts, ctxt, state.styled.pool.styles[f_sid.to_u64()], f_sid, fhref, false)
                 continue
             }
             let ctag = state.dom.node_tag(cid)
@@ -6718,7 +6732,7 @@ priv fn layout_flex_box_impl(
 
             let b = if it.is_anon_text {
                 let p_atoms: Vec<InlineAtom> = []
-                push_block_text_atoms(mut p_atoms, fonts, it.anon_text, state.styled.pool.styles[sid.to_u64()], sid, href, false)
+                push_block_text_atoms(mut p_atoms, mut fonts, it.anon_text, state.styled.pool.styles[sid.to_u64()], sid, href, false)
                 let (tlines, th) = layout_inline_atoms(mut state, mut fonts, move p_atoms, 0.0, 0.0, std.f64.max(1.0, it.target_main), sid)
                 make_layout_box(BoxKind.Anonymous, Rect { x: 0.0, y: 0.0, w: it.target_main, h: th }, sid, 0u32, 0u32, 0u16, move tlines)
             } else if is_row {
@@ -7819,6 +7833,20 @@ priv fn layout_table_box(
     b
 }
 
+priv fn collect_table_group_rows(state: LayoutState, cid: u32, mut num_cols: u64) -> Vec<TableRowInfo> {
+    let tr_ids: Vec<u32> = []
+    let rk = state.dom.first_child(cid)
+    while rk != DOM_NONE {
+        let rn = state.dom.nodes[rk.to_u64()]
+        let rsid = state.styled.node_style_id(rk)
+        if rn.kind == NodeKind.Element && (state.dom.node_tag_is(rk, "tr") || state.styled.pool.styles[rsid.to_u64()].display == Display.TableRow) {
+            tr_ids.push(rk)
+        }
+        rk = state.dom.next_sibling(rk)
+    }
+    collect_table_section_rows(state, tr_ids.view_of(), mut num_cols)
+}
+
 priv fn layout_table_box_impl(
     mut state: LayoutState,
     mut fonts: FontRegistry,
@@ -7935,43 +7963,13 @@ priv fn layout_table_box_impl(
                 col_bgs.push(cs.background_color)
             }
         } else if ctag == "thead" || cs.display == Display.TableHeaderGroup {
-            let tr_ids: Vec<u32> = []
-            let rk = state.dom.first_child(cid)
-            while rk != DOM_NONE {
-                let rn = state.dom.nodes[rk.to_u64()]
-                let rsid = state.styled.node_style_id(rk)
-                if rn.kind == NodeKind.Element && (state.dom.node_tag_is(rk, "tr") || state.styled.pool.styles[rsid.to_u64()].display == Display.TableRow) {
-                    tr_ids.push(rk)
-                }
-                rk = state.dom.next_sibling(rk)
-            }
-            let rows = collect_table_section_rows(state, tr_ids.view_of(), mut num_cols)
+            let rows = collect_table_group_rows(state, cid, mut num_cols)
             header_sections.push(TableSectionInfo { kind: BoxKind.TableHeaderGroup, node_id: .Some(cid), style_id: csid, rows: move rows })
         } else if ctag == "tfoot" || cs.display == Display.TableFooterGroup {
-            let tr_ids: Vec<u32> = []
-            let rk = state.dom.first_child(cid)
-            while rk != DOM_NONE {
-                let rn = state.dom.nodes[rk.to_u64()]
-                let rsid = state.styled.node_style_id(rk)
-                if rn.kind == NodeKind.Element && (state.dom.node_tag_is(rk, "tr") || state.styled.pool.styles[rsid.to_u64()].display == Display.TableRow) {
-                    tr_ids.push(rk)
-                }
-                rk = state.dom.next_sibling(rk)
-            }
-            let rows = collect_table_section_rows(state, tr_ids.view_of(), mut num_cols)
+            let rows = collect_table_group_rows(state, cid, mut num_cols)
             footer_sections.push(TableSectionInfo { kind: BoxKind.TableFooterGroup, node_id: .Some(cid), style_id: csid, rows: move rows })
         } else if ctag == "tbody" || cs.display == Display.TableRowGroup {
-            let tr_ids: Vec<u32> = []
-            let rk = state.dom.first_child(cid)
-            while rk != DOM_NONE {
-                let rn = state.dom.nodes[rk.to_u64()]
-                let rsid = state.styled.node_style_id(rk)
-                if rn.kind == NodeKind.Element && (state.dom.node_tag_is(rk, "tr") || state.styled.pool.styles[rsid.to_u64()].display == Display.TableRow) {
-                    tr_ids.push(rk)
-                }
-                rk = state.dom.next_sibling(rk)
-            }
-            let rows = collect_table_section_rows(state, tr_ids.view_of(), mut num_cols)
+            let rows = collect_table_group_rows(state, cid, mut num_cols)
             body_sections.push(TableSectionInfo { kind: BoxKind.TableBodyGroup, node_id: .Some(cid), style_id: csid, rows: move rows })
         } else if ctag == "tr" || cs.display == Display.TableRow {
             loose_rows.push(cid)
@@ -10104,11 +10102,7 @@ priv fn layout_element_into(
     }
     let idx = node_id.to_u64()
     let tag = state.dom.node_tag(node_id)
-    let is_special = tag == "svg"
-        || tag == "SVG"
-        || state.dom.nodes[idx].is_svg
-        || tag == "img"
-        || is_form_control_tag(tag)
+    let is_special = is_replaced_elem(tag, state.dom.nodes[idx].is_svg)
     let sid = state.styled.node_style_id(node_id)
     let disp = state.styled.pool.styles[sid.to_u64()].display
     if !is_special
