@@ -236,67 +236,43 @@ priv fn push_pdf_text_string(mut b: std.bytes.Bytes, s: str) -> () {
 
 // Map Unicode codepoint to WinAnsi (Windows-1252) byte for Standard 14 fallback fonts
 priv fn unicode_to_winansi(cp: u32) -> u8 {
-    if cp >= 32 && cp <= 126 {
+    if (cp >= 32u32 && cp <= 126u32) || (cp >= 160u32 && cp <= 255u32) {
         return cp.to_u8()
     }
-    if cp >= 160 && cp <= 255 {
-        return cp.to_u8()
+    let map_cp: [u16; 35] = [
+        0x20ACu16, 0x201Au16, 0x0192u16, 0x201Eu16, 0x2026u16, 0x2020u16, 0x2021u16,
+        0x02C6u16, 0x2030u16, 0x0160u16, 0x2039u16, 0x0152u16, 0x017Du16, 0x2018u16,
+        0x2019u16, 0x201Cu16, 0x201Du16, 0x2022u16, 0x2013u16, 0x2014u16, 0x02DCu16,
+        0x2122u16, 0x0161u16, 0x203Au16, 0x0153u16, 0x017Eu16, 0x0178u16,
+        0x011Fu16, 0x011Eu16, 0x015Fu16, 0x015Eu16, 0x0131u16, 0x0130u16, 0x20BAu16,
+        0x2713u16,
+    ]
+    let map_b: [u8; 35] = [
+        0x80u8, 0x82u8, 0x83u8, 0x84u8, 0x85u8, 0x86u8, 0x87u8,
+        0x88u8, 0x89u8, 0x8Au8, 0x8Bu8, 0x8Cu8, 0x8Eu8, 0x91u8,
+        0x92u8, 0x93u8, 0x94u8, 0x95u8, 0x96u8, 0x97u8, 0x98u8,
+        0x99u8, 0x9Au8, 0x9Bu8, 0x9Cu8, 0x9Eu8, 0x9Fu8,
+        103u8, 71u8, 115u8, 83u8, 105u8, 73u8, 84u8,
+        42u8,
+    ]
+    if cp == 0x2714u32 {
+        return 42u8
     }
-    if cp == 0x20AC { 0x80u8 }      // €
-    else if cp == 0x201A { 0x82u8 } // ‚
-    else if cp == 0x0192 { 0x83u8 } // ƒ
-    else if cp == 0x201E { 0x84u8 } // „
-    else if cp == 0x2026 { 0x85u8 } // …
-    else if cp == 0x2020 { 0x86u8 } // †
-    else if cp == 0x2021 { 0x87u8 } // ‡
-    else if cp == 0x02C6 { 0x88u8 } // ˆ
-    else if cp == 0x2030 { 0x89u8 } // ‰
-    else if cp == 0x0160 { 0x8Au8 } // Š
-    else if cp == 0x2039 { 0x8Bu8 } // ‹
-    else if cp == 0x0152 { 0x8Cu8 } // Œ
-    else if cp == 0x017D { 0x8Eu8 } // Ž
-    else if cp == 0x2018 { 0x91u8 } // ‘
-    else if cp == 0x2019 { 0x92u8 } // ’
-    else if cp == 0x201C { 0x93u8 } // “
-    else if cp == 0x201D { 0x94u8 } // ”
-    else if cp == 0x2022 { 0x95u8 } // •
-    else if cp == 0x2013 { 0x96u8 } // –
-    else if cp == 0x2014 { 0x97u8 } // —
-    else if cp == 0x02DC { 0x98u8 } // ˜
-    else if cp == 0x2122 { 0x99u8 } // ™
-    else if cp == 0x0161 { 0x9Au8 } // š
-    else if cp == 0x203A { 0x9Bu8 } // ›
-    else if cp == 0x0153 { 0x9Cu8 } // œ
-    else if cp == 0x017E { 0x9Eu8 } // ž
-    else if cp == 0x0178 { 0x9Fu8 } // Ÿ
-    // Graceful ASCII fallback for Turkish letters only when a Standard 14 font is used
-    else if cp == 0x011F { 103u8 }  // ğ -> g
-    else if cp == 0x011E { 71u8 }   // Ğ -> G
-    else if cp == 0x015F { 115u8 }  // ş -> s
-    else if cp == 0x015E { 83u8 }   // Ş -> S
-    else if cp == 0x0131 { 105u8 }  // ı -> i
-    else if cp == 0x0130 { 73u8 }   // İ -> I
-    else if cp == 0x20BA { 84u8 }   // ₺ -> T
-    else if cp == 0x2713 || cp == 0x2714 { 42u8 } // ✓ -> *
-    else { 63u8 } // '?'
+    if cp <= 0xFFFFu32 {
+        let c16 = cp.to_u16()
+        for i in 0..35u64 {
+            if map_cp[i] == c16 {
+                return map_b[i]
+            }
+        }
+    }
+    63u8 // '?'
 }
 
 priv fn push_winansi_literal(mut b: std.bytes.Bytes, s: str) -> () {
     b.push_byte(40u8) // '('
     for cp in s.chars() {
-        let wb = unicode_to_winansi(cp)
-        if wb == 40 || wb == 41 || wb == 92 {
-            b.push_byte(92u8)
-            b.push_byte(wb)
-        } else if wb < 32 || wb >= 127 {
-            // Octal escape for high WinAnsi bytes
-            b.push_byte(92u8)
-            b.push_byte((48u32 + ((wb.to_u32() >> 6) & 7)).to_u8())
-            b.push_byte((48u32 + ((wb.to_u32() >> 3) & 7)).to_u8())
-            b.push_byte((48u32 + (wb.to_u32() & 7)).to_u8())
-        } else {
-            b.push_byte(wb)
-        }
+        push_winansi_char(mut b, cp)
     }
     b.push_byte(41u8) // ')'
 }
@@ -2875,6 +2851,51 @@ pub fn PageStreamEncoder.append_overlay_and_close(
     }
 }
 
+// Encode standalone @page margin-box overlay stream (for O(1) StreamingPdfWriter /Contents [body overlay])
+pub fn PageStreamEncoder.encode_overlay_stream(
+    mut enc: PageStreamEncoder,
+    width: f64,
+    height: f64,
+    mut cmds: Vec<DrawCommand>,
+    fonts_reg: FontRegistry,
+    compress: bool,
+) -> Vec<u8> {
+    enc.begin_page(fonts_reg)
+    if !cmds.is_empty() {
+        let empty_fonts: Vec<PdfFontResource> = []
+        let empty_u32: Vec<u32> = []
+        emit_draw_commands_range(
+            mut enc.dummy_writer,
+            mut enc.tr,
+            mut enc.raw_buf,
+            cmds.view_of(),
+            0u64,
+            cmds.len(),
+            width,
+            height,
+            empty_fonts.view_of(),
+            empty_u32.view_of(),
+            empty_u32.view_of(),
+            empty_u32.view_of(),
+            empty_u32.view_of(),
+            compress,
+            0u32,
+            enc.tt_end_id,
+        )
+        cmds.truncate(0u64)
+    }
+    if compress {
+        zlib_compress_with_scratch(enc.raw_buf.view_of(), mut enc.deflate)
+    } else {
+        let v = enc.raw_buf.view_of()
+        let out: Vec<u8> = Vec.with_capacity<u8>(v.len())
+        for i in 0..v.len() {
+            out.push(v[i])
+        }
+        out
+    }
+}
+
 priv fn commands_need_writer_objects(cmds: [DrawCommand]) -> bool {
     for i in 0..cmds.len() {
         match cmds[i] {
@@ -3079,7 +3100,7 @@ priv fn emit_outlines_heights(
 // Top-Level PDF Serialization (`write_pdf` & `write_pdf_compressed`)
 // ============================================================================
 
-priv fn emit_info_object(mut w: PdfWriter, meta: DocumentMeta) -> u32 {
+priv fn build_info_dict_bytes(meta: DocumentMeta) -> Vec<u8> {
     let info_b = std.bytes.Bytes.new()
     info_b.push_str("<<")
     if !meta.title.is_empty() {
@@ -3101,7 +3122,66 @@ priv fn emit_info_object(mut w: PdfWriter, meta: DocumentMeta) -> u32 {
     info_b.push_str(" /Producer ")
     push_pdf_text_string(mut info_b, producer)
     info_b.push_str(" >>")
-    pdf_add_object(mut w, std.bytes.Bytes.into_vec(move info_b))
+    std.bytes.Bytes.into_vec(move info_b)
+}
+
+priv fn build_pages_dict_bytes(page_obj_ids: [u32]) -> Vec<u8> {
+    let pages_b = std.bytes.Bytes.with_capacity(page_obj_ids.len() * 10u64 + 64u64)
+    pages_b.push_str("<< /Type /Pages /Kids [")
+    for i in 0..page_obj_ids.len() {
+        if i > 0u64 { pages_b.push_byte(32u8) }
+        pages_b.push_u64(page_obj_ids[i].to_u64())
+        pages_b.push_str(" 0 R")
+    }
+    pages_b.push_str("] /Count ")
+    pages_b.push_u64(page_obj_ids.len())
+    pages_b.push_str(" >>")
+    std.bytes.Bytes.into_vec(move pages_b)
+}
+
+priv fn build_catalog_dict_bytes(pages_id: u32, outlines_id: Option<u32>) -> Vec<u8> {
+    let cat_b = std.bytes.Bytes.new()
+    cat_b.push_str("<< /Type /Catalog /Pages ")
+    cat_b.push_u64(pages_id.to_u64())
+    cat_b.push_str(" 0 R")
+    if outlines_id is .Some(oid) {
+        cat_b.push_str(" /Outlines ")
+        cat_b.push_u64(oid.to_u64())
+        cat_b.push_str(" 0 R")
+    }
+    cat_b.push_str(" >>")
+    std.bytes.Bytes.into_vec(move cat_b)
+}
+
+priv fn write_xref_and_trailer_at(
+    mut out: std.bytes.Bytes,
+    base_offset: u64,
+    mut offsets: Vec<u64>,
+    total_objs: u64,
+    catalog_id: u32,
+    info_id: u32,
+) -> () {
+    ensure_offset_slot(mut offsets, total_objs - 1u64)
+    let xref_offset = base_offset + out.len()
+    out.push_str("xref\n0 ")
+    out.push_u64(total_objs)
+    out.push_byte(10u8)
+    out.push_str("0000000000 65535 f \n")
+    let xid: u64 = 1
+    while xid < total_objs {
+        push_u64_padded10(mut out, offsets[xid])
+        out.push_str(" 00000 n \n")
+        xid += 1
+    }
+    out.push_str("trailer\n<< /Size ")
+    out.push_u64(total_objs)
+    out.push_str(" /Root ")
+    out.push_u64(catalog_id.to_u64())
+    out.push_str(" 0 R /Info ")
+    out.push_u64(info_id.to_u64())
+    out.push_str(" 0 R >>\nstartxref\n")
+    out.push_u64(xref_offset)
+    out.push_str("\n%%EOF\n")
 }
 
 priv fn emit_page_links(
@@ -3212,10 +3292,10 @@ priv fn ensure_offset_slot(mut offsets: Vec<u64>, id: u64) -> () {
     }
 }
 
-// Flush all buffered PdfWriter objects directly into `out`, recording byte offsets and freeing bodies immediately!
-priv fn flush_writer_objs_direct(
+priv fn flush_writer_objs_at(
     mut w: PdfWriter,
     mut out: std.bytes.Bytes,
+    base_offset: u64,
     mut offsets: Vec<u64>,
 ) -> () {
     if w.objects.is_empty() {
@@ -3225,7 +3305,7 @@ priv fn flush_writer_objs_direct(
     for obj in move objs {
         let id = obj.id.to_u64()
         ensure_offset_slot(mut offsets, id)
-        offsets[id] = out.len()
+        offsets[id] = base_offset + out.len()
         out.push_u64(id)
         out.push_str(" 0 obj\n")
         out.push_bytes(obj.body.view_of())
@@ -3233,18 +3313,17 @@ priv fn flush_writer_objs_direct(
     }
 }
 
-// Write a pre-compressed page/overlay stream object directly into `out` with ZERO intermediate Vec copy!
-priv fn write_precompressed_stream_direct(
-    mut w: PdfWriter,
+priv fn write_stream_obj_at(
     mut out: std.bytes.Bytes,
+    base_offset: u64,
     mut offsets: Vec<u64>,
+    id: u32,
     stream_bytes: [u8],
     compressed: bool,
-) -> u32 {
-    let id = pdf_alloc_id(mut w)
+) -> () {
     let id_u = id.to_u64()
     ensure_offset_slot(mut offsets, id_u)
-    offsets[id_u] = out.len()
+    offsets[id_u] = base_offset + out.len()
     out.push_u64(id_u)
     out.push_str(" 0 obj\n<<")
     if compressed {
@@ -3255,7 +3334,375 @@ priv fn write_precompressed_stream_direct(
     out.push_str(" >>\nstream\n")
     out.push_bytes(stream_bytes)
     out.push_str("\nendstream\nendobj\n")
-    id
+}
+
+// ============================================================================
+// O(1)-Memory Incremental Streaming PDF 1.7 Writer (`StreamingPdfWriter`)
+// Flushes each completed page's /Contents & /Page objects immediately into a
+// reusable 64 KiB output buffer (retaining only ~36 B/page in RAM!).
+// Reserves indirect objects: 1=/Catalog, 2=/Pages, 3=/Info, 4=/Font dict,
+// 5=/XObject dict, 6=/Resources dict -> emitted cleanly at finish()!
+// ============================================================================
+
+pub struct StreamingPdfWriter {
+    priv w: PdfWriter
+    priv out: std.bytes.Bytes
+    priv flushed_bytes: u64
+    priv offsets: Vec<u64>
+    priv catalog_id: u32
+    priv pages_id: u32
+    priv info_id: u32
+    priv font_dict_id: u32
+    priv xobj_dict_id: u32
+    priv resources_id: u32
+    priv page_obj_ids: Vec<u32>
+    priv page_heights: Vec<f64>
+    priv gs_list: Vec<AlphaPair>
+    priv gs_obj_ids: Vec<u32>
+    priv compress: bool
+    priv resources_emitted: bool
+}
+
+pub fn StreamingPdfWriter.new(compress: bool) -> StreamingPdfWriter {
+    let out = std.bytes.Bytes.with_capacity(65536u64)
+    out.push_str("%PDF-1.7\n%")
+    out.push_byte(0xE2u8)
+    out.push_byte(0xE3u8)
+    out.push_byte(0xCFu8)
+    out.push_byte(0xD3u8)
+    out.push_byte(10u8)
+
+    let w = pdf_writer_new()
+    let catalog_id = pdf_alloc_id(mut w)   // 1
+    let pages_id = pdf_alloc_id(mut w)     // 2
+    let info_id = pdf_alloc_id(mut w)      // 3
+    let font_dict_id = pdf_alloc_id(mut w) // 4
+    let xobj_dict_id = pdf_alloc_id(mut w) // 5
+    let resources_id = pdf_alloc_id(mut w) // 6
+
+    let offsets: Vec<u64> = Vec.with_capacity<u64>(64u64)
+    for _ in 0..7u64 {
+        offsets.push(0u64)
+    }
+
+    StreamingPdfWriter {
+        w
+        out
+        flushed_bytes: 0u64
+        offsets
+        catalog_id
+        pages_id
+        info_id
+        font_dict_id
+        xobj_dict_id
+        resources_id
+        page_obj_ids: []
+        page_heights: []
+        gs_list: []
+        gs_obj_ids: []
+        compress
+        resources_emitted: false
+    }
+}
+
+pub fn StreamingPdfWriter.output_view(sw: StreamingPdfWriter) -> [u8] {
+    sw.out.view_of()
+}
+
+pub fn StreamingPdfWriter.output_len(sw: StreamingPdfWriter) -> u64 {
+    sw.out.len()
+}
+
+pub fn StreamingPdfWriter.clear_output(mut sw: StreamingPdfWriter) -> () {
+    sw.flushed_bytes = sw.flushed_bytes + sw.out.len()
+    sw.out.clear()
+}
+
+pub fn StreamingPdfWriter.take_output_chunk(mut sw: StreamingPdfWriter) -> Vec<u8> {
+    if sw.out.is_empty() {
+        return []
+    }
+    sw.flushed_bytes = sw.flushed_bytes + sw.out.len()
+    let taken = std.mem.replace(mut sw.out, std.bytes.Bytes.with_capacity(65536u64))
+    std.bytes.Bytes.into_vec(move taken)
+}
+
+pub fn StreamingPdfWriter.into_bytes(move sw: StreamingPdfWriter) -> Vec<u8> {
+    std.bytes.Bytes.into_vec(move sw.out)
+}
+
+pub fn StreamingPdfWriter.page_count(sw: StreamingPdfWriter) -> u32 {
+    sw.page_obj_ids.len().to_u32()
+}
+
+priv fn sw_flush_objs(mut sw: StreamingPdfWriter) -> () {
+    flush_writer_objs_at(mut sw.w, mut sw.out, sw.flushed_bytes, mut sw.offsets)
+}
+
+priv fn sw_write_stream_obj(
+    mut sw: StreamingPdfWriter,
+    id: u32,
+    stream_bytes: [u8],
+    compressed: bool,
+) -> () {
+    write_stream_obj_at(mut sw.out, sw.flushed_bytes, mut sw.offsets, id, stream_bytes, compressed)
+}
+
+priv fn sw_get_or_emit_gs(mut sw: StreamingPdfWriter, key: AlphaPair) -> u32 {
+    for i in 0..sw.gs_list.len() {
+        if sw.gs_list[i].ca_milli == key.ca_milli && sw.gs_list[i].cap_milli == key.cap_milli {
+            return sw.gs_obj_ids[i]
+        }
+    }
+    let obj_id = emit_gs_alpha_object(mut sw.w, key)
+    sw_flush_objs(mut sw)
+    sw.gs_list.push(key)
+    sw.gs_obj_ids.push(obj_id)
+    obj_id
+}
+
+@derive(Copy)
+pub struct StreamedPageFlags {
+    pub compressed: bool
+    pub reserve_overlay: bool
+    pub reserve_annots: bool
+}
+
+priv fn sw_write_page_impl(
+    mut sw: StreamingPdfWriter,
+    page_id: u32,
+    push_page_meta: bool,
+    width: f64,
+    height: f64,
+    stream_bytes: [u8],
+    gs_alphas: [(u16, u16)],
+    flags: StreamedPageFlags,
+    inline_annots: [u32],
+) -> (u32, u32) {
+    let body_id = pdf_alloc_id(mut sw.w)
+    let overlay_id: u32 = if flags.reserve_overlay { pdf_alloc_id(mut sw.w) } else { 0u32 }
+    let annots_id: u32 = if flags.reserve_annots && inline_annots.is_empty() { pdf_alloc_id(mut sw.w) } else { 0u32 }
+
+    sw_write_stream_obj(mut sw, body_id, stream_bytes, flags.compressed)
+
+    let page_gs_ids: Vec<u32> = if !gs_alphas.is_empty() {
+        let v: Vec<u32> = Vec.with_capacity<u32>(gs_alphas.len())
+        for gi in 0..gs_alphas.len() {
+            let key = AlphaPair { ca_milli: gs_alphas[gi].0, cap_milli: gs_alphas[gi].1 }
+            v.push(sw_get_or_emit_gs(mut sw, key))
+        }
+        v
+    } else {
+        []
+    }
+
+    let id_u = page_id.to_u64()
+    ensure_offset_slot(mut sw.offsets, id_u)
+    sw.offsets[id_u] = sw.flushed_bytes + sw.out.len()
+    sw.out.push_u64(id_u)
+    sw.out.push_str(" 0 obj\n<< /Type /Page /Parent ")
+    sw.out.push_u64(sw.pages_id.to_u64())
+    sw.out.push_str(" 0 R /MediaBox [0 0 ")
+    push_num(mut sw.out, width)
+    sw.out.push_byte(32u8)
+    push_num(mut sw.out, height)
+    if overlay_id != 0u32 {
+        sw.out.push_str("] /Contents [")
+        sw.out.push_u64(body_id.to_u64())
+        sw.out.push_str(" 0 R ")
+        sw.out.push_u64(overlay_id.to_u64())
+        sw.out.push_str(" 0 R]")
+    } else {
+        sw.out.push_str("] /Contents ")
+        sw.out.push_u64(body_id.to_u64())
+        sw.out.push_str(" 0 R")
+    }
+    if page_gs_ids.is_empty() {
+        sw.out.push_str(" /Resources ")
+        sw.out.push_u64(sw.resources_id.to_u64())
+        sw.out.push_str(" 0 R")
+    } else {
+        sw.out.push_str(" /Resources << /Font ")
+        sw.out.push_u64(sw.font_dict_id.to_u64())
+        sw.out.push_str(" 0 R /XObject ")
+        sw.out.push_u64(sw.xobj_dict_id.to_u64())
+        sw.out.push_str(" 0 R /ExtGState <<")
+        for gi in 0..page_gs_ids.len() {
+            sw.out.push_str(" /GS")
+            sw.out.push_u64(gi)
+            sw.out.push_byte(32u8)
+            sw.out.push_u64(page_gs_ids[gi].to_u64())
+            sw.out.push_str(" 0 R")
+        }
+        sw.out.push_str(" >> >>")
+    }
+    if !inline_annots.is_empty() {
+        sw.out.push_str(" /Annots [")
+        for ai in 0..inline_annots.len() {
+            if ai > 0u64 { sw.out.push_byte(32u8) }
+            sw.out.push_u64(inline_annots[ai].to_u64())
+            sw.out.push_str(" 0 R")
+        }
+        sw.out.push_byte(93u8)
+    } else if annots_id != 0u32 {
+        sw.out.push_str(" /Annots ")
+        sw.out.push_u64(annots_id.to_u64())
+        sw.out.push_str(" 0 R")
+    }
+    sw.out.push_str(" >>\nendobj\n")
+
+    if push_page_meta {
+        sw.page_obj_ids.push(page_id)
+        sw.page_heights.push(height)
+    }
+    (overlay_id, annots_id)
+}
+
+// Immediately flush a finished page's /Contents stream & /Page dict into `sw.out`!
+// Returns `(overlay_ref, annots_ref)` (0u32 when not reserved).
+pub fn StreamingPdfWriter.write_streamed_page(
+    mut sw: StreamingPdfWriter,
+    width: f64,
+    height: f64,
+    stream_bytes: [u8],
+    gs_alphas: [(u16, u16)],
+    flags: StreamedPageFlags,
+) -> (u32, u32) {
+    let page_id = pdf_alloc_id(mut sw.w)
+    let empty_a: Vec<u32> = []
+    sw_write_page_impl(mut sw, page_id, true, width, height, stream_bytes, gs_alphas, flags, empty_a.view_of())
+}
+
+pub fn StreamingPdfWriter.write_overlay_stream(
+    mut sw: StreamingPdfWriter,
+    overlay_id: u32,
+    stream_bytes: [u8],
+    compressed: bool,
+) -> () {
+    sw_write_stream_obj(mut sw, overlay_id, stream_bytes, compressed)
+}
+
+pub fn StreamingPdfWriter.write_page_annots_array(
+    mut sw: StreamingPdfWriter,
+    annots_id: u32,
+    page_height: f64,
+    links: [LinkAnnotation],
+) -> () {
+    let ids = emit_page_links(
+        mut sw.w,
+        links,
+        page_height,
+        sw.page_obj_ids.view_of(),
+        sw.page_heights.view_of(),
+    )
+    sw_flush_objs(mut sw)
+    let id_u = annots_id.to_u64()
+    ensure_offset_slot(mut sw.offsets, id_u)
+    sw.offsets[id_u] = sw.flushed_bytes + sw.out.len()
+    sw.out.push_u64(id_u)
+    sw.out.push_str(" 0 obj\n[")
+    for i in 0..ids.len() {
+        if i > 0u64 { sw.out.push_byte(32u8) }
+        sw.out.push_u64(ids[i].to_u64())
+        sw.out.push_str(" 0 R")
+    }
+    sw.out.push_str("]\nendobj\n")
+}
+
+priv fn sw_emit_fonts_and_images(
+    mut sw: StreamingPdfWriter,
+    fonts: [PdfFontResource],
+    images: [DecodedImage],
+) -> (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>) {
+    let font_res_ids: Vec<u32> = Vec.with_capacity<u32>(fonts.len())
+    let font_obj_ids: Vec<u32> = Vec.with_capacity<u32>(fonts.len())
+    for i in 0..fonts.len() {
+        let obj_id = emit_font_resource(mut sw.w, fonts[i], sw.compress)
+        font_res_ids.push(fonts[i].id)
+        font_obj_ids.push(obj_id)
+        sw_flush_objs(mut sw)
+    }
+    let fb = std.bytes.Bytes.with_capacity(font_res_ids.len() * 16u64 + 16u64)
+    fb.push_str("<<")
+    for i in 0..font_res_ids.len() {
+        fb.push_str(" /F")
+        fb.push_u64(font_res_ids[i].to_u64())
+        fb.push_byte(32u8)
+        fb.push_u64(font_obj_ids[i].to_u64())
+        fb.push_str(" 0 R")
+    }
+    fb.push_str(" >>")
+    pdf_set_object(mut sw.w, sw.font_dict_id, std.bytes.Bytes.into_vec(move fb))
+
+    let img_res_ids: Vec<u32> = Vec.with_capacity<u32>(images.len())
+    let img_obj_ids: Vec<u32> = Vec.with_capacity<u32>(images.len())
+    for i in 0..images.len() {
+        let obj_id = emit_image_xobject(mut sw.w, images[i], sw.compress)
+        img_res_ids.push(images[i].id)
+        img_obj_ids.push(obj_id)
+        sw_flush_objs(mut sw)
+    }
+    let xb = std.bytes.Bytes.with_capacity(img_res_ids.len() * 16u64 + 16u64)
+    xb.push_str("<<")
+    for i in 0..img_res_ids.len() {
+        xb.push_str(" /Im")
+        xb.push_u64(img_res_ids[i].to_u64())
+        xb.push_byte(32u8)
+        xb.push_u64(img_obj_ids[i].to_u64())
+        xb.push_str(" 0 R")
+    }
+    xb.push_str(" >>")
+    pdf_set_object(mut sw.w, sw.xobj_dict_id, std.bytes.Bytes.into_vec(move xb))
+
+    let rb = std.bytes.Bytes.with_capacity(64u64)
+    rb.push_str("<< /Font ")
+    rb.push_u64(sw.font_dict_id.to_u64())
+    rb.push_str(" 0 R")
+    if !img_res_ids.is_empty() {
+        rb.push_str(" /XObject ")
+        rb.push_u64(sw.xobj_dict_id.to_u64())
+        rb.push_str(" 0 R")
+    }
+    rb.push_str(" >>")
+    pdf_set_object(mut sw.w, sw.resources_id, std.bytes.Bytes.into_vec(move rb))
+    sw_flush_objs(mut sw)
+    sw.resources_emitted = true
+    (move font_res_ids, move font_obj_ids, move img_res_ids, move img_obj_ids)
+}
+
+// Emit shared Font/XObject/Resources dicts, Info, Pages, Outlines, Catalog, xref & %%EOF!
+pub fn StreamingPdfWriter.write_trailer_and_eof(
+    mut sw: StreamingPdfWriter,
+    meta: DocumentMeta,
+    fonts: [PdfFontResource],
+    images: [DecodedImage],
+    outlines: [OutlineEntry],
+) -> () {
+    if !sw.resources_emitted {
+        let _ = sw_emit_fonts_and_images(mut sw, fonts, images)
+    }
+
+    // Emit /Info (Obj 3), /Pages (Obj 2), optional /Outlines & /Catalog (Obj 1)
+    pdf_set_object(mut sw.w, sw.info_id, build_info_dict_bytes(meta))
+    pdf_set_object(mut sw.w, sw.pages_id, build_pages_dict_bytes(sw.page_obj_ids.view_of()))
+    let outlines_id = emit_outlines_heights(
+        mut sw.w,
+        outlines,
+        sw.page_obj_ids.view_of(),
+        sw.page_heights.view_of(),
+    )
+    pdf_set_object(mut sw.w, sw.catalog_id, build_catalog_dict_bytes(sw.pages_id, outlines_id))
+    sw_flush_objs(mut sw)
+
+    // Emit xref + trailer + %%EOF
+    write_xref_and_trailer_at(
+        mut sw.out,
+        sw.flushed_bytes,
+        mut sw.offsets,
+        sw.w.next_id.to_u64(),
+        sw.catalog_id,
+        sw.info_id,
+    )
 }
 
 pub fn write_pdf(doc: PdfDocument) -> Vec<u8> fails { PdfError } {
@@ -3295,98 +3742,60 @@ pub fn write_pdf_compressed(
         fail PdfError { message: "Cannot write PDF with zero pages" }
     }
 
-    // Pre-calculate tight output buffer size so `out` never 2x doubles during streaming serialization!
-    let est_size: u64 = 4096u64 + pages.len() * 512u64 + outlines.len() * 192u64
-    for i in 0..pages.len() {
-        est_size += pages[i].stream_bytes.len()
-        if !pages[i].has_preencoded {
-            est_size += pages[i].fallback_commands.len() * 24u64
-        }
-    }
-    for i in 0..fonts.len() {
-        est_size += fonts[i].ttf_bytes.len() + fonts[i].widths.len() * 10u64 + fonts[i].to_unicode_entries.len() * 20u64 + 512u64
-    }
-    for i in 0..images.len() {
-        est_size += images[i].data.len() + images[i].alpha.len() + 256u64
-    }
-
-    let out = std.bytes.Bytes.with_capacity(est_size)
-    // Header + 4 binary high-bytes comment
-    out.push_str("%PDF-1.7\n%")
-    out.push_byte(0xE2u8)
-    out.push_byte(0xE3u8)
-    out.push_byte(0xCFu8)
-    out.push_byte(0xD3u8)
-    out.push_byte(10u8)
-
-    let w = pdf_writer_new()
-    let offsets: Vec<u64> = Vec.with_capacity<u64>(pages.len() * 4u64 + fonts.len() * 6u64 + 32u64)
-    offsets.push(0u64)
-
-    let catalog_id = pdf_alloc_id(mut w)
-    let pages_id = pdf_alloc_id(mut w)
-    let info_id = emit_info_object(mut w, meta)
-    flush_writer_objs_direct(mut w, mut out, mut offsets)
-
-    let font_res_ids: Vec<u32> = Vec.with_capacity<u32>(fonts.len())
-    let font_obj_ids: Vec<u32> = Vec.with_capacity<u32>(fonts.len())
-    for i in 0..fonts.len() {
-        let obj_id = emit_font_resource(mut w, fonts[i], compress)
-        font_res_ids.push(fonts[i].id)
-        font_obj_ids.push(obj_id)
-        flush_writer_objs_direct(mut w, mut out, mut offsets)
-    }
-
-    let img_res_ids: Vec<u32> = Vec.with_capacity<u32>(images.len())
-    let img_obj_ids: Vec<u32> = Vec.with_capacity<u32>(images.len())
-    for i in 0..images.len() {
-        let obj_id = emit_image_xobject(mut w, images[i], compress)
-        img_res_ids.push(images[i].id)
-        img_obj_ids.push(obj_id)
-        flush_writer_objs_direct(mut w, mut out, mut offsets)
-    }
-    // Images are now serialized directly into `out` — release decoded pixel buffers immediately!
+    let sw = StreamingPdfWriter.new(compress)
+    let (font_res_ids, font_obj_ids, img_res_ids, img_obj_ids) = sw_emit_fonts_and_images(
+        mut sw,
+        fonts.view_of(),
+        images.view_of(),
+    )
     images = []
 
     let any_fallback = false
-    let page_obj_ids: Vec<u32> = Vec.with_capacity<u32>(pages.len())
-    let page_heights: Vec<f64> = Vec.with_capacity<f64>(pages.len())
     for i in 0..pages.len() {
-        page_obj_ids.push(pdf_alloc_id(mut w))
-        page_heights.push(pages[i].height)
+        sw.page_obj_ids.push(pdf_alloc_id(mut sw.w))
+        sw.page_heights.push(pages[i].height)
         if !pages[i].has_preencoded {
             any_fallback = true
         }
     }
-    // If all pages are pre-encoded, subsetted TTF buffers & deflate scratch are no longer needed!
     if !any_fallback {
         fonts = []
-        w.deflate = DeflateScratch.new()
+        sw.w.deflate = DeflateScratch.new()
     }
 
     let empty_dict: Vec<u8> = []
     let p_idx: u64 = 0
     for page in move pages {
-        let tr = tracker_new()
-        let content_id: u32 = if page.has_preencoded {
-            for gi in 0..page.gs_alphas.len() {
-                let key = AlphaPair { ca_milli: page.gs_alphas[gi].0, cap_milli: page.gs_alphas[gi].1 }
-                let obj_id = emit_gs_alpha_object(mut w, key)
-                tr.gs_list.push(key)
-                tr.gs_obj_ids.push(obj_id)
-            }
-            flush_writer_objs_direct(mut w, mut out, mut offsets)
-            write_precompressed_stream_direct(
-                mut w,
-                mut out,
-                mut offsets,
+        let page_id = sw.page_obj_ids[p_idx]
+        let annot_ids = emit_page_links(
+            mut sw.w,
+            page.links.view_of(),
+            page.height,
+            sw.page_obj_ids.view_of(),
+            sw.page_heights.view_of(),
+        )
+        sw_flush_objs(mut sw)
+        if page.has_preencoded {
+            let _ = sw_write_page_impl(
+                mut sw,
+                page_id,
+                false,
+                page.width,
+                page.height,
                 page.stream_bytes.view_of(),
-                page.stream_compressed,
+                page.gs_alphas.view_of(),
+                StreamedPageFlags {
+                    compressed: page.stream_compressed
+                    reserve_overlay: false
+                    reserve_annots: false
+                },
+                annot_ids.view_of(),
             )
         } else {
+            let tr = tracker_new()
             let s = std.bytes.Bytes.with_capacity(page.fallback_commands.len() * 48 + 256)
             build_page_content_stream_into(
-                mut w,
+                mut sw.w,
                 mut tr,
                 mut s,
                 page.width,
@@ -3401,99 +3810,31 @@ pub fn write_pdf_compressed(
                 0u32,
             )
             let raw_vec = std.bytes.Bytes.into_vec(move s)
-            let cid = pdf_add_stream_object(mut w, empty_dict.view_of(), raw_vec.view_of(), compress)
-            flush_writer_objs_direct(mut w, mut out, mut offsets)
-            cid
+            let content_id = pdf_add_stream_object(mut sw.w, empty_dict.view_of(), raw_vec.view_of(), compress)
+            emit_page_dict(
+                mut sw.w,
+                page_id,
+                sw.pages_id,
+                page.width,
+                page.height,
+                content_id,
+                font_res_ids.view_of(),
+                font_obj_ids.view_of(),
+                img_res_ids.view_of(),
+                img_obj_ids.view_of(),
+                tr,
+                annot_ids.view_of(),
+            )
+            sw_flush_objs(mut sw)
         }
-
-        let annot_ids = emit_page_links(
-            mut w,
-            page.links.view_of(),
-            page.height,
-            page_obj_ids.view_of(),
-            page_heights.view_of(),
-        )
-        emit_page_dict(
-            mut w,
-            page_obj_ids[p_idx],
-            pages_id,
-            page.width,
-            page.height,
-            content_id,
-            font_res_ids.view_of(),
-            font_obj_ids.view_of(),
-            img_res_ids.view_of(),
-            img_obj_ids.view_of(),
-            tr,
-            annot_ids.view_of(),
-        )
-        flush_writer_objs_direct(mut w, mut out, mut offsets)
         p_idx = p_idx + 1u64
     }
 
     fonts = []
-    w.deflate = DeflateScratch.new()
+    sw.w.deflate = DeflateScratch.new()
 
-    // Emit /Pages tree root
-    let pages_b = std.bytes.Bytes.with_capacity(page_obj_ids.len() * 10 + 64)
-    pages_b.push_str("<< /Type /Pages /Kids [")
-    for i in 0..page_obj_ids.len() {
-        if i > 0 { pages_b.push_byte(32u8) }
-        pages_b.push_u64(page_obj_ids[i].to_u64())
-        pages_b.push_str(" 0 R")
-    }
-    pages_b.push_str("] /Count ")
-    pages_b.push_u64(page_obj_ids.len())
-    pages_b.push_str(" >>")
-    pdf_set_object(mut w, pages_id, std.bytes.Bytes.into_vec(move pages_b))
-
-    // Emit optional /Outlines bookmark tree
-    let outlines_id = emit_outlines_heights(
-        mut w,
-        outlines.view_of(),
-        page_obj_ids.view_of(),
-        page_heights.view_of(),
-    )
-
-    // Emit /Catalog root
-    let cat_b = std.bytes.Bytes.new()
-    cat_b.push_str("<< /Type /Catalog /Pages ")
-    cat_b.push_u64(pages_id.to_u64())
-    cat_b.push_str(" 0 R")
-    if outlines_id is .Some(oid) {
-        cat_b.push_str(" /Outlines ")
-        cat_b.push_u64(oid.to_u64())
-        cat_b.push_str(" 0 R")
-    }
-    cat_b.push_str(" >>")
-    pdf_set_object(mut w, catalog_id, std.bytes.Bytes.into_vec(move cat_b))
-    flush_writer_objs_direct(mut w, mut out, mut offsets)
-
-    // Exact byte-offset xref table (20 bytes per entry) in ascending ID order
-    let total_objs = w.next_id.to_u64()
-    ensure_offset_slot(mut offsets, total_objs - 1u64)
-    let xref_offset = out.len()
-    out.push_str("xref\n0 ")
-    out.push_u64(total_objs)
-    out.push_byte(10u8)
-    out.push_str("0000000000 65535 f \n")
-    let xid: u64 = 1
-    while xid < total_objs {
-        push_u64_padded10(mut out, offsets[xid])
-        out.push_str(" 00000 n \n")
-        xid += 1
-    }
-
-    // Trailer
-    out.push_str("trailer\n<< /Size ")
-    out.push_u64(total_objs)
-    out.push_str(" /Root ")
-    out.push_u64(catalog_id.to_u64())
-    out.push_str(" 0 R /Info ")
-    out.push_u64(info_id.to_u64())
-    out.push_str(" 0 R >>\nstartxref\n")
-    out.push_u64(xref_offset)
-    out.push_str("\n%%EOF\n")
-
-    std.bytes.Bytes.into_vec(move out)
+    let empty_f: Vec<PdfFontResource> = []
+    let empty_i: Vec<DecodedImage> = []
+    sw.write_trailer_and_eof(meta, empty_f.view_of(), empty_i.view_of(), outlines.view_of())
+    sw.into_bytes()
 }

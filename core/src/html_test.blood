@@ -713,3 +713,91 @@ test "html5 strips single leading newline inside pre and textarea per WHATWG 13.
     assert pres[1] == "\nkept-blank"
     assert ta == "val"
 }
+
+test "streaming html parser 128-row batches rewind utf8 and entity chunk boundaries" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("<!doctype html><html><head><title>Stream</title><style>tr:nth-child(even){background:#eee}</style></head><body><table><thead><tr><th>ID</th><th>Amt</th></tr></thead><tbody>")
+    for r in 1..301 {
+        b.push_str("<tr><td>R-")
+        b.push_u64(r)
+        b.push_str(" &amp; €")
+        b.push_u64(r)
+        b.push_str("</td><td>£10.00</td></tr>\n")
+    }
+    b.push_str("</tbody></table><footer>END</footer></body></html>")
+    let raw = b.into_vec()
+
+    let p = StreamingHtmlParser.new()
+    assert p.batch_row_limit == 128u32
+    let total_rows: u64 = 0
+    let batch_count: u32 = 0
+    let max_dom_nodes: u64 = 0
+    let seen_styles: u64 = 0
+    let saw_euro_amp = false
+
+    // Feed in tiny 137-byte chunks (splits tags, entities, and 3-byte UTF-8 '€'/'£' mid-character!)
+    let off: u64 = 0
+    while off < raw.len() {
+        let end = if off + 137 < raw.len() { off + 137 } else { raw.len() }
+        p.feed_bytes(raw.view_of()[off..end])
+        off = end
+        let is_eof = off >= raw.len()
+        loop {
+            match p.step(is_eof) {
+                HtmlFeedStep.NeedMore => break
+                HtmlFeedStep.BatchReady { container_id, batch_node_start, base_elem_index, is_table_rows, mark } => {
+                    assert is_table_rows
+                    assert base_elem_index == batch_count * 128u32
+                    assert batch_node_start > 0
+                    let dom = p.take_dom_for_batch()
+                    if batch_count == 0 {
+                        seen_styles = dom.styles.len()
+                        assert dom.meta.title == "Stream"
+                    }
+                    if dom.nodes.len() > max_dom_nodes {
+                        max_dom_nodes = dom.nodes.len()
+                    }
+                    let rc: u64 = 0
+                    let cid = dom.first_child(container_id)
+                    while cid != DOM_NONE {
+                        if dom.nodes[cid.to_u64()].kind == NodeKind.Element {
+                            rc += 1
+                        }
+                        cid = dom.next_sibling(cid)
+                    }
+                    assert rc == 128
+                    let txt = dom_text_content(dom, container_id)
+                    if txt.contains("R-1 & €1") {
+                        saw_euro_amp = true
+                    }
+                    total_rows += rc
+                    batch_count += 1
+                    p.return_dom_and_rewind(move dom, mark)
+                }
+                HtmlFeedStep.Done => {
+                    let tid = p.last_tbody_id()
+                    assert p.streamed_row_offset() == 256u32
+                    let dom = p.finish_dom()
+                    let rem_rc: u64 = 0
+                    let cid = dom.first_child(tid)
+                    while cid != DOM_NONE {
+                        if dom.nodes[cid.to_u64()].kind == NodeKind.Element {
+                            rem_rc += 1
+                        }
+                        cid = dom.next_sibling(cid)
+                    }
+                    assert rem_rc == 44
+                    total_rows += rem_rc
+                    assert dom_text_content(dom, dom.root).contains("END")
+                    break
+                }
+            }
+        }
+    }
+    assert batch_count == 2u32
+    assert total_rows == 300
+    assert seen_styles == 1
+    assert saw_euro_amp
+    // O(1) DOM size: max nodes during 300-row stream must stay bounded to ~1 batch (< 1200 nodes)!
+    assert max_dom_nodes < 1200
+}

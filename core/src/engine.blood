@@ -12,21 +12,10 @@ namespace bloodpdf
 //         -> Font Subsetting -> Deterministic PDF 1.7 Bytes
 // ============================================================================
 
-priv fn render_html_impl(
-    move html: str,
-    move options: RenderOptions,
-    mut fonts: FontRegistry,
-    register_option_fonts: bool,
-) -> RenderResult {
-    let warnings: Vec<str> = []
-
-    // 1. Parse HTML5 into arena-indexed DOM tree (extracts <style>, <title>, <meta>)
-    //    and drop the raw HTML input string immediately!
-    let dom = parse_html(html)
-    html = ""
-
-    // 2. Parse & merge author stylesheets in cascade order (inline <style> -> options.extra_css)
-    //    using viewport-aware @media evaluation. `compute_styles` indexes `ua_stylesheet()` at Tier 0.
+priv fn parse_and_resolve_sheets(
+    mut dom: DomTree,
+    mut options: RenderOptions,
+) -> (Stylesheet, f64, f64, f64, f64) {
     let init_vw = if options.landscape && options.page_width < options.page_height { options.page_height } else { options.page_width }
     let init_vh = if options.landscape && options.page_width < options.page_height { options.page_width } else { options.page_height }
     let sheet = {
@@ -47,11 +36,9 @@ priv fn render_html_impl(
         merge_stylesheets(sheets)
     }
 
-    // 3. Resolve first-page geometry from @page rules + RenderOptions defaults
     let page0 = resolve_page_geometry(sheet, options, 0u32)
     let viewport_w = page0.width
     let viewport_h = page0.height
-    // If @page changed page dimensions/orientation, re-evaluate @media queries against actual viewport
     if std.f64.abs(viewport_w - init_vw) > 0.5 || std.f64.abs(viewport_h - init_vh) > 0.5 {
         let vp_sheets: Vec<Stylesheet> = []
         let vp_ord: u32 = 1000u32
@@ -68,12 +55,19 @@ priv fn render_html_impl(
         let _ = vp_ord
         sheet = merge_stylesheets(vp_sheets)
     }
-    // Raw <style> strings and extra_css are no longer needed after stylesheet parsing
     dom.styles = []
     options.extra_css = ""
     let (content_w, content_h) = resolve_page_content_area(sheet, options, 0u32, "", false)
+    (move sheet, viewport_w, viewport_h, content_w, content_h)
+}
 
-    // 4. Register fonts: options.fonts first (unless using pre-populated FontRegistry), then CSS @font-face rules
+priv fn register_doc_fonts(
+    mut options: RenderOptions,
+    mut sheet: Stylesheet,
+    mut fonts: FontRegistry,
+    register_option_fonts: bool,
+    mut warnings: Vec<str>,
+) -> () {
     if register_option_fonts {
         let opt_fonts = std.mem.take(mut options.fonts)
         for fi in move opt_fonts {
@@ -96,13 +90,9 @@ priv fn render_html_impl(
     for w in move ff_warnings {
         warnings.push(move w)
     }
+}
 
-    // 5. Compute cascaded & inherited styles for every DOM node (+ ::before / ::after)
-    let styled = compute_styles(dom, sheet, viewport_w, viewport_h)
-    // CSS selector rules are no longer needed after style computation (only @page rules remain for layout/pagination)
-    sheet.rules = []
-
-    // 6. Capture document metadata before moving DOM into layout
+priv fn build_doc_meta(dom: DomTree, options: RenderOptions) -> DocumentMeta {
     let meta = dom.meta.clone()
     if !options.title.is_empty() {
         meta.title = options.title.clone()
@@ -116,10 +106,24 @@ priv fn render_html_impl(
     if meta.producer.is_empty() {
         meta.producer = "bloodpdf 1.0.0 (Pure Blood)"
     }
+    meta
+}
 
-    // 7. Run CSS layout engine -> compact LayoutBox tree + StylePool/EdgePool/TextRunPool/LayoutExtras + images
-    //    (large <tbody> tables stream lazily row-by-row during pagination for O(1) peak memory!)
-    let layout_out = layout_document_with_pages_streaming(
+priv fn render_dom_impl(
+    move dom: DomTree,
+    move options: RenderOptions,
+    mut fonts: FontRegistry,
+    register_option_fonts: bool,
+) -> RenderResult {
+    let warnings: Vec<str> = []
+    let (sheet, viewport_w, viewport_h, content_w, content_h) = parse_and_resolve_sheets(mut dom, mut options)
+    register_doc_fonts(mut options, mut sheet, mut fonts, register_option_fonts, mut warnings)
+
+    let styled = compute_styles(dom, sheet, viewport_w, viewport_h)
+    sheet.rules = []
+    let meta = build_doc_meta(dom, options)
+
+    let layout_out = layout_document_with_pages(
         move dom,
         move styled,
         mut fonts,
@@ -134,8 +138,6 @@ priv fn render_html_impl(
         warnings.push(move w)
     }
 
-    // 8. Paginate into discrete pages & immediately stream-encode + Flate-compress each page!
-    //    (root, style_pool, edge_pool, run_pool, extras, lazy_ctx are moved in and dropped before PDF assembly!)
     let compress = options.compress
     let paged = paginate_document_compressed(
         move layout_out.root,
@@ -144,26 +146,21 @@ priv fn render_html_impl(
         move layout_out.edge_pool,
         move layout_out.run_pool,
         move layout_out.extras,
-        move layout_out.lazy_ctx,
         sheet,
         options,
         meta.title,
         mut fonts,
-        mut layout_out.images,
+        layout_out.images.view_of(),
     )
-    // Drop fixed_boxes and @page rules before font subsetting & final PDF assembly
     layout_out.fixed_boxes = []
     sheet.page_rules = []
     let page_count = paged.pages.len().to_u32()
 
-    // 9. Finalize embedded subset TrueType & Standard 14 font resources
     let font_resources = fonts.finalize_resources()
-    // Release raw TTF buffers before final PDF assembly on owned/CLI path (-1.0 MiB peak!)
     if register_option_fonts {
         fonts = FontRegistry.new()
     }
 
-    // 10. Serialize deterministic PDF 1.7 bytes from pre-compressed page streams
     let pdf_bytes = try {
         write_pdf_compressed(
             meta,
@@ -180,6 +177,399 @@ priv fn render_html_impl(
         }
     }
 
+    RenderResult {
+        pdf_bytes: move pdf_bytes
+        page_count
+        warnings: move warnings
+    }
+}
+
+// ============================================================================
+// O(1)-Memory Incremental Streaming HTML -> PDF Renderer (`StreamingRenderer`)
+// Pure Blood (caps: [], zero unsafe). Works identically in Native CLI (64 KiB
+// Fs.read_some_max / Fs.write_all) and Wasm (64 KiB slice feed) for exact
+// CLI === Wasm SHA-256 parity across 51p, 101p, and 1,001p documents!
+// ============================================================================
+
+pub struct StreamingRenderer {
+    priv options: RenderOptions
+    priv fonts: FontRegistry
+    priv register_option_fonts: bool
+    priv parser: StreamingHtmlParser
+    priv css: Option<CssStyleSession>
+    priv sess: Option<StreamingPaginatorSession>
+    priv images: Vec<DecodedImage>
+    priv meta: DocumentMeta
+    priv warnings: Vec<str>
+    priv content_w: f64
+    priv content_h: f64
+    priv last_mark: HtmlBatchMark
+    priv tbody_id: u32
+    priv prev_row_bot: Vec<BorderSide>
+    priv active: bool
+    priv fallback_bytes: Vec<u8>
+    priv fallback_page_count: u32
+    priv finish_stage: u8
+}
+
+priv fn streaming_renderer_new_impl(move options: RenderOptions, register_option_fonts: bool) -> StreamingRenderer {
+    StreamingRenderer {
+        options: move options
+        fonts: FontRegistry.new()
+        register_option_fonts
+        parser: StreamingHtmlParser.new()
+        css: .None
+        sess: .None
+        images: []
+        meta: DocumentMeta.default()
+        warnings: []
+        content_w: 0.0
+        content_h: 0.0
+        last_mark: HtmlBatchMark { nodes_len: 0u64, attrs_len: 0u64, text_len: 0u64, container_id: DOM_NONE }
+        tbody_id: DOM_NONE
+        prev_row_bot: []
+        active: false
+        fallback_bytes: []
+        fallback_page_count: 0u32
+        finish_stage: 0u8
+    }
+}
+
+pub fn StreamingRenderer.new(move options: RenderOptions) -> StreamingRenderer {
+    streaming_renderer_new_impl(move options, true)
+}
+
+pub fn StreamingRenderer.new_external_fonts(move options: RenderOptions) -> StreamingRenderer {
+    streaming_renderer_new_impl(move options, false)
+}
+
+priv fn sr_process_batch(
+    mut r: StreamingRenderer,
+    container_id: u32,
+    batch_node_start: u32,
+    base_elem_index: u32,
+    mark: HtmlBatchMark,
+    mut fonts: FontRegistry,
+) -> () {
+    if !r.active {
+        let dom = r.parser.take_dom_for_batch()
+        let (sheet, viewport_w, viewport_h, content_w, content_h) = parse_and_resolve_sheets(mut dom, mut r.options)
+        register_doc_fonts(mut r.options, mut sheet, mut fonts, r.register_option_fonts, mut r.warnings)
+        r.meta = build_doc_meta(dom, r.options)
+        r.content_w = content_w
+        r.content_h = content_h
+
+        let css = CssStyleSession.new(sheet, viewport_w, viewport_h)
+        css.style_initial(dom)
+        sheet.rules = []
+
+        let styled = StyledTree {
+            pool: std.mem.replace(mut css.pool, StylePool.new())
+            node_style: std.mem.take(mut css.node_style)
+            before_styles: std.mem.replace(mut css.before_styles, Map.new<u32, u32>())
+            after_styles: std.mem.replace(mut css.after_styles, Map.new<u32, u32>())
+        }
+        let layout_out = layout_document_with_pages_streaming(
+            move dom,
+            move styled,
+            mut fonts,
+            content_w,
+            content_h,
+            viewport_w,
+            viewport_h,
+            sheet,
+            r.options,
+        )
+        for w in move layout_out.warnings {
+            r.warnings.push(move w)
+        }
+        if move layout_out.lazy_ctx is .Some(lazy) {
+            r.prev_row_bot = lazy_table_prepare_streaming_batch0(mut lazy, 0u64, layout_out.style_pool)
+            let imgs = move layout_out.images
+            if StreamingPaginatorSession.begin(
+                move layout_out.root,
+                move layout_out.fixed_boxes,
+                move layout_out.style_pool,
+                move layout_out.edge_pool,
+                move layout_out.run_pool,
+                move layout_out.extras,
+                move lazy,
+                sheet,
+                r.options,
+                mut fonts,
+                mut imgs,
+            ) is .Some(sess) {
+                if sess.take_lazy_dom_and_styles() is .Some((dom_back, ns_back, bs_back, af_back)) {
+                    r.parser.return_dom_and_rewind(move dom_back, mark)
+                    css.node_style = move ns_back
+                    css.before_styles = move bs_back
+                    css.after_styles = move af_back
+                    css.rewind(mark.nodes_len)
+                }
+                r.css = .Some(move css)
+                r.sess = .Some(move sess)
+                r.images = move imgs
+                r.last_mark = mark
+                r.tbody_id = container_id
+                r.active = true
+            }
+        }
+        return
+    }
+
+    // Batch 1..K: style only newly parsed 128 rows, lay out & paginate straight to StreamingPdfWriter, rewind!
+    let dom = r.parser.take_dom_for_batch()
+    if std.mem.take(mut r.css) is .Some(css) {
+        if std.mem.take(mut r.sess) is .Some(sess) {
+            sess.style_batch(mut css, dom, container_id, batch_node_start, base_elem_index)
+            let ns = std.mem.take(mut css.node_style)
+            let bs = std.mem.replace(mut css.before_styles, Map.new<u32, u32>())
+            let af = std.mem.replace(mut css.after_styles, Map.new<u32, u32>())
+            let prev_b = std.mem.take(mut r.prev_row_bot)
+            let empty_next: Vec<BorderSide> = []
+            r.prev_row_bot = sess.load_batch(
+                move dom,
+                move ns,
+                move bs,
+                move af,
+                container_id,
+                move prev_b,
+                move empty_next,
+                false,
+            )
+            sess.stream_loaded_rows(mut fonts, mut r.images)
+            if sess.take_lazy_dom_and_styles() is .Some((dom_back, ns_back, bs_back, af_back)) {
+                r.parser.return_dom_and_rewind(move dom_back, mark)
+                css.node_style = move ns_back
+                css.before_styles = move bs_back
+                css.after_styles = move af_back
+                css.rewind(mark.nodes_len)
+            }
+            r.sess = .Some(move sess)
+        }
+        r.css = .Some(move css)
+    }
+    r.last_mark = mark
+}
+
+pub fn StreamingRenderer.push_html_chunk_with_fonts(
+    mut r: StreamingRenderer,
+    chunk: [u8],
+    mut fonts: FontRegistry,
+) -> () {
+    if chunk.is_empty() || r.finish_stage != 0u8 {
+        return
+    }
+    r.parser.feed_bytes(chunk)
+    while true {
+        match r.parser.step(false) {
+            HtmlFeedStep.NeedMore | HtmlFeedStep.Done => break
+            HtmlFeedStep.BatchReady { container_id, batch_node_start, base_elem_index, is_table_rows, mark } => {
+                if is_table_rows {
+                    sr_process_batch(mut r, container_id, batch_node_start, base_elem_index, mark, mut fonts)
+                }
+            }
+        }
+    }
+}
+
+pub fn StreamingRenderer.push_html_chunk(mut r: StreamingRenderer, chunk: [u8]) -> () {
+    let fonts = std.mem.replace(mut r.fonts, FontRegistry.new())
+    r.push_html_chunk_with_fonts(chunk, mut fonts)
+    r.fonts = move fonts
+}
+
+// Advances finalization in bounded <= 64 KiB output chunks. Returns `true` while more steps remain.
+pub fn StreamingRenderer.finish_step_with_fonts(mut r: StreamingRenderer, mut fonts: FontRegistry) -> bool {
+    if r.finish_stage >= 3u8 {
+        return false
+    }
+    if r.finish_stage == 0u8 {
+        while true {
+            match r.parser.step(true) {
+                HtmlFeedStep.Done => break
+                HtmlFeedStep.NeedMore => break
+                HtmlFeedStep.BatchReady { container_id, batch_node_start, base_elem_index, is_table_rows, mark } => {
+                    if is_table_rows {
+                        sr_process_batch(mut r, container_id, batch_node_start, base_elem_index, mark, mut fonts)
+                    }
+                }
+            }
+        }
+        if !r.active {
+            let dom = r.parser.finish_dom()
+            let opts = std.mem.replace(mut r.options, RenderOptions.default())
+            let res = render_dom_impl(move dom, move opts, mut fonts, r.register_option_fonts)
+            r.fallback_bytes = move res.pdf_bytes
+            r.fallback_page_count = res.page_count
+            for w in move res.warnings {
+                r.warnings.push(move w)
+            }
+            r.finish_stage = 3u8
+            return false
+        }
+
+        let dom = r.parser.finish_dom()
+        let min_nid = r.last_mark.nodes_len.to_u32()
+        let row_off = r.parser.streamed_row_offset()
+        if std.mem.take(mut r.css) is .Some(css) {
+            if std.mem.take(mut r.sess) is .Some(sess) {
+                sess.style_trailing(mut css, dom, min_nid, r.tbody_id, row_off)
+                let ns = std.mem.take(mut css.node_style)
+                let bs = std.mem.replace(mut css.before_styles, Map.new<u32, u32>())
+                let af = std.mem.replace(mut css.after_styles, Map.new<u32, u32>())
+                let prev_b = std.mem.take(mut r.prev_row_bot)
+                let empty_next: Vec<BorderSide> = []
+                let _ = sess.load_batch(
+                    move dom,
+                    move ns,
+                    move bs,
+                    move af,
+                    r.tbody_id,
+                    move prev_b,
+                    move empty_next,
+                    true,
+                )
+                let (extra_footers, trailing_body, _) = sess.layout_eof_tail(
+                    r.tbody_id,
+                    min_nid,
+                    r.content_w,
+                    r.content_h,
+                    mut r.images,
+                    mut fonts,
+                )
+                sess.stream_loaded_rows(mut fonts, mut r.images)
+                sess.close_table_and_body(move extra_footers, move trailing_body, mut fonts, mut r.images)
+                r.sess = .Some(move sess)
+            }
+        }
+        r.prev_row_bot = []
+        r.finish_stage = 1u8
+        return true
+    }
+
+    if r.finish_stage == 1u8 {
+        let more_ov = false
+        if std.mem.take(mut r.sess) is .Some(sess) {
+            more_ov = sess.step_overlays(mut fonts, r.meta.title, 64u64)
+            r.sess = .Some(move sess)
+        }
+        if !more_ov {
+            r.finish_stage = 2u8
+        }
+        return true
+    }
+
+    // finish_stage == 2u8: finalize fonts, drop raw TTFs on CLI owned path, emit trailer + xref + %%EOF
+    let font_resources = fonts.finalize_resources()
+    if r.register_option_fonts {
+        fonts = FontRegistry.new()
+    }
+    if std.mem.take(mut r.sess) is .Some(sess) {
+        sess.finish_trailer(r.meta, font_resources.view_of(), r.images.view_of())
+        r.sess = .Some(move sess)
+    }
+    r.images = []
+    r.finish_stage = 3u8
+    false
+}
+
+pub fn StreamingRenderer.finish_step(mut r: StreamingRenderer) -> bool {
+    let fonts = std.mem.replace(mut r.fonts, FontRegistry.new())
+    let more = r.finish_step_with_fonts(mut fonts)
+    r.fonts = move fonts
+    more
+}
+
+pub fn StreamingRenderer.take_output_chunk(mut r: StreamingRenderer) -> Vec<u8> {
+    if r.active {
+        if std.mem.take(mut r.sess) is .Some(sess) {
+            let out = sess.take_output_chunk()
+            r.sess = .Some(move sess)
+            out
+        } else {
+            []
+        }
+    } else {
+        std.mem.take(mut r.fallback_bytes)
+    }
+}
+
+pub fn StreamingRenderer.output_len(r: StreamingRenderer) -> u64 {
+    if r.active {
+        if r.sess is .Some(sess) { sess.output_len() } else { 0u64 }
+    } else {
+        r.fallback_bytes.len()
+    }
+}
+
+pub fn StreamingRenderer.clear_output(mut r: StreamingRenderer) -> () {
+    if r.active {
+        if std.mem.take(mut r.sess) is .Some(sess) {
+            sess.clear_output()
+            r.sess = .Some(move sess)
+        }
+    } else {
+        r.fallback_bytes = []
+    }
+}
+
+pub fn StreamingRenderer.page_count(r: StreamingRenderer) -> u32 {
+    if r.active {
+        if r.sess is .Some(sess) { sess.page_count() } else { 0u32 }
+    } else {
+        r.fallback_page_count
+    }
+}
+
+pub fn StreamingRenderer.warnings(r: StreamingRenderer) -> [str] {
+    r.warnings.view_of()
+}
+
+priv fn render_html_impl(
+    move html: str,
+    move options: RenderOptions,
+    mut fonts: FontRegistry,
+    register_option_fonts: bool,
+) -> RenderResult {
+    // Unified streaming pipeline: guarantees 100% bit-for-bit CLI === Wasm SHA-256
+    // on ALL documents (51p, 101p, 1,001p, and all small docs)!
+    let r = streaming_renderer_new_impl(move options, register_option_fonts)
+    let out = std.bytes.Bytes.new()
+    let n = html.len()
+    let pos: u64 = 0
+    while pos < n {
+        let end = std.num.min(n, pos + 65536u64)
+        while end < n && (html.byte(end) & 0xC0u8) == 0x80u8 {
+            end = end + 1u64
+        }
+        let sub: view str = html[pos..end]
+        let chunk = std.bytes.of_str(sub)
+        r.push_html_chunk_with_fonts(chunk.view_of(), mut fonts)
+        if r.output_len() > 0u64 {
+            let c = r.take_output_chunk()
+            out.push_bytes(c.view_of())
+        }
+        pos = end
+    }
+    html = ""
+    while r.finish_step_with_fonts(mut fonts) {
+        if r.output_len() > 0u64 {
+            let c = r.take_output_chunk()
+            out.push_bytes(c.view_of())
+        }
+    }
+    let pdf_bytes = if !r.active && out.is_empty() {
+        std.mem.take(mut r.fallback_bytes)
+    } else {
+        if r.output_len() > 0u64 {
+            let c = r.take_output_chunk()
+            out.push_bytes(c.view_of())
+        }
+        std.bytes.Bytes.into_vec(move out)
+    }
+    let page_count = r.page_count()
+    let warnings = std.mem.take(mut r.warnings)
     RenderResult {
         pdf_bytes: move pdf_bytes
         page_count

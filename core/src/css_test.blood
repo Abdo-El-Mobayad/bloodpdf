@@ -1768,3 +1768,84 @@ test "html dir rtl and ltr attribute inheritance and css override" {
     assert st.style_of(css_find_id(dom, "s_ltr")).direction == Direction.Ltr
     assert st.style_of(css_find_id(dom, "d_css")).direction == Direction.Ltr
 }
+
+test "css style session incremental tbody batching matches full compute_styles nth-child" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("<!doctype html><html><head><style>")
+    b.push_str("table { border-collapse: collapse; } ")
+    b.push_str("tbody tr:nth-child(even) { background-color: #f8fafc; } ")
+    b.push_str("tbody tr:nth-child(odd) { background-color: #ffffff; } ")
+    b.push_str("td.num { text-align: right; color: #0f172a; }")
+    b.push_str("</style></head><body><table><tbody>")
+    for r in 1..261 {
+        b.push_str("<tr><td>Row ")
+        b.push_u64(r)
+        b.push_str("</td><td class=\"num\">100</td></tr>")
+    }
+    b.push_str("</tbody></table></body></html>")
+    let raw = b.into_vec()
+
+    let p = StreamingHtmlParser.new()
+    p.feed_bytes(raw.view_of())
+
+    let sess = CssStyleSession.new(parse_stylesheet(""), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let initialized = false
+    let checked_rows: u32 = 0
+    loop {
+        match p.step(true) {
+            HtmlFeedStep.NeedMore => break
+            HtmlFeedStep.BatchReady { container_id, batch_node_start, base_elem_index, mark, .. } => {
+                let dom = p.take_dom_for_batch()
+                if !initialized {
+                    let sh = parse_stylesheet(dom.styles[0])
+                    sess = CssStyleSession.new(sh, PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+                    assert sess.can_stream_children()
+                    sess.style_initial(dom)
+                    initialized = true
+                } else {
+                    sess.style_batch(dom, container_id, batch_node_start, base_elem_index)
+                }
+                let cid = dom.first_child(container_id)
+                let local_i: u32 = 0
+                while cid != DOM_NONE {
+                    let global_1based = base_elem_index + local_i + 1
+                    let tr_s = sess.style_of(cid)
+                    let expected_bg = if (global_1based % 2) == 0 {
+                        Color.rgb(248, 250, 252)
+                    } else {
+                        Color.rgb(255, 255, 255)
+                    }
+                    assert tr_s.background_color == expected_bg
+                    checked_rows += 1
+                    local_i += 1
+                    cid = dom.next_sibling(cid)
+                }
+                sess.rewind(mark.nodes_len)
+                p.return_dom_and_rewind(move dom, mark)
+            }
+            HtmlFeedStep.Done => {
+                let tid = p.last_tbody_id()
+                let base_off = p.streamed_row_offset()
+                let dom = p.finish_dom()
+                sess.style_batch(dom, tid, 0u32, base_off)
+                let cid = dom.first_child(tid)
+                let local_i: u32 = 0
+                while cid != DOM_NONE {
+                    let global_1based = base_off + local_i + 1
+                    let tr_s = sess.style_of(cid)
+                    let expected_bg = if (global_1based % 2) == 0 {
+                        Color.rgb(248, 250, 252)
+                    } else {
+                        Color.rgb(255, 255, 255)
+                    }
+                    assert tr_s.background_color == expected_bg
+                    checked_rows += 1
+                    local_i += 1
+                    cid = dom.next_sibling(cid)
+                }
+                break
+            }
+        }
+    }
+    assert checked_rows == 260u32
+}

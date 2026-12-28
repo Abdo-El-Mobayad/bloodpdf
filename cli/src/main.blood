@@ -85,32 +85,6 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             return 2
         }
 
-        // Read HTML input (zero-copy Vec<u8> -> str via Bytes.into_str_lossy)
-        let html_str = if opts.use_stdin {
-            let raw = try {
-                std.sys.Stdio.read_all_bytes(64 * 1024 * 1024)?
-            } catch {
-                std.sys.IoError { .. } => {
-                    std.sys.Stdio.eprintln("bloodpdf: error: failed to read HTML from stdin")
-                    return 1
-                }
-            }
-            raw.into_str_lossy()
-        } else {
-            let .Some(in_path) = opts.input_path else {
-                return 2
-            }
-            let raw = try {
-                std.sys.Fs.read(in_path)?
-            } catch {
-                std.sys.IoError { path, .. } => {
-                    std.sys.Stdio.eprintln("bloodpdf: error: failed to read input '$path'")
-                    return 1
-                }
-            }
-            std.bytes.Bytes.from_vec(move raw).into_str_lossy()
-        }
-
         // Read optional external CSS files (scoped so raw css_buf converts in-place)
         let extra_css = if opts.css_paths.is_empty() {
             ""
@@ -156,7 +130,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             })
         }
 
-        // Assemble RenderOptions (moving HTML, CSS, and font buffers into render)
+        // Assemble RenderOptions (moving CSS and font buffers into streaming renderer)
         let render_opts = bloodpdf.RenderOptions.default()
         render_opts.page_width = opts.page_width
         render_opts.page_height = opts.page_height
@@ -168,29 +142,28 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         if opts.margin_bottom is .Some(v) { render_opts.margin_bottom = v }
         if opts.margin_left is .Some(v) { render_opts.margin_left = v }
 
+        let pdf_to_stdout = out_path == "-"
         let t0 = std.sys.Clock.now()
-        let result = bloodpdf.render_html_to_pdf_owned(move html_str, move render_opts)
+        let stream_res = stream_render_cli(
+            opts.use_stdin,
+            opts.input_path,
+            pdf_to_stdout,
+            out_path,
+            move render_opts,
+        )
         let elapsed_ns: u64 = std.sys.Clock.now() - t0
 
-        let pdf_len = result.pdf_bytes.len()
-        if pdf_len == 0 {
-            std.sys.Stdio.eprintln("bloodpdf: error: render produced empty PDF output")
-            return 1
+        let (pdf_len, page_count) = match stream_res {
+            .Ok(pair) => pair
+            .Err(msg) => {
+                std.sys.Stdio.eprintln("bloodpdf: error: $msg")
+                return 1
+            }
         }
 
-        // Write PDF output to file or stdout (`-`)
-        let pdf_to_stdout = out_path == "-"
-        if pdf_to_stdout {
-            std.sys.Stdio.write_out(result.pdf_bytes.view_of())?
-        } else {
-            try {
-                std.sys.Fs.write(out_path, result.pdf_bytes)?
-            } catch {
-                std.sys.IoError { path, .. } => {
-                    std.sys.Stdio.eprintln("bloodpdf: error: failed to write output '$path'")
-                    return 1
-                }
-            }
+        if pdf_len == 0u64 {
+            std.sys.Stdio.eprintln("bloodpdf: error: render produced empty PDF output")
+            return 1
         }
 
         // Emit JSON telemetry cleanly (to stdout normally, or stderr when PDF was written to stdout)
@@ -201,7 +174,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             out.push_str("{\"bytes\":")
             out.push_u64(pdf_len)
             out.push_str(",\"pages\":")
-            out.push_u64(result.page_count.to_u64())
+            out.push_u64(page_count.to_u64())
             out.push_str(",\"render_ms\":")
             out.push_u64(ms_whole)
             out.push_byte('.')
@@ -219,6 +192,159 @@ pub fn main() -> u8 fails { std.sys.IoError } {
 
         0
     }
+}
+
+priv fn close_opt_fd(move opt_fd: Option<std.os.Fd>) -> Result<(), str> needs { std.sys.Fs } {
+    match move opt_fd {
+        .Some(fd) => {
+            try {
+                std.sys.Fs.close(move fd)?
+                .Ok(())
+            } catch {
+                std.sys.IoError { path, .. } => .Err("failed to close '$path'")
+            }
+        }
+        .None => .Ok(())
+    }
+}
+
+priv fn write_output_chunk(out_fd: Option<std.os.Fd>, bytes: [u8]) -> Result<(), str> needs { std.sys.Fs, std.sys.Stdio } {
+    if bytes.is_empty() {
+        return .Ok(())
+    }
+    if out_fd is .Some(ofd) {
+        try {
+            std.sys.Fs.write_all(ofd, bytes)?
+            .Ok(())
+        } catch {
+            std.sys.IoError { path, .. } => .Err("failed to write output '$path'")
+        }
+    } else {
+        try {
+            std.sys.Stdio.write_out(bytes)?
+            .Ok(())
+        } catch {
+            std.sys.IoError { .. } => .Err("failed to write PDF to stdout")
+        }
+    }
+}
+
+priv fn stream_render_cli(
+    use_stdin: bool,
+    input_path: Option<str>,
+    pdf_to_stdout: bool,
+    out_path: str,
+    move render_opts: bloodpdf.RenderOptions,
+) -> Result<(u64, u32), str> needs { std.sys.Fs, std.sys.Stdio } {
+    // Open input first so missing input fails cleanly before creating output file.
+    let in_fd: Option<std.os.Fd> = if use_stdin {
+        .None
+    } else {
+        let .Some(in_path) = input_path else {
+            return .Err("missing input path")
+        }
+        let open_in: Result<std.os.Fd, str> = try {
+            .Ok(std.sys.Fs.open(in_path, std.sys.OpenHow.Read)?)
+        } catch {
+            std.sys.IoError { path, .. } => .Err("failed to read input '$path'")
+        }
+        match move open_in {
+            .Ok(fd) => .Some(move fd)
+            .Err(msg) => return .Err(msg)
+        }
+    }
+
+    let out_fd: Option<std.os.Fd> = if pdf_to_stdout {
+        .None
+    } else {
+        let open_out: Result<std.os.Fd, str> = try {
+            .Ok(std.sys.Fs.open(out_path, std.sys.OpenHow.Truncate)?)
+        } catch {
+            std.sys.IoError { path, .. } => .Err("failed to write output '$path'")
+        }
+        match move open_out {
+            .Ok(fd) => .Some(move fd)
+            .Err(msg) => {
+                let _ = close_opt_fd(move in_fd)
+                return .Err(msg)
+            }
+        }
+    }
+
+    let renderer = bloodpdf.StreamingRenderer.new(move render_opts)
+    let pdf_len: u64 = 0u64
+    let err_msg = ""
+
+    {
+        let in_buf = std.bytes.Bytes.with_capacity(65536u64)
+        while err_msg.is_empty() {
+            in_buf.clear()
+            let n: u64 = if in_fd is .Some(ifd) {
+                try {
+                    std.sys.Fs.read_some_max(ifd, mut in_buf, 65536u64)?
+                } catch {
+                    std.sys.IoError { path, .. } => {
+                        err_msg = "failed to read input '$path'"
+                        0u64
+                    }
+                }
+            } else {
+                try {
+                    std.sys.Stdio.read_in_max(mut in_buf, 65536u64)?
+                } catch {
+                    std.sys.IoError { .. } => {
+                        err_msg = "failed to read HTML from stdin"
+                        0u64
+                    }
+                }
+            }
+            if !err_msg.is_empty() || n == 0u64 {
+                break
+            }
+            renderer.push_html_chunk(in_buf.view_of())
+            if renderer.output_len() >= 65536u64 {
+                let chunk = renderer.take_output_chunk()
+                pdf_len += chunk.len()
+                if write_output_chunk(out_fd, chunk.view_of()) is .Err(m) {
+                    err_msg = m
+                    break
+                }
+            }
+        }
+    }
+
+    let _ = close_opt_fd(move in_fd)
+
+    if err_msg.is_empty() {
+        while renderer.finish_step() {
+            if renderer.output_len() > 0u64 {
+                let chunk = renderer.take_output_chunk()
+                pdf_len += chunk.len()
+                if write_output_chunk(out_fd, chunk.view_of()) is .Err(m) {
+                    err_msg = m
+                    break
+                }
+            }
+        }
+    }
+
+    if err_msg.is_empty() && renderer.output_len() > 0u64 {
+        let chunk = renderer.take_output_chunk()
+        pdf_len += chunk.len()
+        if write_output_chunk(out_fd, chunk.view_of()) is .Err(m) {
+            err_msg = m
+        }
+    }
+
+    let close_res = close_opt_fd(move out_fd)
+    if !err_msg.is_empty() {
+        return .Err(err_msg)
+    }
+    if close_res is .Err(m) {
+        return .Err(m)
+    }
+
+    .Ok((pdf_len, renderer.page_count()))
 }
 
 priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {

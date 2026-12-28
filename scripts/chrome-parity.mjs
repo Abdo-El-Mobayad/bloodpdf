@@ -6,8 +6,10 @@
  * Zero external npm dependencies — uses only Node.js built-ins (native WebSocket,
  * fetch, zlib, child_process), local Headless Chrome via CDP, and `pdftoppm`.
  *
- * Corpus (4 groups, 23 cases):
- *   1. All 6 `web/presets.js` presets (invoice, report, resume, ticket, spec, stress50)
+ * Corpus (4 groups, 30 cases):
+ *   1. All 13 `web/presets.js` presets (invoice, report, showcase, catalog,
+ *      telemetry, resume, spec, ticket, multilingual, stress50, stress100,
+ *      rtl-arabic, world-scripts)
  *   2. The 4 real-world QA fixtures (01-turkish-efatura, 02-multipage-contract,
  *      03-financial-ledger, 04-receipt-shipping) when present
  *   3. The 3 rich QA reports (report-a-annual-all-elements, report-b-image-catalog,
@@ -64,6 +66,69 @@ const FONT_SPECS = [
   { file: 'IBMPlexSans-Italic.ttf', family: 'IBM Plex Sans', weight: 400, style: 'italic' },
   { file: 'IBMPlexMono-Regular.ttf', family: 'IBM Plex Mono', weight: 400, style: 'normal' },
   { file: 'IBMPlexMono-Bold.ttf', family: 'IBM Plex Mono', weight: 700, style: 'normal' },
+  {
+    file: 'NotoSansArabic-Regular.ttf',
+    family: 'Noto Sans Arabic',
+    weight: 400,
+    style: 'normal',
+    monoFallbackRange: 'U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF',
+  },
+  {
+    file: 'NotoSansArabic-Bold.ttf',
+    family: 'Noto Sans Arabic',
+    weight: 700,
+    style: 'normal',
+    monoFallbackRange: 'U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF',
+  },
+  {
+    file: 'NotoSansHebrew-Regular.ttf',
+    family: 'Noto Sans Hebrew',
+    weight: 400,
+    style: 'normal',
+    monoFallbackRange: 'U+0590-05FF, U+FB1D-FB4F',
+  },
+  {
+    file: 'NotoSansHebrew-Bold.ttf',
+    family: 'Noto Sans Hebrew',
+    weight: 700,
+    style: 'normal',
+    monoFallbackRange: 'U+0590-05FF, U+FB1D-FB4F',
+  },
+  {
+    file: 'NotoSansDevanagari-Regular.ttf',
+    family: 'Noto Sans Devanagari',
+    weight: 400,
+    style: 'normal',
+    monoFallbackRange: 'U+0900-097F, U+A8E0-A8FF',
+  },
+  {
+    file: 'NotoSansThai-Regular.ttf',
+    family: 'Noto Sans Thai',
+    weight: 400,
+    style: 'normal',
+    monoFallbackRange: 'U+0E00-0E7F',
+  },
+  {
+    file: 'NotoSansGeorgian-Regular.ttf',
+    family: 'Noto Sans Georgian',
+    weight: 400,
+    style: 'normal',
+    monoFallbackRange: 'U+10A0-10FF, U+1C90-1CBF, U+2D00-2D2F',
+  },
+  {
+    file: 'NotoSansArmenian-Regular.ttf',
+    family: 'Noto Sans Armenian',
+    weight: 400,
+    style: 'normal',
+    monoFallbackRange: 'U+0530-058F, U+FB13-FB17',
+  },
+  {
+    file: 'NotoSansCJK-Subset.ttf',
+    family: 'Noto Sans CJK Subset',
+    weight: 400,
+    style: 'normal',
+    monoFallbackRange: 'U+3000-30FF, U+3130-318F, U+3400-4DBF, U+4E00-9FFF, U+AC00-D7AF, U+F900-FAFF, U+FF01-FF60',
+  },
 ];
 
 // Embedded 64x64 colorful gradient baseline JPEG (1,369 bytes, zero runtime deps)
@@ -836,11 +901,14 @@ class ChromeCdpSession {
 
 const latin1 = new TextDecoder('latin1');
 
+const BUNDLED_BASEFONT_RE =
+  /^(?:[A-Z]{6}\+)?(?:IBMPlex(?:Sans|Mono)|NotoSans(?:Arabic|Hebrew|Devanagari|Thai|Georgian|Armenian|CJK))/i;
+
 function extractChromeOsFallbackFonts(pdfBytes) {
   const txt = latin1.decode(pdfBytes);
   const matches = txt.match(/\/BaseFont\s*\/[^\s/\[\]<>()]+/g) || [];
   const unique = [...new Set(matches.map((m) => m.replace(/^\/BaseFont\s*\//, '')))];
-  return unique.filter((name) => !/IBMPlex/i.test(name));
+  return unique.filter((name) => !BUNDLED_BASEFONT_RE.test(name));
 }
 
 function countPdfPages(pdfBytes) {
@@ -943,15 +1011,28 @@ function loadBundledFonts() {
   });
 
   const cssRules = fonts
-    .map(
-      (f) => `@font-face {
+    .flatMap((f) => {
+      const rules = [
+        `@font-face {
   font-family: "${f.family}";
   src: url("data:font/ttf;base64,${f.base64}") format("truetype");
   font-weight: ${f.weight};
   font-style: ${f.style};
   font-display: block;
-}`
-    )
+}`,
+      ];
+      if (f.monoFallbackRange) {
+        rules.push(`@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("data:font/ttf;base64,${f.base64}") format("truetype");
+  font-weight: ${f.weight};
+  font-style: ${f.style};
+  unicode-range: ${f.monoFallbackRange};
+  font-display: block;
+}`);
+      }
+      return rules;
+    })
     .join('\n');
 
   const uaLayer = `@layer _bloodpdf_parity_ua {
@@ -2044,7 +2125,7 @@ async function buildCorpus() {
   const { PRESETS } = await import(PRESETS_URL);
   const cases = [];
 
-  // Group 1: All 6 web/presets.js presets
+  // Group 1: All 13 web/presets.js presets (including rtl-arabic & world-scripts)
   for (const p of PRESETS) {
     cases.push({
       id: `preset-${p.id}`,

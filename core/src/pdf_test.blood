@@ -1703,3 +1703,44 @@ test "pdf actualtext utf16be span and gpos vertical mark Ts rise" {
     assert bytes_contains_ascii(bytes.view_of(), "3 Ts\n")
     assert bytes_contains_ascii(bytes.view_of(), "0 Ts\n")
 }
+
+test "streaming pdf writer flushes chunks incrementally with exact xref offsets and deferred overlays" {
+    let sw = StreamingPdfWriter.new(true)
+    let assembled = std.bytes.Bytes.new()
+    let body = zlib_compress(std.bytes.of_str("q 0 0 0 rg 10 10 100 20 re f Q\n").view_of())
+    let overlay = zlib_compress(std.bytes.of_str("q 0 0 0 rg 10 800 50 10 re f Q\n").view_of())
+
+    let empty_gs: Vec<(u16, u16)> = []
+    let ov_ids: Vec<u32> = []
+    for _ in 0..3u64 {
+        let (ov_id, _) = sw.write_streamed_page(
+            PAGE_A4_WIDTH,
+            PAGE_A4_HEIGHT,
+            body.view_of(),
+            empty_gs.view_of(),
+            StreamedPageFlags { compressed: true, reserve_overlay: true, reserve_annots: false },
+        )
+        ov_ids.push(ov_id)
+        // Drain incremental chunk into external sink and clear output buffer
+        assembled.push_bytes(sw.output_view())
+        sw.clear_output()
+    }
+    assert sw.page_count() == 3u32
+    for i in 0..ov_ids.len() {
+        sw.write_overlay_stream(ov_ids[i], overlay.view_of(), true)
+        assembled.push_bytes(sw.output_view())
+        sw.clear_output()
+    }
+    let empty_fonts: Vec<PdfFontResource> = []
+    let empty_imgs: Vec<DecodedImage> = []
+    let empty_outlines: Vec<OutlineEntry> = []
+    sw.write_trailer_and_eof(DocumentMeta.default(), empty_fonts.view_of(), empty_imgs.view_of(), empty_outlines.view_of())
+    assembled.push_bytes(sw.output_view())
+    sw.clear_output()
+
+    let final_bytes = std.bytes.Bytes.into_vec(move assembled)
+    let _ = verify_all_xref_offsets(final_bytes.view_of())
+    assert bytes_contains_ascii(final_bytes.view_of(), "/Count 3")
+    assert bytes_contains_ascii(final_bytes.view_of(), "/Resources 6 0 R")
+    assert bytes_contains_ascii(final_bytes.view_of(), "/Contents [")
+}

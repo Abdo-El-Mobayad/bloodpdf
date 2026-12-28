@@ -785,5 +785,61 @@ test "engine overflow-wrap break-word wraps 200-char unbroken URL onto multiple 
     assert bt_count >= 4u64
 }
 
+test "streaming renderer 300-row table produces bit-identical PDF across arbitrary chunk sizes" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("<!doctype html><html><head><style>")
+    b.push_str("@page { size: A4; margin: 15mm 12mm; @bottom-right { content: \"Page \" counter(page) \" of \" counter(pages); font-size: 7pt; } }")
+    b.push_str("body { margin: 0; font-family: Helvetica, sans-serif; font-size: 8pt; }")
+    b.push_str("table { width: 100%; border-collapse: collapse; }")
+    b.push_str("thead th { background: #1e293b; color: #fff; padding: 4pt; text-align: left; }")
+    b.push_str("tbody td { padding: 3pt 4pt; border-bottom: 0.5pt solid #e2e8f0; }")
+    b.push_str("tbody tr:nth-child(even) td { background: #f8fafc; }")
+    b.push_str("</style></head><body><div>Header Banner</div><table><thead><tr><th style=\"width:30%\">ID</th><th style=\"width:70%\">Desc</th></tr></thead><tbody>")
+    for i in 1..301u64 {
+        b.push_str("<tr><td>TX-")
+        b.push_u64(i)
+        b.push_str("</td><td>Ledger Row ")
+        b.push_u64(i)
+        b.push_str("</td></tr>")
+    }
+    b.push_str("</tbody></table><p>Trailing Summary Footer</p></body></html>")
+    let raw = std.bytes.Bytes.into_vec(move b)
+    let html = std.bytes.to_str(raw.view_of())?
+
+    // 1. Render via render_html_to_pdf (Wasm path)
+    let res_wasm = render_html_to_pdf(html, RenderOptions.default())
+    assert res_wasm.page_count >= 6u32
+
+    // 2. Render via StreamingRenderer fed in tiny 1,000-byte chunks (CLI streaming path!)
+    let sr = StreamingRenderer.new(RenderOptions.default())
+    let streamed = std.bytes.Bytes.new()
+    let pos: u64 = 0
+    while pos < raw.len() {
+        let end = std.num.min(raw.len(), pos + 1000u64)
+        sr.push_html_chunk(raw.view_of()[pos..end])
+        if sr.output_len() > 0u64 {
+            let c = sr.take_output_chunk()
+            streamed.push_bytes(c.view_of())
+        }
+        pos = end
+    }
+    while sr.finish_step() {
+        if sr.output_len() > 0u64 {
+            let c = sr.take_output_chunk()
+            streamed.push_bytes(c.view_of())
+        }
+    }
+    if sr.output_len() > 0u64 {
+        let c = sr.take_output_chunk()
+        streamed.push_bytes(c.view_of())
+    }
+    let pdf_cli = std.bytes.Bytes.into_vec(move streamed)
+
+    assert sr.page_count() == res_wasm.page_count
+    assert engine_test_bytes_equal(res_wasm.pdf_bytes.view_of(), pdf_cli.view_of())
+    assert engine_test_bytes_contains_ascii(pdf_cli.view_of(), "/Resources 6 0 R")
+    assert engine_test_bytes_contains_ascii(pdf_cli.view_of(), "%%EOF")
+}
+
 
 

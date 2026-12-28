@@ -135,40 +135,25 @@ pub fn std14_metrics(font: Standard14Font) -> FontMetrics {
     }
 }
 
+priv const WINANSI_80_9F: [u16; 32] = [
+    0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+    0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
+    0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178
+]
+
 pub fn std14_unicode_to_winansi(cp: u32) -> Option<u8> {
-    if cp >= 0x20 && cp <= 0x7E {
+    if (cp >= 0x20 && cp <= 0x7E) || (cp >= 0xA0 && cp <= 0xFF) {
         return .Some(cp.to_u8())
     }
-    if cp >= 0xA0 && cp <= 0xFF {
-        return .Some(cp.to_u8())
+    if cp > 0 && cp <= 0xFFFF {
+        let c16 = cp.to_u16()
+        for i in 0u64..32u64 {
+            if WINANSI_80_9F[i] == c16 {
+                return .Some((0x80 + i).to_u8())
+            }
+        }
     }
-    if cp == 0x20AC { return .Some(0x80) } // €
-    if cp == 0x201A { return .Some(0x82) } // ‚
-    if cp == 0x0192 { return .Some(0x83) } // ƒ
-    if cp == 0x201E { return .Some(0x84) } // „
-    if cp == 0x2026 { return .Some(0x85) } // …
-    if cp == 0x2020 { return .Some(0x86) } // †
-    if cp == 0x2021 { return .Some(0x87) } // ‡
-    if cp == 0x02C6 { return .Some(0x88) } // ˆ
-    if cp == 0x2030 { return .Some(0x89) } // ‰
-    if cp == 0x0160 { return .Some(0x8A) } // Š
-    if cp == 0x2039 { return .Some(0x8B) } // ‹
-    if cp == 0x0152 { return .Some(0x8C) } // Œ
-    if cp == 0x017D { return .Some(0x8E) } // Ž
-    if cp == 0x2018 { return .Some(0x91) } // ‘
-    if cp == 0x2019 { return .Some(0x92) } // ’
-    if cp == 0x201C { return .Some(0x93) } // “
-    if cp == 0x201D { return .Some(0x94) } // ”
-    if cp == 0x2022 { return .Some(0x95) } // •
-    if cp == 0x2013 { return .Some(0x96) } // –
-    if cp == 0x2014 { return .Some(0x97) } // —
-    if cp == 0x02DC { return .Some(0x98) } // ˜
-    if cp == 0x2122 { return .Some(0x99) } // ™
-    if cp == 0x0161 { return .Some(0x9A) } // š
-    if cp == 0x203A { return .Some(0x9B) } // ›
-    if cp == 0x0153 { return .Some(0x9C) } // œ
-    if cp == 0x017E { return .Some(0x9E) } // ž
-    if cp == 0x0178 { return .Some(0x9F) } // Ÿ
     .None
 }
 
@@ -994,45 +979,20 @@ priv fn font_parse_gpos_kern_refs(b: [u8], rec: TtfTableRecord) -> Vec<GposSubta
         return refs
     }
 
-    // Collect unique lookup indices referenced by any 'kern' feature
-    let kern_tag = font_tag(107, 101, 114, 110) // 'kern'
-    let kern_indices: Vec<u16> = []
-    let feat_count = font_u16_be(b, fl_off).to_u64()
-    if fl_off + 2 + feat_count * 6 <= end {
-        for fi in 0..feat_count {
-            let fro = fl_off + 2 + fi * 6
-            let tag = font_u32_be(b, fro)
-            if tag == kern_tag {
-                let fo = fl_off + font_u16_be(b, fro + 4).to_u64()
-                if fo + 4 <= end {
-                    let lc = font_u16_be(b, fo + 2).to_u64()
-                    if fo + 4 + lc * 2 <= end {
-                        for j in 0..lc {
-                            let lidx = font_u16_be(b, fo + 4 + j * 2)
-                            let exists = for existing in kern_indices {
-                                if existing == lidx { break true }
-                            } else { false }
-                            if !exists {
-                                kern_indices.push(lidx)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if kern_indices.is_empty() {
+    // Collect unique lookup indices referenced by any 'kern' feature (reusing shared collector)
+    let kern_tags: [u32; 1] = [font_tag(107, 101, 114, 110)] // 'kern'
+    let kern_lookups = font_collect_ot_lookups(b, fl_off, end, kern_tags)
+    if kern_lookups.is_empty() {
         return refs
     }
-    kern_indices.sort_by { a, c => a.cmp(c) }
 
     let total_lookups = font_u16_be(b, ll_off).to_u64()
     if ll_off + 2 + total_lookups * 2 > end {
         return refs
     }
 
-    for ki in 0..kern_indices.len() {
-        let lidx = kern_indices[ki].to_u64()
+    for ki in 0..kern_lookups.len() {
+        let lidx = kern_lookups[ki].0.to_u64()
         if lidx >= total_lookups {
             continue
         }
@@ -1217,32 +1177,9 @@ priv fn font_parse_gsub_liga(
         return entries
     }
 
-    let liga_tag = font_tag(108, 105, 103, 97) // 'liga'
-    let liga_indices: Vec<u16> = []
-    let feat_count = font_u16_be(b, fl_off).to_u64()
-    if fl_off + 2 + feat_count * 6 <= end {
-        for fi in 0..feat_count {
-            let fro = fl_off + 2 + fi * 6
-            if font_u32_be(b, fro) == liga_tag {
-                let fo = fl_off + font_u16_be(b, fro + 4).to_u64()
-                if fo + 4 <= end {
-                    let lc = font_u16_be(b, fo + 2).to_u64()
-                    if fo + 4 + lc * 2 <= end {
-                        for j in 0..lc {
-                            let lidx = font_u16_be(b, fo + 4 + j * 2)
-                            let exists = for ex in liga_indices {
-                                if ex == lidx { break true }
-                            } else { false }
-                            if !exists {
-                                liga_indices.push(lidx)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if liga_indices.is_empty() {
+    let liga_tags: [u32; 1] = [font_tag(108, 105, 103, 97)] // 'liga'
+    let liga_lookups = font_collect_ot_lookups(b, fl_off, end, liga_tags)
+    if liga_lookups.is_empty() {
         return entries
     }
 
@@ -1251,8 +1188,8 @@ priv fn font_parse_gsub_liga(
         return entries
     }
 
-    for ki in 0..liga_indices.len() {
-        let lidx = liga_indices[ki].to_u64()
+    for ki in 0..liga_lookups.len() {
+        let lidx = liga_lookups[ki].0.to_u64()
         if lidx >= total_lookups {
             continue
         }

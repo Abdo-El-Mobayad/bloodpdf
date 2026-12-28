@@ -156,332 +156,46 @@ priv fn html_fix_numeric_cp(cp: u32) -> u32 {
     }
 }
 
+const HTML_ENTITIES_PACKED: str = ";amp=26;AMP=26;lt=3c;LT=3c;gt=3e;GT=3e;quot=22;QUOT=22;apos=27;nbsp=a0;ensp=2002;emsp=2003;thinsp=2009;zwnj=200c;zwj=200d;shy=ad;ndash=2013;mdash=2014;hellip=2026;lsquo=2018;rsquo=2019;sbquo=201a;ldquo=201c;rdquo=201d;bdquo=201e;laquo=ab;raquo=bb;lsaquo=2039;rsaquo=203a;bull=2022;middot=b7;sect=a7;para=b6;dagger=2020;Dagger=2021;permil=2030;prime=2032;Prime=2033;iexcl=a1;iquest=bf;brvbar=a6;macr=af;acute=b4;cedil=b8;uml=a8;ordf=aa;ordm=ba;copy=a9;COPY=a9;reg=ae;REG=ae;trade=2122;TRADE=2122;euro=20ac;pound=a3;yen=a5;cent=a2;curren=a4;times=d7;divide=f7;plusmn=b1;minus=2212;deg=b0;micro=b5;frac14=bc;frac12=bd;frac34=be;sup1=b9;sup2=b2;sup3=b3;not=ac;ne=2260;le=2264;ge=2265;asymp=2248;approx=2248;equiv=2261;infin=221e;sum=2211;prod=220f;radic=221a;part=2202;int=222b;prop=221d;empty=2205;nabla=2207;isin=2208;notin=2209;ni=220b;cap=2229;cup=222a;sub=2282;sup=2283;sube=2286;supe=2287;oplus=2295;otimes=2297;perp=22a5;sdot=22c5;and=2227;or=2228;forall=2200;exist=2203;there4=2234;lowast=2217;ang=2220;sim=223c;cong=2245;larr=2190;uarr=2191;rarr=2192;darr=2193;harr=2194;crarr=21b5;lArr=21d0;uArr=21d1;rArr=21d2;dArr=21d3;hArr=21d4;check=2713;checkmark=2713;cross=2717;star=2606;starf=2605;spades=2660;clubs=2663;hearts=2665;diams=2666;loz=25ca;Agrave=c0;Aacute=c1;Acirc=c2;Atilde=c3;Auml=c4;Aring=c5;AElig=c6;Ccedil=c7;Egrave=c8;Eacute=c9;Ecirc=ca;Euml=cb;Igrave=cc;Iacute=cd;Icirc=ce;Iuml=cf;Ntilde=d1;Ograve=d2;Oacute=d3;Ocirc=d4;Otilde=d5;Ouml=d6;Oslash=d8;Ugrave=d9;Uacute=da;Ucirc=db;Uuml=dc;Yacute=dd;szlig=df;agrave=e0;aacute=e1;acirc=e2;atilde=e3;auml=e4;aring=e5;aelig=e6;ccedil=e7;egrave=e8;eacute=e9;ecirc=ea;euml=eb;igrave=ec;iacute=ed;icirc=ee;iuml=ef;ntilde=f1;ograve=f2;oacute=f3;ocirc=f4;otilde=f5;ouml=f6;oslash=f8;ugrave=f9;uacute=fa;ucirc=fb;uuml=fc;yacute=fd;yuml=ff;OElig=152;oelig=153;Scaron=160;scaron=161;Yuml=178;Gbreve=11e;gbreve=11f;Idot=130;inodot=131;imath=131;Scedil=15e;scedil=15f;Alpha=391;Beta=392;Gamma=393;Delta=394;Epsilon=395;Zeta=396;Eta=397;Theta=398;Iota=399;Kappa=39a;Lambda=39b;Mu=39c;Nu=39d;Xi=39e;Omicron=39f;Pi=3a0;Rho=3a1;Sigma=3a3;Tau=3a4;Upsilon=3a5;Phi=3a6;Chi=3a7;Psi=3a8;Omega=3a9;alpha=3b1;beta=3b2;gamma=3b3;delta=3b4;epsilon=3b5;zeta=3b6;eta=3b7;theta=3b8;iota=3b9;kappa=3ba;lambda=3bb;mu=3bc;nu=3bd;xi=3be;omicron=3bf;pi=3c0;rho=3c1;sigmaf=3c2;sigma=3c3;tau=3c4;upsilon=3c5;phi=3c6;chi=3c7;psi=3c8;omega=3c9;ETH=d0;eth=f0;THORN=de;thorn=fe;fnof=192;Ccaron=10c;ccaron=10d;Zcaron=17d;zcaron=17e;Lstrok=141;lstrok=142;Nacute=143;nacute=144;Sacute=15a;sacute=15b;Zacute=179;zacute=17a;Zdot=17b;zdot=17c;Aogon=104;aogon=105;Eogon=118;eogon=119;ZeroWidthSpace=200b;hairsp=200a;NoBreak=2060;hyphen=2010;dash=2010;horbar=2015;lira=20a4;won=20a9;rupee=20b9;ruble=20bd;alefsym=2135;aleph=2135;weierp=2118;image=2111;real=211c;lceil=2308;rceil=2309;lfloor=230a;rfloor=230b;lang=27e8;rang=27e9;ballot=2610;blacktriangleright=25b8;blacktriangledown=25be;sol=2f;bsol=5c;num=23;percnt=25;commat=40;dollar=24;equals=3d;plus=2b;colon=3a;semi=3b;excl=21;quest=3f;lpar=28;rpar=29;lsqb=5b;rsqb=5d;lcub=7b;rcub=7d;ast=2a;lowbar=5f;tilde=2dc;circ=2c6;vert=7c;"
+
 priv fn html_lookup_named_entity(name: str) -> Option<u32> {
-    match name {
-        // Core XML / HTML
-        "amp" | "AMP" => .Some(0x0026)
-        "lt" | "LT" => .Some(0x003C)
-        "gt" | "GT" => .Some(0x003E)
-        "quot" | "QUOT" => .Some(0x0022)
-        "apos" => .Some(0x0027)
-        "nbsp" => .Some(0x00A0)
-        "ensp" => .Some(0x2002)
-        "emsp" => .Some(0x2003)
-        "thinsp" => .Some(0x2009)
-        "zwnj" => .Some(0x200C)
-        "zwj" => .Some(0x200D)
-        "shy" => .Some(0x00AD)
-
-        // Dashes, quotes & punctuation
-        "ndash" => .Some(0x2013)
-        "mdash" => .Some(0x2014)
-        "hellip" => .Some(0x2026)
-        "lsquo" => .Some(0x2018)
-        "rsquo" => .Some(0x2019)
-        "sbquo" => .Some(0x201A)
-        "ldquo" => .Some(0x201C)
-        "rdquo" => .Some(0x201D)
-        "bdquo" => .Some(0x201E)
-        "laquo" => .Some(0x00AB)
-        "raquo" => .Some(0x00BB)
-        "lsaquo" => .Some(0x2039)
-        "rsaquo" => .Some(0x203A)
-        "bull" => .Some(0x2022)
-        "middot" => .Some(0x00B7)
-        "sect" => .Some(0x00A7)
-        "para" => .Some(0x00B6)
-        "dagger" => .Some(0x2020)
-        "Dagger" => .Some(0x2021)
-        "permil" => .Some(0x2030)
-        "prime" => .Some(0x2032)
-        "Prime" => .Some(0x2033)
-        "iexcl" => .Some(0x00A1)
-        "iquest" => .Some(0x00BF)
-        "brvbar" => .Some(0x00A6)
-        "macr" => .Some(0x00AF)
-        "acute" => .Some(0x00B4)
-        "cedil" => .Some(0x00B8)
-        "uml" => .Some(0x00A8)
-        "ordf" => .Some(0x00AA)
-        "ordm" => .Some(0x00BA)
-
-        // Legal & currency
-        "copy" | "COPY" => .Some(0x00A9)
-        "reg" | "REG" => .Some(0x00AE)
-        "trade" | "TRADE" => .Some(0x2122)
-        "euro" => .Some(0x20AC)
-        "pound" => .Some(0x00A3)
-        "yen" => .Some(0x00A5)
-        "cent" => .Some(0x00A2)
-        "curren" => .Some(0x00A4)
-
-        // Math & symbols
-        "times" => .Some(0x00D7)
-        "divide" => .Some(0x00F7)
-        "plusmn" => .Some(0x00B1)
-        "minus" => .Some(0x2212)
-        "deg" => .Some(0x00B0)
-        "micro" => .Some(0x00B5)
-        "frac14" => .Some(0x00BC)
-        "frac12" => .Some(0x00BD)
-        "frac34" => .Some(0x00BE)
-        "sup1" => .Some(0x00B9)
-        "sup2" => .Some(0x00B2)
-        "sup3" => .Some(0x00B3)
-        "not" => .Some(0x00AC)
-        "ne" => .Some(0x2260)
-        "le" => .Some(0x2264)
-        "ge" => .Some(0x2265)
-        "asymp" | "approx" => .Some(0x2248)
-        "equiv" => .Some(0x2261)
-        "infin" => .Some(0x221E)
-        "sum" => .Some(0x2211)
-        "prod" => .Some(0x220F)
-        "radic" => .Some(0x221A)
-        "part" => .Some(0x2202)
-        "int" => .Some(0x222B)
-        "prop" => .Some(0x221D)
-        "empty" => .Some(0x2205)
-        "nabla" => .Some(0x2207)
-        "isin" => .Some(0x2208)
-        "notin" => .Some(0x2209)
-        "ni" => .Some(0x220B)
-        "cap" => .Some(0x2229)
-        "cup" => .Some(0x222A)
-        "sub" => .Some(0x2282)
-        "sup" => .Some(0x2283)
-        "sube" => .Some(0x2286)
-        "supe" => .Some(0x2287)
-        "oplus" => .Some(0x2295)
-        "otimes" => .Some(0x2297)
-        "perp" => .Some(0x22A5)
-        "sdot" => .Some(0x22C5)
-        "and" => .Some(0x2227)
-        "or" => .Some(0x2228)
-        "forall" => .Some(0x2200)
-        "exist" => .Some(0x2203)
-        "there4" => .Some(0x2234)
-        "lowast" => .Some(0x2217)
-        "ang" => .Some(0x2220)
-        "sim" => .Some(0x223C)
-        "cong" => .Some(0x2245)
-
-        // Arrows & UI symbols
-        "larr" => .Some(0x2190)
-        "uarr" => .Some(0x2191)
-        "rarr" => .Some(0x2192)
-        "darr" => .Some(0x2193)
-        "harr" => .Some(0x2194)
-        "crarr" => .Some(0x21B5)
-        "lArr" => .Some(0x21D0)
-        "uArr" => .Some(0x21D1)
-        "rArr" => .Some(0x21D2)
-        "dArr" => .Some(0x21D3)
-        "hArr" => .Some(0x21D4)
-        "check" | "checkmark" => .Some(0x2713)
-        "cross" => .Some(0x2717)
-        "star" => .Some(0x2606)
-        "starf" => .Some(0x2605)
-        "spades" => .Some(0x2660)
-        "clubs" => .Some(0x2663)
-        "hearts" => .Some(0x2665)
-        "diams" => .Some(0x2666)
-        "loz" => .Some(0x25CA)
-
-        // Common Latin / Turkish / European letters
-        "Agrave" => .Some(0x00C0)
-        "Aacute" => .Some(0x00C1)
-        "Acirc" => .Some(0x00C2)
-        "Atilde" => .Some(0x00C3)
-        "Auml" => .Some(0x00C4)
-        "Aring" => .Some(0x00C5)
-        "AElig" => .Some(0x00C6)
-        "Ccedil" => .Some(0x00C7)
-        "Egrave" => .Some(0x00C8)
-        "Eacute" => .Some(0x00C9)
-        "Ecirc" => .Some(0x00CA)
-        "Euml" => .Some(0x00CB)
-        "Igrave" => .Some(0x00CC)
-        "Iacute" => .Some(0x00CD)
-        "Icirc" => .Some(0x00CE)
-        "Iuml" => .Some(0x00CF)
-        "Ntilde" => .Some(0x00D1)
-        "Ograve" => .Some(0x00D2)
-        "Oacute" => .Some(0x00D3)
-        "Ocirc" => .Some(0x00D4)
-        "Otilde" => .Some(0x00D5)
-        "Ouml" => .Some(0x00D6)
-        "Oslash" => .Some(0x00D8)
-        "Ugrave" => .Some(0x00D9)
-        "Uacute" => .Some(0x00DA)
-        "Ucirc" => .Some(0x00DB)
-        "Uuml" => .Some(0x00DC)
-        "Yacute" => .Some(0x00DD)
-        "szlig" => .Some(0x00DF)
-        "agrave" => .Some(0x00E0)
-        "aacute" => .Some(0x00E1)
-        "acirc" => .Some(0x00E2)
-        "atilde" => .Some(0x00E3)
-        "auml" => .Some(0x00E4)
-        "aring" => .Some(0x00E5)
-        "aelig" => .Some(0x00E6)
-        "ccedil" => .Some(0x00E7)
-        "egrave" => .Some(0x00E8)
-        "eacute" => .Some(0x00E9)
-        "ecirc" => .Some(0x00EA)
-        "euml" => .Some(0x00EB)
-        "igrave" => .Some(0x00EC)
-        "iacute" => .Some(0x00ED)
-        "icirc" => .Some(0x00EE)
-        "iuml" => .Some(0x00EF)
-        "ntilde" => .Some(0x00F1)
-        "ograve" => .Some(0x00F2)
-        "oacute" => .Some(0x00F3)
-        "ocirc" => .Some(0x00F4)
-        "otilde" => .Some(0x00F5)
-        "ouml" => .Some(0x00F6)
-        "oslash" => .Some(0x00F8)
-        "ugrave" => .Some(0x00F9)
-        "uacute" => .Some(0x00FA)
-        "ucirc" => .Some(0x00FB)
-        "uuml" => .Some(0x00FC)
-        "yacute" => .Some(0x00FD)
-        "yuml" => .Some(0x00FF)
-        "OElig" => .Some(0x0152)
-        "oelig" => .Some(0x0153)
-        "Scaron" => .Some(0x0160)
-        "scaron" => .Some(0x0161)
-        "Yuml" => .Some(0x0178)
-        "Gbreve" => .Some(0x011E)
-        "gbreve" => .Some(0x011F)
-        "Idot" => .Some(0x0130)
-        "inodot" | "imath" => .Some(0x0131)
-        "Scedil" => .Some(0x015E)
-        "scedil" => .Some(0x015F)
-
-        // Greek letters
-        "Alpha" => .Some(0x0391)
-        "Beta" => .Some(0x0392)
-        "Gamma" => .Some(0x0393)
-        "Delta" => .Some(0x0394)
-        "Epsilon" => .Some(0x0395)
-        "Zeta" => .Some(0x0396)
-        "Eta" => .Some(0x0397)
-        "Theta" => .Some(0x0398)
-        "Iota" => .Some(0x0399)
-        "Kappa" => .Some(0x039A)
-        "Lambda" => .Some(0x039B)
-        "Mu" => .Some(0x039C)
-        "Nu" => .Some(0x039D)
-        "Xi" => .Some(0x039E)
-        "Omicron" => .Some(0x039F)
-        "Pi" => .Some(0x03A0)
-        "Rho" => .Some(0x03A1)
-        "Sigma" => .Some(0x03A3)
-        "Tau" => .Some(0x03A4)
-        "Upsilon" => .Some(0x03A5)
-        "Phi" => .Some(0x03A6)
-        "Chi" => .Some(0x03A7)
-        "Psi" => .Some(0x03A8)
-        "Omega" => .Some(0x03A9)
-        "alpha" => .Some(0x03B1)
-        "beta" => .Some(0x03B2)
-        "gamma" => .Some(0x03B3)
-        "delta" => .Some(0x03B4)
-        "epsilon" => .Some(0x03B5)
-        "zeta" => .Some(0x03B6)
-        "eta" => .Some(0x03B7)
-        "theta" => .Some(0x03B8)
-        "iota" => .Some(0x03B9)
-        "kappa" => .Some(0x03BA)
-        "lambda" => .Some(0x03BB)
-        "mu" => .Some(0x03BC)
-        "nu" => .Some(0x03BD)
-        "xi" => .Some(0x03BE)
-        "omicron" => .Some(0x03BF)
-        "pi" => .Some(0x03C0)
-        "rho" => .Some(0x03C1)
-        "sigmaf" => .Some(0x03C2)
-        "sigma" => .Some(0x03C3)
-        "tau" => .Some(0x03C4)
-        "upsilon" => .Some(0x03C5)
-        "phi" => .Some(0x03C6)
-        "chi" => .Some(0x03C7)
-        "psi" => .Some(0x03C8)
-        "omega" => .Some(0x03C9)
-
-        // Additional WHATWG HTML5 named entities (European, punctuation, currency, math, spaces)
-        "ETH" => .Some(0x00D0)
-        "eth" => .Some(0x00F0)
-        "THORN" => .Some(0x00DE)
-        "thorn" => .Some(0x00FE)
-        "fnof" => .Some(0x0192)
-        "Ccaron" => .Some(0x010C)
-        "ccaron" => .Some(0x010D)
-        "Zcaron" => .Some(0x017D)
-        "zcaron" => .Some(0x017E)
-        "Lstrok" => .Some(0x0141)
-        "lstrok" => .Some(0x0142)
-        "Nacute" => .Some(0x0143)
-        "nacute" => .Some(0x0144)
-        "Sacute" => .Some(0x015A)
-        "sacute" => .Some(0x015B)
-        "Zacute" => .Some(0x0179)
-        "zacute" => .Some(0x017A)
-        "Zdot" => .Some(0x017B)
-        "zdot" => .Some(0x017C)
-        "Aogon" => .Some(0x0104)
-        "aogon" => .Some(0x0105)
-        "Eogon" => .Some(0x0118)
-        "eogon" => .Some(0x0119)
-        "ZeroWidthSpace" => .Some(0x200B)
-        "hairsp" => .Some(0x200A)
-        "NoBreak" => .Some(0x2060)
-        "hyphen" | "dash" => .Some(0x2010)
-        "horbar" => .Some(0x2015)
-        "lira" => .Some(0x20A4)
-        "won" => .Some(0x20A9)
-        "rupee" => .Some(0x20B9)
-        "ruble" => .Some(0x20BD)
-        "alefsym" | "aleph" => .Some(0x2135)
-        "weierp" => .Some(0x2118)
-        "image" => .Some(0x2111)
-        "real" => .Some(0x211C)
-        "lceil" => .Some(0x2308)
-        "rceil" => .Some(0x2309)
-        "lfloor" => .Some(0x230A)
-        "rfloor" => .Some(0x230B)
-        "lang" => .Some(0x27E8)
-        "rang" => .Some(0x27E9)
-        "ballot" => .Some(0x2610)
-        "blacktriangleright" => .Some(0x25B8)
-        "blacktriangledown" => .Some(0x25BE)
-        "sol" => .Some(0x002F)
-        "bsol" => .Some(0x005C)
-        "num" => .Some(0x0023)
-        "percnt" => .Some(0x0025)
-        "commat" => .Some(0x0040)
-        "dollar" => .Some(0x0024)
-        "equals" => .Some(0x003D)
-        "plus" => .Some(0x002B)
-        "colon" => .Some(0x003A)
-        "semi" => .Some(0x003B)
-        "excl" => .Some(0x0021)
-        "quest" => .Some(0x003F)
-        "lpar" => .Some(0x0028)
-        "rpar" => .Some(0x0029)
-        "lsqb" => .Some(0x005B)
-        "rsqb" => .Some(0x005D)
-        "lcub" => .Some(0x007B)
-        "rcub" => .Some(0x007D)
-        "ast" => .Some(0x002A)
-        "lowbar" => .Some(0x005F)
-        "tilde" => .Some(0x02DC)
-        "circ" => .Some(0x02C6)
-        "vert" => .Some(0x007C)
-
-        _ => .None
+    let klen = name.len()
+    if klen == 0 || klen > 24 {
+        return .None
     }
+    // Hot XML/HTML entities fast-path
+    if name == "amp" { return .Some(0x0026) }
+    if name == "lt" { return .Some(0x003C) }
+    if name == "gt" { return .Some(0x003E) }
+    if name == "quot" { return .Some(0x0022) }
+    if name == "nbsp" { return .Some(0x00A0) }
+    let b0 = name.byte(0)
+    let tbl = HTML_ENTITIES_PACKED
+    let tlen = tbl.len()
+    let i: u64 = 1
+    while i < tlen {
+        if i + klen < tlen && tbl.byte(i) == b0 && tbl.byte(i + klen) == '=' {
+            let eq = for k in 1..klen {
+                if tbl.byte(i + k) != name.byte(k) { break false }
+            } else { true }
+            if eq {
+                let p = i + klen + 1
+                let val: u32 = 0
+                while p < tlen && tbl.byte(p) != ';' {
+                    if html_hex_val(tbl.byte(p)) is .Some(d) {
+                        val = (val << 4) | d
+                    }
+                    p += 1
+                }
+                return .Some(val)
+            }
+        }
+        while i < tlen && tbl.byte(i) != ';' {
+            i += 1
+        }
+        i += 1
+    }
+    .None
 }
 
 priv fn html_hex_val(b: u8) -> Option<u32> {
@@ -1218,16 +932,292 @@ priv fn HtmlBuilder.parse_attributes(mut b: HtmlBuilder, input: str, mut pos: u6
     (attr_start, attr_len, self_closing)
 }
 
-pub fn parse_html(input: str) -> DomTree {
-    let n = input.len()
-    let builder = HtmlBuilder.new_with_hint(n)
-    let pos: u64 = 0
+// ============================================================================
+// Incremental Bounded-Window Streaming HTML5 Parser (O(1) RAM for 1,000+ Pages)
+// ============================================================================
 
-    // Strip optional UTF-8 BOM
-    if n >= 3 && input.byte(0) == 0xEF && input.byte(1) == 0xBB && input.byte(2) == 0xBF {
-        pos = 3
+@derive(Copy)
+pub struct HtmlBatchMark {
+    pub nodes_len: u64
+    pub attrs_len: u64
+    pub text_len: u64
+    pub container_id: u32
+}
+
+@derive(Copy)
+pub enum HtmlFeedStep {
+    NeedMore
+    BatchReady {
+        container_id: u32
+        batch_node_start: u32
+        base_elem_index: u32
+        is_table_rows: bool
+        mark: HtmlBatchMark
+    }
+    Done
+}
+
+pub struct StreamingHtmlParser {
+    builder: HtmlBuilder
+    buf_str: str
+    cursor: u64
+    tail_bytes: Vec<u8>
+    bom_checked: bool
+    stream_tbody_id: u32
+    stream_mark: HtmlBatchMark
+    stream_batch_rows: u32
+    stream_base_elem_idx: u32
+    stream_has_rowspan: bool
+    stream_nested_table: u32
+    stream_disabled: bool
+    pub batch_row_limit: u32
+}
+
+pub fn StreamingHtmlParser.new() -> StreamingHtmlParser {
+    StreamingHtmlParser {
+        builder: HtmlBuilder.new_with_hint(0)
+        buf_str: ""
+        cursor: 0u64
+        tail_bytes: []
+        bom_checked: false
+        stream_tbody_id: DOM_NONE
+        stream_mark: HtmlBatchMark { nodes_len: 0u64, attrs_len: 0u64, text_len: 0u64, container_id: DOM_NONE }
+        stream_batch_rows: 0u32
+        stream_base_elem_idx: 0u32
+        stream_has_rowspan: false
+        stream_nested_table: 0u32
+        stream_disabled: false
+        batch_row_limit: 128u32
+    }
+}
+
+pub fn StreamingHtmlParser.streamed_row_offset(p: StreamingHtmlParser) -> u32 {
+    p.stream_base_elem_idx
+}
+
+pub fn StreamingHtmlParser.last_tbody_id(p: StreamingHtmlParser) -> u32 {
+    p.stream_mark.container_id
+}
+
+priv fn html_is_utf8_cont(b: u8) -> bool {
+    (b & 0xC0u8) == 0x80u8
+}
+
+// Compute safe UTF-8 boundary <= n so multi-byte chars split across 64 KiB reads stay lossless
+priv fn html_utf8_safe_len(raw: [u8]) -> u64 {
+    let n = raw.len()
+    if n == 0 {
+        return 0
+    }
+    let back: u64 = 0
+    while back < 4 && back < n && html_is_utf8_cont(raw[n - 1 - back]) {
+        back += 1
+    }
+    if back < n {
+        let lead_idx = n - 1 - back
+        let lead = raw[lead_idx]
+        let need: u64 = if lead < 0x80 { 1 }
+            else if (lead & 0xE0u8) == 0xC0u8 { 2 }
+            else if (lead & 0xF0u8) == 0xE0u8 { 3 }
+            else if (lead & 0xF8u8) == 0xF0u8 { 4 }
+            else { 1 }
+        if n - lead_idx < need {
+            return lead_idx
+        }
+    }
+    n
+}
+
+// Check if token starting at `pos` ('<') is completely contained in `input[pos..n]`
+priv fn html_token_complete_at(input: str, pos: u64) -> bool {
+    let n = input.len()
+    if pos + 1 >= n {
+        return false
+    }
+    let nb = input.byte(pos + 1)
+    if nb == '!' {
+        if pos + 3 < n && input.byte(pos + 2) == '-' && input.byte(pos + 3) == '-' {
+            let found = std.text.find_from(input, "-->", pos + 4) catch { NotFound => n }
+            return found + 3 <= n
+        }
+        if pos + 8 < n && input.matches_at(pos, "<![CDATA[") {
+            let found = std.text.find_from(input, "]]>", pos + 9) catch { NotFound => n }
+            return found + 3 <= n
+        }
+        if pos + 3 >= n || (input.byte(pos + 2) == '[' && pos + 9 >= n) {
+            return false
+        }
+        let q = pos + 2
+        while q < n && input.byte(q) != '>' { q += 1 }
+        return q < n
+    }
+    if nb == '?' || nb == '/' {
+        let q = pos + 2
+        while q < n && input.byte(q) != '>' { q += 1 }
+        return q < n
+    }
+    if !html_is_tag_name_start(nb) {
+        return true
+    }
+    // Start tag: scan tag name + unquoted '>'
+    let name_start = pos + 1
+    let p = name_start
+    while p < n && html_is_tag_name_char(input.byte(p)) {
+        p += 1
+    }
+    if p >= n {
+        return false
+    }
+    let name_end = p
+    let in_q: u8 = 0
+    while p < n {
+        let c = input.byte(p)
+        if in_q != 0 {
+            if c == in_q { in_q = 0 }
+        } else if c == '"' || c == '\'' {
+            in_q = c
+        } else if c == '>' {
+            break
+        }
+        p += 1
+    }
+    if p >= n {
+        return false
+    }
+    let tag_end = p + 1
+    // Raw-text / RCDATA tags (<style>, <script>, <title>, <textarea>) must wait for their closing tag
+    let tlen = name_end - name_start
+    if tlen == 5 || tlen == 6 || tlen == 8 {
+        let rv: view str = input[name_start..name_end]
+        let tl = std.text.ascii_lower_str(rv.to_owned())
+        if html_is_raw_text_element(tl) || html_is_rcdata_element(tl) {
+            let (raw_end, next_pos) = html_find_closing_raw_tag(input, tag_end, tl)
+            let _ = raw_end
+            return next_pos > tag_end && next_pos <= n && raw_end < n
+        }
+    }
+    true
+}
+
+priv fn HtmlBuilder.check_open_tbody_is_direct_body_table(b: HtmlBuilder) -> Option<u32> {
+    let slen = b.open_stack.len()
+    if slen < 3 || b.svg_depth > 0 || !b.capped_stack.is_empty() {
+        return .None
+    }
+    let tid = b.open_stack[slen - 1]
+    let tbl_id = b.open_stack[slen - 2]
+    let par_id = b.open_stack[slen - 3]
+    let t_tag: view str = b.tag_pool[b.nodes[tid.to_u64()].tag_id.to_u64()]
+    let tbl_tag: view str = b.tag_pool[b.nodes[tbl_id.to_u64()].tag_id.to_u64()]
+    let par_tag: view str = b.tag_pool[b.nodes[par_id.to_u64()].tag_id.to_u64()]
+    if t_tag == "tbody" && tbl_tag == "table" && par_tag == "body" {
+        return .Some(tid)
+    }
+    .None
+}
+
+priv fn HtmlBuilder.attrs_have_multi_rowspan(b: HtmlBuilder, attr_start: u32, attr_len: u32) -> bool {
+    let s = attr_start.to_u64()
+    let e = s + attr_len.to_u64()
+    let i = s
+    while i < e && i < b.attrs.len() {
+        let a = b.attrs[i]
+        let aname: view str = b.tag_pool[a.name_id.to_u64()]
+        if aname == "rowspan" && a.val_len > 0 {
+            let vs = a.val_start.to_u64()
+            let ve = vs + a.val_len.to_u64()
+            let val: u32 = 0
+            let k = vs
+            while k < ve && k < b.text_buf.len() {
+                let c = b.text_buf.view_of()[k]
+                if c >= '0' && c <= '9' {
+                    val = val * 10 + (c - '0').to_u32()
+                }
+                k += 1
+            }
+            if val > 1 || val == 0 {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+pub fn StreamingHtmlParser.feed_bytes(mut p: StreamingHtmlParser, chunk: [u8]) {
+    if chunk.is_empty() {
+        return
+    }
+    let rem = if p.cursor < p.buf_str.len() { p.buf_str.len() - p.cursor } else { 0u64 }
+    let combined = std.bytes.Bytes.with_capacity(rem + p.tail_bytes.len() + chunk.len())
+    if rem > 0 {
+        let v: view str = p.buf_str[p.cursor..p.buf_str.len()]
+        combined.push_str(v)
+    }
+    if !p.tail_bytes.is_empty() {
+        combined.push_bytes(p.tail_bytes.view_of())
+        p.tail_bytes.truncate(0)
+    }
+    combined.push_bytes(chunk)
+    let raw_v = combined.view_of()
+    let safe_n = html_utf8_safe_len(raw_v)
+    if safe_n < raw_v.len() {
+        for ti in safe_n..raw_v.len() {
+            p.tail_bytes.push(raw_v[ti])
+        }
+        let trimmed = std.bytes.Bytes.with_capacity(safe_n)
+        trimmed.push_bytes(raw_v[0..safe_n])
+        p.buf_str = trimmed.into_str_lossy()
+    } else {
+        p.buf_str = combined.into_str_lossy()
+    }
+    p.cursor = 0u64
+}
+
+pub fn StreamingHtmlParser.step(mut p: StreamingHtmlParser, is_eof: bool) -> HtmlFeedStep {
+    if is_eof && !p.tail_bytes.is_empty() {
+        let rem = if p.cursor < p.buf_str.len() { p.buf_str.len() - p.cursor } else { 0u64 }
+        let combined = std.bytes.Bytes.with_capacity(rem + p.tail_bytes.len())
+        if rem > 0 {
+            let v: view str = p.buf_str[p.cursor..p.buf_str.len()]
+            combined.push_str(v)
+        }
+        combined.push_bytes(p.tail_bytes.view_of())
+        p.tail_bytes.truncate(0)
+        p.buf_str = combined.into_str_lossy()
+        p.cursor = 0u64
+    }
+    let buf = std.mem.replace(mut p.buf_str, "")
+    let res = p.step_on_str(buf, is_eof)
+    if p.cursor < buf.len() {
+        p.buf_str = move buf
+    } else {
+        p.cursor = 0u64
+    }
+    res
+}
+
+priv fn StreamingHtmlParser.step_on_str(mut p: StreamingHtmlParser, input: str, is_eof: bool) -> HtmlFeedStep {
+    let n = input.len()
+    let safe_gt_pos: u64 = 0u64
+    if !is_eof && n > 0 {
+        let g = n
+        while g > 0 {
+            g -= 1
+            if input.byte(g) == '>' {
+                safe_gt_pos = g
+                break
+            }
+        }
+    }
+    if !p.bom_checked && (n >= 3 || is_eof) {
+        p.bom_checked = true
+        if n >= 3 && input.byte(0) == 0xEF && input.byte(1) == 0xBB && input.byte(2) == 0xBF {
+            p.cursor = 3u64
+        }
     }
 
+    let pos = p.cursor
     while pos < n {
         // Scan text up to next '<'
         let text_start = pos
@@ -1235,30 +1225,65 @@ pub fn parse_html(input: str) -> DomTree {
             pos += 1
         }
         if pos > text_start {
+            let emit_end = pos
+            if !is_eof && pos == n {
+                // Hold back trailing partial entity '&...' (up to 32 bytes) or trailing '\r'
+                let lim = if emit_end > text_start + 32 { emit_end - 32 } else { text_start }
+                let scan = emit_end
+                while scan > lim {
+                    scan -= 1
+                    let cb = input.byte(scan)
+                    if cb == ';' || html_is_space(cb) {
+                        break
+                    }
+                    if cb == '&' {
+                        emit_end = scan
+                        break
+                    }
+                }
+                if p.builder.strip_next_newline && emit_end > text_start && input.byte(emit_end - 1) == '\r' {
+                    emit_end -= 1
+                }
+            }
             let chunk_start = text_start
-            if builder.strip_next_newline {
-                builder.strip_next_newline = false
-                if chunk_start < pos && input.byte(chunk_start) == '\r' {
+            if p.builder.strip_next_newline && emit_end > chunk_start {
+                p.builder.strip_next_newline = false
+                if input.byte(chunk_start) == '\r' {
                     chunk_start += 1
-                    if chunk_start < pos && input.byte(chunk_start) == '\n' {
+                    if chunk_start < emit_end && input.byte(chunk_start) == '\n' {
                         chunk_start += 1
                     }
-                } else if chunk_start < pos && input.byte(chunk_start) == '\n' {
+                } else if input.byte(chunk_start) == '\n' {
                     chunk_start += 1
                 }
             }
-            if pos > chunk_start {
-                builder.push_text_bytes_range(input, chunk_start, pos, true)
+            if emit_end > chunk_start {
+                p.builder.push_text_bytes_range(input, chunk_start, emit_end, true)
+            }
+            if !is_eof && emit_end < pos {
+                p.cursor = emit_end
+                return HtmlFeedStep.NeedMore
             }
         }
         if pos >= n {
             break
         }
-        builder.strip_next_newline = false
+        p.builder.strip_next_newline = false
+
+        if !is_eof {
+            let nb0 = if pos + 1 < n { input.byte(pos + 1) } else { 0u8 }
+            let fast_ok = (nb0 == '/' && pos < safe_gt_pos)
+                || (pos + 3 < n && input.byte(pos + 3) == '>' && nb0 != '!' && nb0 != '?')
+            if !fast_ok && !html_token_complete_at(input, pos) {
+                p.cursor = pos
+                return HtmlFeedStep.NeedMore
+            }
+        }
 
         // At '<'
         if pos + 1 >= n {
-            builder.push_text_str("<")
+            p.builder.push_text_str("<")
+            pos = n
             break
         }
 
@@ -1267,10 +1292,8 @@ pub fn parse_html(input: str) -> DomTree {
         // Comment: <!-- ... -->
         if pos + 3 < n && next_b == '!' && input.byte(pos + 2) == '-' && input.byte(pos + 3) == '-' {
             let c_start = pos + 4
-            let c_end = std.text.find_from(input, "-->", c_start) catch {
-                NotFound => n
-            }
-            builder.push_comment_range(input, c_start, c_end)
+            let c_end = std.text.find_from(input, "-->", c_start) catch { NotFound => n }
+            p.builder.push_comment_range(input, c_start, c_end)
             pos = if c_end + 3 <= n { c_end + 3 } else { n }
             continue
         }
@@ -1278,15 +1301,13 @@ pub fn parse_html(input: str) -> DomTree {
         // CDATA: <![CDATA[ ... ]]>
         if pos + 8 < n && next_b == '!' && input.matches_at(pos, "<![CDATA[") {
             let cd_start = pos + 9
-            let cd_end = std.text.find_from(input, "]]>", cd_start) catch {
-                NotFound => n
-            }
-            builder.push_text_bytes_range(input, cd_start, cd_end, false)
+            let cd_end = std.text.find_from(input, "]]>", cd_start) catch { NotFound => n }
+            p.builder.push_text_bytes_range(input, cd_start, cd_end, false)
             pos = if cd_end + 3 <= n { cd_end + 3 } else { n }
             continue
         }
 
-        // DOCTYPE or bogus declaration: <! ... > or <? ... >
+        // DOCTYPE or bogus declaration
         if next_b == '!' || next_b == '?' {
             let decl_end = pos + 2
             while decl_end < n && input.byte(decl_end) != '>' {
@@ -1298,21 +1319,44 @@ pub fn parse_html(input: str) -> DomTree {
 
         // End tag: </tag ...>
         if next_b == '/' {
-            let p = pos + 2
-            while p < n && html_is_space(input.byte(p)) {
-                p += 1
-            }
-            let name_start = p
-            while p < n && html_is_tag_name_char(input.byte(p)) {
-                p += 1
-            }
-            let raw_tag: view str = input[name_start..p]
-            while p < n && input.byte(p) != '>' {
-                p += 1
-            }
-            pos = if p < n { p + 1 } else { n }
-            if !raw_tag.is_empty() {
-                builder.handle_end_tag(raw_tag)
+            let q = pos + 2
+            while q < n && html_is_space(input.byte(q)) { q += 1 }
+            let name_start = q
+            while q < n && html_is_tag_name_char(input.byte(q)) { q += 1 }
+            let raw_tag_end = q
+            while q < n && input.byte(q) != '>' { q += 1 }
+            pos = if q < n { q + 1 } else { n }
+            if raw_tag_end > name_start {
+                let raw_tag: view str = input[name_start..raw_tag_end]
+                let was_tr = p.stream_tbody_id != DOM_NONE && std.text.eq_ignore_ascii_case(raw_tag, "tr")
+                let was_tbody_or_table = p.stream_tbody_id != DOM_NONE
+                    && (std.text.eq_ignore_ascii_case(raw_tag, "tbody")
+                        || std.text.eq_ignore_ascii_case(raw_tag, "table"))
+                p.builder.handle_end_tag(raw_tag)
+                if was_tbody_or_table {
+                    if p.stream_nested_table > 0 && std.text.eq_ignore_ascii_case(raw_tag, "table") {
+                        p.stream_nested_table -= 1
+                    } else {
+                        p.stream_tbody_id = DOM_NONE
+                    }
+                } else if was_tr && p.stream_nested_table == 0
+                    && p.builder.current_parent() == p.stream_tbody_id
+                {
+                    p.stream_batch_rows += 1
+                    if p.stream_batch_rows >= p.batch_row_limit
+                        && !p.stream_has_rowspan
+                        && !p.stream_disabled
+                    {
+                        p.cursor = pos
+                        return HtmlFeedStep.BatchReady {
+                            container_id: p.stream_tbody_id
+                            batch_node_start: p.stream_mark.nodes_len.to_u32()
+                            base_elem_index: p.stream_base_elem_idx
+                            is_table_rows: true
+                            mark: p.stream_mark
+                        }
+                    }
+                }
             }
             continue
         }
@@ -1320,11 +1364,9 @@ pub fn parse_html(input: str) -> DomTree {
         // Start tag: <tag ...>
         if html_is_tag_name_start(next_b) {
             let name_start = pos + 1
-            let p = name_start
-            while p < n && html_is_tag_name_char(input.byte(p)) {
-                p += 1
-            }
-            let name_end = p
+            let q = name_start
+            while q < n && html_is_tag_name_char(input.byte(q)) { q += 1 }
+            let name_end = q
             let is_already_lower = html_is_all_ascii_lower(input, name_start, name_end)
             let tag_lower_owned: str = if is_already_lower {
                 ""
@@ -1335,129 +1377,226 @@ pub fn parse_html(input: str) -> DomTree {
             let tag_lower: view str = if is_already_lower { input[name_start..name_end] } else { tag_lower_owned }
 
             let entering_svg = tag_lower == "svg"
-            let in_svg = builder.svg_depth > 0 || entering_svg
-
-            let (attr_start, attr_len, self_closing) = builder.parse_attributes(input, mut p, in_svg)
-            pos = p
+            let in_svg = p.builder.svg_depth > 0 || entering_svg
+            let (attr_start, attr_len, self_closing) = p.builder.parse_attributes(input, mut q, in_svg)
+            pos = q
 
             let stored_tid: u16 = if in_svg {
-                if entering_svg {
-                    builder.intern_tag("svg")
-                } else {
-                    builder.intern_tag_slice(input, name_start, name_end)
-                }
+                if entering_svg { p.builder.intern_tag("svg") }
+                else { p.builder.intern_tag_slice(input, name_start, name_end) }
             } else if is_already_lower {
-                builder.intern_tag_slice(input, name_start, name_end)
+                p.builder.intern_tag_slice(input, name_start, name_end)
             } else {
-                builder.intern_tag(tag_lower_owned)
+                p.builder.intern_tag(tag_lower_owned)
             }
 
             if !in_svg {
-                builder.auto_close_before_start(tag_lower)
+                p.builder.auto_close_before_start(tag_lower)
+                if p.stream_tbody_id == DOM_NONE && !p.stream_disabled && tag_lower == "tr" {
+                    if p.builder.check_open_tbody_is_direct_body_table() is .Some(tid) {
+                        p.stream_tbody_id = tid
+                        p.stream_mark = HtmlBatchMark {
+                            nodes_len: p.builder.nodes.len()
+                            attrs_len: p.builder.attrs.len()
+                            text_len: p.builder.text_buf.len()
+                            container_id: tid
+                        }
+                        p.stream_batch_rows = 0
+                        p.stream_base_elem_idx = 0
+                        p.stream_has_rowspan = false
+                        p.stream_nested_table = 0
+                    }
+                }
             }
 
             if tag_lower == "meta" && !in_svg && attr_len > 0 {
-                builder.extract_meta_from_range(attr_start, attr_len)
+                p.builder.extract_meta_from_range(attr_start, attr_len)
             }
 
             let is_void = !in_svg && html_is_void_element(tag_lower)
             let should_self_close = is_void || (in_svg && self_closing)
+            let node_id = p.builder.append_node(NodeKind.Element, stored_tid, in_svg, attr_start, attr_len)
 
-            let node_id = builder.append_node(NodeKind.Element, stored_tid, in_svg, attr_start, attr_len)
+            if p.stream_tbody_id != DOM_NONE && !in_svg {
+                if tag_lower == "table" {
+                    p.stream_nested_table += 1
+                    p.stream_disabled = true
+                } else if (tag_lower == "td" || tag_lower == "th") && attr_len > 0 {
+                    if p.builder.attrs_have_multi_rowspan(attr_start, attr_len) {
+                        p.stream_has_rowspan = true
+                    }
+                }
+            }
 
             if !should_self_close {
-                let pushed_to_open = builder.push_open(node_id, stored_tid, in_svg)
+                let pushed_to_open = p.builder.push_open(node_id, stored_tid, in_svg)
 
-                // WHATWG HTML5 §13.2.6.4.7: strip a single leading newline after <pre>
-                if !in_svg && tag_lower == "pre" {
-                    builder.strip_next_newline = true
+                if !in_svg && tag_lower == "tbody" && p.stream_tbody_id == DOM_NONE && !p.stream_disabled {
+                    if p.builder.check_open_tbody_is_direct_body_table() is .Some(tid) {
+                        p.stream_tbody_id = tid
+                        p.stream_mark = HtmlBatchMark {
+                            nodes_len: p.builder.nodes.len()
+                            attrs_len: p.builder.attrs.len()
+                            text_len: p.builder.text_buf.len()
+                            container_id: tid
+                        }
+                        p.stream_batch_rows = 0
+                        p.stream_base_elem_idx = 0
+                        p.stream_has_rowspan = false
+                        p.stream_nested_table = 0
+                    }
                 }
 
-                // Raw-text (<style>, <script>) or RCDATA (<title>, <textarea>)
+                if !in_svg && tag_lower == "pre" {
+                    p.builder.strip_next_newline = true
+                }
+
                 if !in_svg && (html_is_raw_text_element(tag_lower) || html_is_rcdata_element(tag_lower)) {
                     let (raw_end, next_pos) = html_find_closing_raw_tag(input, pos, tag_lower)
                     let raw_start = pos
                     if tag_lower == "textarea" && raw_start < raw_end {
                         if input.byte(raw_start) == '\r' {
                             raw_start += 1
-                            if raw_start < raw_end && input.byte(raw_start) == '\n' {
-                                raw_start += 1
-                            }
+                            if raw_start < raw_end && input.byte(raw_start) == '\n' { raw_start += 1 }
                         } else if input.byte(raw_start) == '\n' {
                             raw_start += 1
                         }
                     }
                     let is_rcdata = html_is_rcdata_element(tag_lower)
                     if raw_end > raw_start && pushed_to_open {
-                        builder.push_text_bytes_range(input, raw_start, raw_end, is_rcdata)
+                        p.builder.push_text_bytes_range(input, raw_start, raw_end, is_rcdata)
                     }
                     if tag_lower == "style" && raw_end > raw_start {
                         let raw_v: view str = input[raw_start..raw_end]
                         if !raw_v.trim().is_empty() {
-                            builder.styles.push(raw_v.to_owned())
+                            p.builder.styles.push(raw_v.to_owned())
                         }
-                    } else if tag_lower == "title" && builder.meta.title.is_empty() && raw_end > raw_start {
+                    } else if tag_lower == "title" && p.builder.meta.title.is_empty() && raw_end > raw_start {
                         let raw_v: view str = input[raw_start..raw_end]
                         let decoded = decode_html_entities(raw_v.to_owned())
                         let t = decoded.trim()
-                        if !t.is_empty() {
-                            builder.meta.title = t
-                        }
+                        if !t.is_empty() { p.builder.meta.title = t }
                     }
-                    if pushed_to_open {
-                        builder.pop_top()
-                    } else {
-                        builder.pop_capped_top()
-                    }
+                    if pushed_to_open { p.builder.pop_top() } else { p.builder.pop_capped_top() }
                     pos = next_pos
                 } else if in_svg && tag_lower == "style" {
-                    // <style> inside <svg>
                     let (raw_end, next_pos) = html_find_closing_raw_tag(input, pos, "style")
                     if raw_end > pos {
                         if pushed_to_open {
-                            builder.push_text_bytes_range(input, pos, raw_end, false)
+                            p.builder.push_text_bytes_range(input, pos, raw_end, false)
                         }
                         let raw_v: view str = input[pos..raw_end]
                         if !raw_v.trim().is_empty() {
-                            builder.styles.push(raw_v.to_owned())
+                            p.builder.styles.push(raw_v.to_owned())
                         }
                     }
-                    if pushed_to_open {
-                        builder.pop_top()
-                    } else {
-                        builder.pop_capped_top()
-                    }
+                    if pushed_to_open { p.builder.pop_top() } else { p.builder.pop_capped_top() }
                     pos = next_pos
                 }
             }
             continue
         }
 
-        // Stray '<' not starting a tag: treat as literal text
-        builder.push_text_str("<")
+        // Stray '<'
+        p.builder.push_text_str("<")
         pos += 1
     }
 
+    p.cursor = pos
+    if is_eof { HtmlFeedStep.Done } else { HtmlFeedStep.NeedMore }
+}
+
+pub fn StreamingHtmlParser.take_dom_for_batch(mut p: StreamingHtmlParser) -> DomTree {
+    let nodes = std.mem.take(mut p.builder.nodes)
+    let attrs = std.mem.take(mut p.builder.attrs)
+    let tag_pool = std.mem.take(mut p.builder.tag_pool)
+    let styles = std.mem.take(mut p.builder.styles)
+    let meta = p.builder.meta.clone()
+    let tb_bytes = std.mem.replace(mut p.builder.text_buf, std.bytes.Bytes.new())
+    DomTree {
+        nodes: move nodes
+        root: 0u32
+        attrs: move attrs
+        text_buf: tb_bytes.into_str_lossy()
+        tag_pool: move tag_pool
+        styles: move styles
+        meta: move meta
+    }
+}
+
+pub fn StreamingHtmlParser.return_dom_and_rewind(
+    mut p: StreamingHtmlParser,
+    move dom: DomTree,
+    mark: HtmlBatchMark,
+) {
+    p.builder.nodes = move dom.nodes
+    p.builder.attrs = move dom.attrs
+    p.builder.tag_pool = move dom.tag_pool
+    p.builder.meta = move dom.meta
+    if mark.nodes_len <= p.builder.nodes.len() {
+        p.builder.nodes.truncate(mark.nodes_len)
+        p.builder.last_child.truncate(mark.nodes_len)
+    }
+    if mark.attrs_len <= p.builder.attrs.len() {
+        p.builder.attrs.truncate(mark.attrs_len)
+    }
+    let keep_t = if mark.text_len <= dom.text_buf.len() { mark.text_len } else { dom.text_buf.len() }
+    let tb = std.bytes.Bytes.with_capacity(if keep_t > 4096 { keep_t } else { 4096u64 })
+    if keep_t > 0 {
+        let prefix: view str = dom.text_buf[0..keep_t]
+        tb.push_str(prefix)
+    }
+    p.builder.text_buf = move tb
+    let cid = mark.container_id.to_u64()
+    if cid < p.builder.nodes.len() {
+        p.builder.nodes[cid].first_child = DOM_NONE
+        p.builder.last_child[cid] = DOM_NONE
+    }
+    p.stream_base_elem_idx += p.stream_batch_rows
+    p.stream_batch_rows = 0u32
+}
+
+pub fn StreamingHtmlParser.finish_dom(mut p: StreamingHtmlParser) -> DomTree {
+    p.take_dom_for_batch()
+}
+
+pub fn parse_html(input: str) -> DomTree {
+    let p = StreamingHtmlParser {
+        builder: HtmlBuilder.new_with_hint(input.len())
+        buf_str: ""
+        cursor: 0u64
+        tail_bytes: []
+        bom_checked: false
+        stream_tbody_id: DOM_NONE
+        stream_mark: HtmlBatchMark { nodes_len: 0u64, attrs_len: 0u64, text_len: 0u64, container_id: DOM_NONE }
+        stream_batch_rows: 0u32
+        stream_base_elem_idx: 0u32
+        stream_has_rowspan: false
+        stream_nested_table: 0u32
+        stream_disabled: true
+        batch_row_limit: 0xFFFF_FFFFu32
+    }
+    let _ = p.step_on_str(input, true)
     // Trim any 2x Vec doubling waste on large DOMs before returning
     let est_nodes: u64 = if input.len() > 1024 { input.len() / 12 } else { 64 }
-    let final_nodes = if builder.nodes.len() > est_nodes && builder.nodes.len() > 4096 {
-        let exact: Vec<DomNode> = Vec.with_capacity<DomNode>(builder.nodes.len())
-        for ni in 0..builder.nodes.len() {
-            exact.push(builder.nodes[ni])
+    let final_nodes = if p.builder.nodes.len() > est_nodes && p.builder.nodes.len() > 4096 {
+        let exact: Vec<DomNode> = Vec.with_capacity<DomNode>(p.builder.nodes.len())
+        for ni in 0..p.builder.nodes.len() {
+            exact.push(p.builder.nodes[ni])
         }
         exact
     } else {
-        move builder.nodes
+        move p.builder.nodes
     }
 
     DomTree {
         nodes: move final_nodes
         root: 0u32
-        attrs: move builder.attrs
-        text_buf: builder.text_buf.into_str_lossy()
-        tag_pool: move builder.tag_pool
-        styles: move builder.styles
-        meta: move builder.meta
+        attrs: move p.builder.attrs
+        text_buf: p.builder.text_buf.into_str_lossy()
+        tag_pool: move p.builder.tag_pool
+        styles: move p.builder.styles
+        meta: move p.builder.meta
     }
 }
 

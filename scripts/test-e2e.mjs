@@ -1494,77 +1494,102 @@ async function main() {
     });
 
     // ========================================================================
-    // PART 2D: Peak Memory Gate (<= 10 MiB) on 51-Page `preset-stress50`
+    // PART 2D: Constant-Memory O(1) Gate (<= 10 MiB) on 51p / 101p / 1,001p
     // ========================================================================
-    await test('Memory Gate [preset-stress50]: Peak Native CLI RSS <= 10 MiB & Wasm linear memory <= 10 MiB', async () => {
+    await test('Memory Gate [stress50 / stress100 / stress1000]: Native CLI RSS <= 10 MiB (51p/101p/1,001p) & Wasm <= 10 MiB (51p/101p)', async () => {
       const BUDGET_BYTES = 10 * 1024 * 1024; // 10,485,760 bytes (10 MiB)
       const stress50 = PRESETS.find((p) => p.id === 'stress50');
+      const stress100 = PRESETS.find((p) => p.id === 'stress100');
       assert.ok(stress50, 'Missing stress50 preset');
+      assert.ok(stress100, 'Missing stress100 preset');
 
-      const inPath = join(workDir, 'mem-gate-stress50.html');
-      const outPath = join(workDir, 'mem-gate-stress50.pdf');
-      writeFileSync(inPath, stress50.html, 'utf8');
+      // Generate synthetic 1,001-page (43,000-row, ~9.6 MiB HTML) workload from stress100
+      const tbodyStart = stress100.html.indexOf('<tbody>') + '<tbody>'.length;
+      const tbodyEnd = stress100.html.indexOf('</tbody>');
+      assert.ok(tbodyStart > 7 && tbodyEnd > tbodyStart, 'stress100 missing <tbody>');
+      const stress1000Html =
+        stress100.html.slice(0, tbodyStart) +
+        stress100.html.slice(tbodyStart, tbodyEnd).repeat(10) +
+        stress100.html.slice(tbodyEnd);
 
-      // 1. Wasm Peak Linear Memory (fresh instance + all 5 IBM Plex TTFs + stress50 render)
-      const memEngine = await createEngine(distWasmPath);
-      let wasmPeakBytes = 0;
-      try {
-        for (const f of bundledFonts) {
-          memEngine.registerFont({ family: f.family, weight: f.weight, style: f.style, data: f.data });
+      // 1. Wasm Peak Linear Memory (fresh instance + all 5 IBM Plex TTFs on stress50 & stress100)
+      const wasmPeaks = {};
+      for (const [label, html, minPages] of [
+        ['stress50', stress50.html, 50],
+        ['stress100', stress100.html, 100],
+      ]) {
+        const memEngine = await createEngine(distWasmPath);
+        try {
+          for (const f of bundledFonts) {
+            memEngine.registerFont({ family: f.family, weight: f.weight, style: f.style, data: f.data });
+          }
+          const res = memEngine.renderDetailed(html, { pageSize: 'A4' });
+          assert.ok(res.pageCount >= minPages, `${label} expected >= ${minPages} pages, got ${res.pageCount}`);
+          const peakBytes = memEngine._e.memory.buffer.byteLength;
+          wasmPeaks[label] = peakBytes;
+          assert.ok(
+            peakBytes <= BUDGET_BYTES,
+            `Wasm ${label} peak linear memory ${(peakBytes / 1048576).toFixed(2)} MiB (${peakBytes} B) exceeds 10.00 MiB budget`
+          );
+        } finally {
+          memEngine.dispose();
         }
-        const res = memEngine.renderDetailed(stress50.html, {
-          pageSize: stress50.pageSize || 'A4',
-          landscape: Boolean(stress50.landscape),
-        });
-        assert.ok(res.pageCount >= 50, `stress50 expected >= 50 pages, got ${res.pageCount}`);
-        wasmPeakBytes = memEngine._e.memory.buffer.byteLength;
-      } finally {
-        memEngine.dispose();
       }
-      assert.ok(
-        wasmPeakBytes <= BUDGET_BYTES,
-        `Wasm peak linear memory ${(wasmPeakBytes / 1048576).toFixed(2)} MiB (${wasmPeakBytes} B) exceeds 10.00 MiB budget (${BUDGET_BYTES} B)`
-      );
 
-      // 2. Native CLI Peak RSS (via `/usr/bin/time -l` on macOS or `/usr/bin/time -v` on Linux)
+      // 2. Native CLI Peak RSS across 51p, 101p, AND 1,001p (`<= 10.00 MiB` constant O(1) memory!)
       const isMac = platform() === 'darwin';
       const cliFontArgs = bundledFonts.flatMap((f) => ['--font', `${f.family}=${f.path}`]);
       const timeBin = existsSync('/usr/bin/time') ? '/usr/bin/time' : null;
-      let cliRssBytes = null;
-      if (timeBin && (isMac || platform() === 'linux')) {
-        const timeArgs = [
-          isMac ? '-l' : '-v',
-          nativeBin,
-          inPath,
-          ...cliFontArgs,
-          '-o',
-          outPath,
-          '--json',
-        ];
-        const r = spawnSync(timeBin, timeArgs, {
-          cwd: repoRoot,
-          encoding: 'utf8',
-          timeout: 60_000,
-          maxBuffer: 16 * 1024 * 1024,
-        });
-        assert.equal(r.status, 0, `Memory-gate CLI run failed: ${r.stderr}`);
-        if (isMac) {
-          const m = /(\d+)\s+maximum resident set size/.exec(r.stderr);
-          if (m) cliRssBytes = Number(m[1]);
-        } else {
-          const m = /Maximum resident set size \(kbytes\):\s*(\d+)/.exec(r.stderr);
-          if (m) cliRssBytes = Number(m[1]) * 1024;
+      const cliRssSummary = [];
+
+      for (const [label, html, minPages] of [
+        ['stress50', stress50.html, 50],
+        ['stress100', stress100.html, 100],
+        ['stress1000', stress1000Html, 1000],
+      ]) {
+        const inPath = join(workDir, `mem-gate-${label}.html`);
+        const outPath = join(workDir, `mem-gate-${label}.pdf`);
+        writeFileSync(inPath, html, 'utf8');
+
+        if (timeBin && (isMac || platform() === 'linux')) {
+          const timeArgs = [
+            isMac ? '-l' : '-v',
+            nativeBin,
+            inPath,
+            ...cliFontArgs,
+            '-o',
+            outPath,
+            '--json',
+          ];
+          const r = spawnSync(timeBin, timeArgs, {
+            cwd: repoRoot,
+            encoding: 'utf8',
+            timeout: 120_000,
+            maxBuffer: 16 * 1024 * 1024,
+          });
+          assert.equal(r.status, 0, `Memory-gate CLI ${label} failed: ${r.stderr}`);
+          const meta = JSON.parse(r.stdout.trim());
+          assert.ok(meta.pages >= minPages, `CLI ${label} expected >= ${minPages} pages, got ${meta.pages}`);
+
+          let cliRssBytes = null;
+          if (isMac) {
+            const m = /(\d+)\s+maximum resident set size/.exec(r.stderr);
+            if (m) cliRssBytes = Number(m[1]);
+          } else {
+            const m = /Maximum resident set size \(kbytes\):\s*(\d+)/.exec(r.stderr);
+            if (m) cliRssBytes = Number(m[1]) * 1024;
+          }
+          assert.ok(cliRssBytes && cliRssBytes > 0, `Could not parse Native CLI Peak RSS for ${label}`);
+          assert.ok(
+            cliRssBytes <= BUDGET_BYTES,
+            `Native CLI ${label} (${meta.pages}p) peak RSS ${(cliRssBytes / 1048576).toFixed(2)} MiB (${cliRssBytes} B) exceeds 10.00 MiB budget`
+          );
+          cliRssSummary.push(`${label}=${(cliRssBytes / 1048576).toFixed(2)} MiB (${meta.pages}p, ${meta.render_ms}ms)`);
         }
-        assert.ok(cliRssBytes && cliRssBytes > 0, `Could not parse Native CLI Peak RSS from /usr/bin/time output`);
-        assert.ok(
-          cliRssBytes <= BUDGET_BYTES,
-          `Native CLI peak RSS ${(cliRssBytes / 1048576).toFixed(2)} MiB (${cliRssBytes} B) exceeds 10.00 MiB budget (${BUDGET_BYTES} B)`
-        );
       }
 
-      const rssLabel = cliRssBytes ? `${(cliRssBytes / 1048576).toFixed(2)} MiB` : 'n/a';
       console.log(
-        `        (Native CLI RSS=${rssLabel} <= 10.00 MiB, Wasm=${(wasmPeakBytes / 1048576).toFixed(2)} MiB <= 10.00 MiB)`
+        `        (CLI RSS: ${cliRssSummary.join(', ')}; Wasm: stress50=${(wasmPeaks.stress50 / 1048576).toFixed(2)} MiB, stress100=${(wasmPeaks.stress100 / 1048576).toFixed(2)} MiB)`
       );
     });
 

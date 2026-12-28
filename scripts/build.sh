@@ -86,6 +86,10 @@ if [ "$SKIP_WASM" -eq 0 ]; then
     if command -v wasm-opt >/dev/null 2>&1; then
       echo "Optimizing Wasm size with wasm-opt -Oz ..."
       wasm-opt -Oz \
+        --converge \
+        --merge-similar-functions \
+        --strip-debug \
+        --strip-producers \
         --enable-bulk-memory \
         --enable-sign-ext \
         --enable-nontrapping-float-to-int \
