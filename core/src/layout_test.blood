@@ -1784,6 +1784,47 @@ test "layout wave2 float left propagates into sibling block paragraphs without o
     assert fz.rect.h >= 48.0
 }
 
+test "layout float inside its own paragraph narrows the paragraphs after it" {
+    let html = """
+    <html><head><style>
+      body { margin: 0; font-family: Helvetica, sans-serif; font-size: 10pt; line-height: 14pt; }
+      #img { float: right; width: 90pt; height: 42pt; margin: 0 0 6pt 10pt; }
+      p { margin: 0 0 6pt 0; }
+    </style></head><body>
+      <p id="p0">Before.</p>
+      <p id="p1"><span id="img"></span></p>
+      <p id="p2">This paragraph follows a paragraph that holds nothing but the float, so its first lines are narrowed beside the float and the lines below the float use the full width of the page again, as they do in every browser that lays out this text. Once the float has ended there is nothing left to its side, so the remaining lines run from one margin to the other.</p>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 600.0)
+    let fl = lt_must_id(lo, "img")
+    let p2 = lt_must_id(lo, "p2")
+
+    // p0 is 14pt tall with a 6pt margin. p1 is empty in the flow, so p2 starts level with the float.
+    assert lt_approx(fl.rect.x, 310.0, 0.2)
+    assert lt_approx(fl.rect.y, 20.0, 0.2)
+    assert lt_approx(p2.rect.y, 20.0, 0.2)
+
+    // The float with its margins covers x = [300, 400) and y = [20, 68)
+    assert p2.children.len() >= 4u64
+    let beside: u64 = 0
+    let below: u64 = 0
+    for ch in p2.children {
+        if ch.kind == BoxKind.TextLine {
+            let right = 0.0
+            for r in lt_runs(ch, lo) { right = std.f64.max(right, r.x + r.width) }
+            if ch.rect.y < 67.5 {
+                assert right <= 300.5
+                beside = beside + 1u64
+            } else if right > 300.5 {
+                below = below + 1u64
+            }
+        }
+    }
+    assert beside >= 3u64
+    assert below >= 1u64
+}
+
 test "layout wave2 select with UA padding reserves right clearance for chevron" {
     let html = """
     <html><head><style>
