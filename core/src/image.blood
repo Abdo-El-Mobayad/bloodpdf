@@ -172,26 +172,14 @@ priv fn decode_data_uri_impl(id: u32, uri: str, allow_passthrough: bool) -> Data
         img_percent_decode_bytes_lenient(payload_str)
     }
 
-    if mime == "image/png" {
-        return DataUriPayload.Image { image: decode_png_impl(id, raw_bytes.view_of(), allow_passthrough)? }
-    }
-    if mime == "image/jpeg" || mime == "image/jpg" {
-        return DataUriPayload.Image { image: decode_jpeg(id, raw_bytes.view_of())? }
-    }
-    if mime == "image/bmp" || mime == "image/x-ms-bmp" {
-        return DataUriPayload.Image { image: decode_bmp(id, raw_bytes.view_of())? }
-    }
-    if mime == "image/gif" {
-        return DataUriPayload.Image { image: decode_gif(id, raw_bytes.view_of())? }
-    }
-    if mime == "image/svg+xml" || mime == "image/svg" {
-        return DataUriPayload.Svg { source: std.text.from_utf8_lossy(raw_bytes.view_of()) }
-    }
-    if mime == "font/ttf" || mime == "font/truetype" || mime == "font/sfnt" || mime == "font/opentype"
-        || mime == "application/x-font-ttf" || mime == "application/x-font-truetype"
-        || mime == "application/font-sfnt" || mime == "application/octet-stream"
-    {
-        return DataUriPayload.Font { bytes: raw_bytes }
+    match packed_str_idx(";image/png;image/jpeg;image/jpg;image/bmp;image/x-ms-bmp;image/gif;image/svg+xml;image/svg;font/ttf;font/truetype;font/sfnt;font/opentype;application/x-font-ttf;application/x-font-truetype;application/font-sfnt;application/octet-stream;", mime) {
+        0 => return DataUriPayload.Image { image: decode_png_impl(id, raw_bytes.view_of(), allow_passthrough)? }
+        1 | 2 => return DataUriPayload.Image { image: decode_jpeg(id, raw_bytes.view_of())? }
+        3 | 4 => return DataUriPayload.Image { image: decode_bmp(id, raw_bytes.view_of())? }
+        5 => return DataUriPayload.Image { image: decode_gif(id, raw_bytes.view_of())? }
+        6 | 7 => return DataUriPayload.Svg { source: std.text.from_utf8_lossy(raw_bytes.view_of()) }
+        8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 => return DataUriPayload.Font { bytes: raw_bytes }
+        _ => {}
     }
 
     // Fallback magic-byte sniffing if MIME was omitted or generic

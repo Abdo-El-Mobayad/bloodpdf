@@ -284,12 +284,36 @@ priv struct HtmlCappedTag {
     is_svg: bool
 }
 
+// Bitflags cached per interned tag_id for O(1) HTML5 parser checks (0 packed_str_has in hot loop!)
+priv const HTML_TF_VOID: u8 = 1u8
+priv const HTML_TF_CLOSES_P: u8 = 2u8
+priv const HTML_TF_RAW_RCDATA: u8 = 4u8
+priv const HTML_TF_HEADING: u8 = 8u8
+priv const HTML_TF_STOP_COMMON: u8 = 16u8
+priv const HTML_TF_STOP_CELL: u8 = 32u8
+priv const HTML_TF_AUTO_CLOSE: u8 = 64u8
+
+priv fn html_compute_tag_flags(s: str) -> u8 {
+    let f: u8 = 0u8
+    if html_is_void_element(s) { f = f | HTML_TF_VOID }
+    if html_closes_paragraph(s) { f = f | HTML_TF_CLOSES_P }
+    if html_is_raw_text_element(s) || html_is_rcdata_element(s) { f = f | HTML_TF_RAW_RCDATA }
+    if html_is_heading_tag(s) { f = f | HTML_TF_HEADING }
+    if packed_str_has(";table;svg;body;html;", s) { f = f | HTML_TF_STOP_COMMON }
+    if packed_str_has(";tr;thead;tbody;tfoot;", s) { f = f | HTML_TF_STOP_CELL }
+    if packed_str_has(";li;dt;dd;option;optgroup;td;th;tr;thead;tbody;tfoot;caption;colgroup;body;", s) {
+        f = f | HTML_TF_AUTO_CLOSE
+    }
+    f
+}
+
 priv struct HtmlBuilder {
     nodes: Vec<DomNode>
     last_child: Vec<u32>
     attrs: Vec<DomAttr>
     text_buf: std.bytes.Bytes
     tag_pool: Vec<str>
+    tag_flags: Vec<u8>
     tag_map: Map<str, u32>
     open_stack: Vec<u32>
     capped_stack: Vec<HtmlCappedTag>
@@ -297,11 +321,16 @@ priv struct HtmlBuilder {
     strip_next_newline: bool
     styles: Vec<str>
     meta: DocumentMeta
-    // Cached well-known tag ID for O(1) implicit <tbody> insertion
+    // Cached well-known tag/attr IDs for O(1) hot table parsing (0 Map lookups!)
     id_tbody: u16
+    id_td: u16
+    id_th: u16
+    id_tr: u16
+    id_class: u16
+    id_rowspan: u32
 }
 
-priv fn html_intern_str(mut pool: Vec<str>, mut map: Map<str, u32>, s: str) -> u16 {
+priv fn html_intern_str(mut pool: Vec<str>, mut flags: Vec<u8>, mut map: Map<str, u32>, s: str) -> u16 {
     if map.lookup(s) is .Some(id) {
         return id.to_u16()
     }
@@ -310,21 +339,36 @@ priv fn html_intern_str(mut pool: Vec<str>, mut map: Map<str, u32>, s: str) -> u
     }
     let id = pool.len().to_u32()
     let owned = s.clone()
+    flags.push(html_compute_tag_flags(owned))
     pool.push(owned.clone())
     map.insert(move owned, id)
     id.to_u16()
 }
 
 priv fn HtmlBuilder.intern_tag(mut b: HtmlBuilder, s: str) -> u16 {
-    html_intern_str(mut b.tag_pool, mut b.tag_map, s)
+    html_intern_str(mut b.tag_pool, mut b.tag_flags, mut b.tag_map, s)
 }
 
 priv fn HtmlBuilder.intern_tag_slice(mut b: HtmlBuilder, input: str, start: u64, end: u64) -> u16 {
+    let slen = end - start
+    if slen == 2 {
+        let b0 = input.byte(start)
+        if b0 == 't' {
+            let b1 = input.byte(start + 1)
+            if b1 == 'd' { return b.id_td }
+            if b1 == 'r' { return b.id_tr }
+            if b1 == 'h' { return b.id_th }
+        }
+    } else if slen == 5 && input.byte(start) == 'c' && input.byte(start + 1) == 'l'
+        && input.byte(start + 2) == 'a' && input.byte(start + 3) == 's' && input.byte(start + 4) == 's'
+    {
+        return b.id_class
+    }
     let s: view str = input[start..end]
     if b.tag_map.lookup(s) is .Some(id) {
         return id.to_u16()
     }
-    html_intern_str(mut b.tag_pool, mut b.tag_map, s.to_owned())
+    html_intern_str(mut b.tag_pool, mut b.tag_flags, mut b.tag_map, s.to_owned())
 }
 
 priv fn HtmlBuilder.new_with_hint(input_len: u64) -> HtmlBuilder {
@@ -333,10 +377,16 @@ priv fn HtmlBuilder.new_with_hint(input_len: u64) -> HtmlBuilder {
     let est_text: u64 = if input_len > 256 { input_len / 2 } else { 256 }
 
     let tag_pool: Vec<str> = []
+    let tag_flags: Vec<u8> = []
     let tag_map: Map<str, u32> = Map.new()
-    let _ = html_intern_str(mut tag_pool, mut tag_map, "")
-    let doc_tid = html_intern_str(mut tag_pool, mut tag_map, "#document")
-    let id_tbody = html_intern_str(mut tag_pool, mut tag_map, "tbody")
+    let _ = html_intern_str(mut tag_pool, mut tag_flags, mut tag_map, "")
+    let doc_tid = html_intern_str(mut tag_pool, mut tag_flags, mut tag_map, "#document")
+    let id_tbody = html_intern_str(mut tag_pool, mut tag_flags, mut tag_map, "tbody")
+    let id_td = html_intern_str(mut tag_pool, mut tag_flags, mut tag_map, "td")
+    let id_th = html_intern_str(mut tag_pool, mut tag_flags, mut tag_map, "th")
+    let id_tr = html_intern_str(mut tag_pool, mut tag_flags, mut tag_map, "tr")
+    let id_class = html_intern_str(mut tag_pool, mut tag_flags, mut tag_map, "class")
+    let id_rowspan = html_intern_str(mut tag_pool, mut tag_flags, mut tag_map, "rowspan").to_u32()
 
     let nodes: Vec<DomNode> = Vec.with_capacity<DomNode>(est_nodes)
     let last_child: Vec<u32> = Vec.with_capacity<u32>(est_nodes)
@@ -359,6 +409,7 @@ priv fn HtmlBuilder.new_with_hint(input_len: u64) -> HtmlBuilder {
         attrs: Vec.with_capacity<DomAttr>(est_attrs)
         text_buf: std.bytes.Bytes.with_capacity(est_text)
         tag_pool
+        tag_flags
         tag_map
         open_stack
         capped_stack: []
@@ -367,6 +418,11 @@ priv fn HtmlBuilder.new_with_hint(input_len: u64) -> HtmlBuilder {
         styles: []
         meta: DocumentMeta.default()
         id_tbody
+        id_td
+        id_th
+        id_tr
+        id_class
+        id_rowspan
     }
 }
 
@@ -567,6 +623,13 @@ priv fn HtmlBuilder.close_if_open_in_scope(mut b: HtmlBuilder, target: str, stop
             }
             return
         }
+        let tf = b.tag_flags[tid]
+        if (tf & HTML_TF_STOP_COMMON) != 0u8 {
+            return
+        }
+        if stop_group == STOP_CELL && (tf & HTML_TF_STOP_CELL) != 0u8 {
+            return
+        }
         if html_is_scope_stop(t, stop_group) {
             return
         }
@@ -574,14 +637,47 @@ priv fn HtmlBuilder.close_if_open_in_scope(mut b: HtmlBuilder, target: str, stop
     }
 }
 
-priv fn HtmlBuilder.auto_close_before_start(mut b: HtmlBuilder, tag_lower: str) {
+priv fn HtmlBuilder.auto_close_before_start_id(mut b: HtmlBuilder, tag_id: u16, tag_lower: str) {
     if b.svg_depth > 0 || !b.capped_stack.is_empty() {
         return
     }
-    if html_closes_paragraph(tag_lower) {
+    let fl = b.tag_flags[tag_id.to_u64()]
+    if (fl & (HTML_TF_CLOSES_P | HTML_TF_AUTO_CLOSE | HTML_TF_HEADING)) == 0u8 {
+        return
+    }
+    if tag_id == b.id_td || tag_id == b.id_th {
+        // Fast path: <td>/<th> directly inside <tr> (or table section) has nothing to auto-close!
+        let pid = b.current_parent()
+        let ptid = b.nodes[pid.to_u64()].tag_id.to_u64()
+        if (b.tag_flags[ptid] & (HTML_TF_STOP_COMMON | HTML_TF_STOP_CELL)) != 0u8 {
+            return
+        }
+        b.close_if_open_in_scope("td", STOP_CELL)
+        b.close_if_open_in_scope("th", STOP_CELL)
+        return
+    }
+    if (fl & HTML_TF_CLOSES_P) != 0u8 {
         b.close_if_open_in_scope("p", STOP_P)
     }
-    if tag_lower == "li" {
+    if tag_id == b.id_tr {
+        let pid = b.current_parent()
+        let ptid = b.nodes[pid.to_u64()].tag_id
+        if ptid == b.id_tbody {
+            return
+        }
+        b.close_if_open_in_scope("td", STOP_ROW)
+        b.close_if_open_in_scope("th", STOP_ROW)
+        b.close_if_open_in_scope("tr", STOP_ROW)
+        b.close_if_open_in_scope("colgroup", STOP_TABLE)
+        b.close_if_open_in_scope("caption", STOP_TABLE)
+        // WHATWG HTML5: <tr> directly inside <table> inserts an implicit <tbody>
+        let pid2 = b.current_parent()
+        let pnode = b.nodes[pid2.to_u64()]
+        if pnode.kind == NodeKind.Element && b.tag_pool[pnode.tag_id.to_u64()] == "table" {
+            let tbody_id = b.append_node(NodeKind.Element, b.id_tbody, false, 0u32, 0u32)
+            let _ = b.push_open(tbody_id, b.id_tbody, false)
+        }
+    } else if tag_lower == "li" {
         b.close_if_open_in_scope("li", STOP_LI)
     } else if tag_lower == "dt" || tag_lower == "dd" {
         b.close_if_open_in_scope("dt", STOP_DL)
@@ -591,22 +687,6 @@ priv fn HtmlBuilder.auto_close_before_start(mut b: HtmlBuilder, tag_lower: str) 
     } else if tag_lower == "optgroup" {
         b.close_if_open_in_scope("option", STOP_SEL)
         b.close_if_open_in_scope("optgroup", STOP_SEL)
-    } else if tag_lower == "td" || tag_lower == "th" {
-        b.close_if_open_in_scope("td", STOP_CELL)
-        b.close_if_open_in_scope("th", STOP_CELL)
-    } else if tag_lower == "tr" {
-        b.close_if_open_in_scope("td", STOP_ROW)
-        b.close_if_open_in_scope("th", STOP_ROW)
-        b.close_if_open_in_scope("tr", STOP_ROW)
-        b.close_if_open_in_scope("colgroup", STOP_TABLE)
-        b.close_if_open_in_scope("caption", STOP_TABLE)
-        // WHATWG HTML5: <tr> directly inside <table> inserts an implicit <tbody>
-        let pid = b.current_parent()
-        let pnode = b.nodes[pid.to_u64()]
-        if pnode.kind == NodeKind.Element && b.tag_pool[pnode.tag_id.to_u64()] == "table" {
-            let tbody_id = b.append_node(NodeKind.Element, b.id_tbody, false, 0u32, 0u32)
-            let _ = b.push_open(tbody_id, b.id_tbody, false)
-        }
     } else if tag_lower == "thead" || tag_lower == "tbody" || tag_lower == "tfoot" {
         b.close_if_open_in_scope("td", STOP_TABLE)
         b.close_if_open_in_scope("th", STOP_TABLE)
@@ -628,11 +708,11 @@ priv fn HtmlBuilder.auto_close_before_start(mut b: HtmlBuilder, tag_lower: str) 
     } else if tag_lower == "colgroup" {
         b.close_if_open_in_scope("colgroup", STOP_TABLE)
         b.close_if_open_in_scope("caption", STOP_TABLE)
-    } else if html_is_heading_tag(tag_lower) {
+    } else if (fl & HTML_TF_HEADING) != 0u8 {
         // Auto-close an unclosed heading if another heading immediately starts
         let parent_id = b.current_parent()
         let ptid = b.nodes[parent_id.to_u64()].tag_id.to_u64()
-        if html_is_heading_tag(b.tag_pool[ptid]) {
+        if (b.tag_flags[ptid] & HTML_TF_HEADING) != 0u8 {
             b.pop_top()
         }
     } else if tag_lower == "body" {
@@ -641,6 +721,20 @@ priv fn HtmlBuilder.auto_close_before_start(mut b: HtmlBuilder, tag_lower: str) 
 }
 
 priv fn HtmlBuilder.handle_end_tag(mut b: HtmlBuilder, raw_tag: str) {
+    // O(1) zero-alloc fast path: 99.9% of end tags match the exact top of open_stack!
+    if b.capped_stack.is_empty() && b.open_stack.len() > 1 {
+        let top_idx = b.open_stack.len() - 1
+        let top_id = b.open_stack[top_idx]
+        let top_node = b.nodes[top_id.to_u64()]
+        let top_tag: view str = b.tag_pool[top_node.tag_id.to_u64()]
+        if top_tag == raw_tag {
+            b.open_stack.truncate(top_idx)
+            if top_node.is_svg && b.svg_depth > 0 {
+                b.svg_depth -= 1
+            }
+            return
+        }
+    }
     let tag_lower = std.text.ascii_lower_str(raw_tag)
     if html_is_void_element(tag_lower) && b.svg_depth == 0 {
         return
@@ -822,12 +916,28 @@ priv fn HtmlBuilder.parse_attributes(mut b: HtmlBuilder, input: str, mut pos: u6
                 if q == '"' || q == '\'' {
                     pos += 1
                     let vs = pos
-                    while pos < n && input.byte(pos) != q {
+                    let has_amp = false
+                    while pos < n {
+                        let c = input.byte(pos)
+                        if c == q {
+                            break
+                        }
+                        if c == '&' {
+                            has_amp = true
+                        }
                         pos += 1
                     }
-                    let before = b.text_buf.len()
-                    decode_html_entities_into(input, vs, pos, true, mut b.text_buf)
-                    val_len = (b.text_buf.len() - before).to_u32()
+                    if !has_amp {
+                        if pos > vs {
+                            let av: view str = input[vs..pos]
+                            b.text_buf.push_str(av)
+                            val_len = (pos - vs).to_u32()
+                        }
+                    } else {
+                        let before = b.text_buf.len()
+                        decode_html_entities_into(input, vs, pos, true, mut b.text_buf)
+                        val_len = (b.text_buf.len() - before).to_u32()
+                    }
                     if pos < n && input.byte(pos) == q {
                         pos += 1
                     }
@@ -1056,8 +1166,7 @@ priv fn HtmlBuilder.attrs_have_multi_rowspan(b: HtmlBuilder, attr_start: u32, at
     let i = s
     while i < e && i < b.attrs.len() {
         let a = b.attrs[i]
-        let aname: view str = b.tag_pool[a.name_id.to_u64()]
-        if aname == "rowspan" && a.val_len > 0 {
+        if a.name_id == b.id_rowspan && a.val_len > 0 {
             let vs = a.val_start.to_u64()
             let ve = vs + a.val_len.to_u64()
             let val: u32 = 0
@@ -1153,26 +1262,36 @@ priv fn StreamingHtmlParser.step_on_str(mut p: StreamingHtmlParser, input: str, 
 
     let pos = p.cursor
     while pos < n {
-        // Scan text up to next '<'
+        // Scan text up to next '<' (tracking '&' in the same pass to skip entity scan!)
         let text_start = pos
-        while pos < n && input.byte(pos) != '<' {
+        let text_has_amp = false
+        while pos < n {
+            let tb = input.byte(pos)
+            if tb == '<' {
+                break
+            }
+            if tb == '&' {
+                text_has_amp = true
+            }
             pos += 1
         }
         if pos > text_start {
             let emit_end = pos
             if !is_eof && pos == n {
                 // Hold back trailing partial entity '&...' (up to 32 bytes) or trailing '\r'
-                let lim = if emit_end > text_start + 32 { emit_end - 32 } else { text_start }
-                let scan = emit_end
-                while scan > lim {
-                    scan -= 1
-                    let cb = input.byte(scan)
-                    if cb == ';' || html_is_space(cb) {
-                        break
-                    }
-                    if cb == '&' {
-                        emit_end = scan
-                        break
+                if text_has_amp {
+                    let lim = if emit_end > text_start + 32 { emit_end - 32 } else { text_start }
+                    let scan = emit_end
+                    while scan > lim {
+                        scan -= 1
+                        let cb = input.byte(scan)
+                        if cb == ';' || html_is_space(cb) {
+                            break
+                        }
+                        if cb == '&' {
+                            emit_end = scan
+                            break
+                        }
                     }
                 }
                 if p.builder.strip_next_newline && emit_end > text_start && input.byte(emit_end - 1) == '\r' {
@@ -1192,7 +1311,7 @@ priv fn StreamingHtmlParser.step_on_str(mut p: StreamingHtmlParser, input: str, 
                 }
             }
             if emit_end > chunk_start {
-                p.builder.push_text_bytes_range(input, chunk_start, emit_end, true)
+                p.builder.push_text_bytes_range(input, chunk_start, emit_end, text_has_amp)
             }
             if !is_eof && emit_end < pos {
                 p.cursor = emit_end
@@ -1253,6 +1372,37 @@ priv fn StreamingHtmlParser.step_on_str(mut p: StreamingHtmlParser, input: str, 
 
         // End tag: </tag ...>
         if next_b == '/' {
+            // Ultra-fast 2-byte table close fast-path: </td> and </tr> (0 slice/lower/handle_end_tag!)
+            if pos + 4 < n && input.byte(pos + 2) == 't' && input.byte(pos + 4) == '>'
+                && p.builder.capped_stack.is_empty() && p.builder.open_stack.len() > 1
+            {
+                let b3 = input.byte(pos + 3)
+                if b3 == 'd' || b3 == 'r' {
+                    let want_tid = if b3 == 'd' { p.builder.id_td } else { p.builder.id_tr }
+                    let top_idx = p.builder.open_stack.len() - 1
+                    let top_id = p.builder.open_stack[top_idx]
+                    if p.builder.nodes[top_id.to_u64()].tag_id == want_tid && !p.builder.nodes[top_id.to_u64()].is_svg {
+                        p.builder.open_stack.truncate(top_idx)
+                        pos += 5
+                        if b3 == 'r' && p.stream_tbody_id != DOM_NONE && p.stream_nested_table == 0
+                            && p.builder.current_parent() == p.stream_tbody_id
+                        {
+                            p.stream_batch_rows += 1
+                            if p.stream_batch_rows >= p.batch_row_limit && !p.stream_has_rowspan && !p.stream_disabled {
+                                p.cursor = pos
+                                return HtmlFeedStep.BatchReady {
+                                    container_id: p.stream_tbody_id
+                                    batch_node_start: p.stream_mark.nodes_len.to_u32()
+                                    base_elem_index: p.stream_base_elem_idx
+                                    is_table_rows: true
+                                    mark: p.stream_mark
+                                }
+                            }
+                        }
+                        continue
+                    }
+                }
+            }
             let q = pos + 2
             while q < n && html_is_space(input.byte(q)) { q += 1 }
             let name_start = q
@@ -1297,6 +1447,71 @@ priv fn StreamingHtmlParser.step_on_str(mut p: StreamingHtmlParser, input: str, 
 
         // Start tag: <tag ...>
         if html_is_tag_name_start(next_b) {
+            // Ultra-fast hot table start-tag path: <tr>, <td>, <td class="..."> (0 map/attr-parser overhead!)
+            if next_b == 't' && pos + 3 < n && p.builder.svg_depth == 0 && p.builder.capped_stack.is_empty() {
+                let b2 = input.byte(pos + 2)
+                let b3 = input.byte(pos + 3)
+                if b2 == 'r' && b3 == '>' {
+                    let ptid = p.builder.nodes[p.builder.current_parent().to_u64()].tag_id
+                    if ptid == p.builder.id_tbody {
+                        if p.stream_tbody_id == DOM_NONE && !p.stream_disabled {
+                            if p.builder.check_open_tbody_is_direct_body_table() is .Some(tid) {
+                                p.stream_tbody_id = tid
+                                p.stream_mark = HtmlBatchMark {
+                                    nodes_len: p.builder.nodes.len()
+                                    attrs_len: p.builder.attrs.len()
+                                    text_len: p.builder.text_buf.len()
+                                    container_id: tid
+                                }
+                                p.stream_batch_rows = 0
+                                p.stream_base_elem_idx = 0
+                                p.stream_has_rowspan = false
+                                p.stream_nested_table = 0
+                            }
+                        }
+                        let a_st = p.builder.attrs.len().to_u32()
+                        let nid = p.builder.append_node(NodeKind.Element, p.builder.id_tr, false, a_st, 0u32)
+                        let _ = p.builder.push_open(nid, p.builder.id_tr, false)
+                        pos += 4
+                        continue
+                    }
+                } else if b2 == 'd' && (b3 == '>' || b3 == ' ') {
+                    let ptid = p.builder.nodes[p.builder.current_parent().to_u64()].tag_id
+                    if ptid == p.builder.id_tr {
+                        if b3 == '>' {
+                            let a_st = p.builder.attrs.len().to_u32()
+                            let nid = p.builder.append_node(NodeKind.Element, p.builder.id_td, false, a_st, 0u32)
+                            let _ = p.builder.push_open(nid, p.builder.id_td, false)
+                            pos += 4
+                            continue
+                        }
+                        if pos + 12 < n && input.matches_at(pos + 4, "class=\"") {
+                            let q = pos + 11
+                            let has_amp = false
+                            while q < n {
+                                let cb = input.byte(q)
+                                if cb == '"' { break }
+                                if cb == '&' { has_amp = true; break }
+                                q += 1
+                            }
+                            if !has_amp && q + 1 < n && input.byte(q) == '"' && input.byte(q + 1) == '>' {
+                                let vs = p.builder.text_buf.len().to_u32()
+                                let vl = (q - (pos + 11)).to_u32()
+                                if vl > 0 {
+                                    let av: view str = input[pos + 11..q]
+                                    p.builder.text_buf.push_str(av)
+                                }
+                                let a_st = p.builder.attrs.len().to_u32()
+                                p.builder.attrs.push(DomAttr { name_id: p.builder.id_class.to_u32(), val_start: vs, val_len: vl })
+                                let nid = p.builder.append_node(NodeKind.Element, p.builder.id_td, false, a_st, 1u32)
+                                let _ = p.builder.push_open(nid, p.builder.id_td, false)
+                                pos = q + 2
+                                continue
+                            }
+                        }
+                    }
+                }
+            }
             let name_start = pos + 1
             let q = name_start
             while q < n && html_is_tag_name_char(input.byte(q)) { q += 1 }
@@ -1325,8 +1540,8 @@ priv fn StreamingHtmlParser.step_on_str(mut p: StreamingHtmlParser, input: str, 
             }
 
             if !in_svg {
-                p.builder.auto_close_before_start(tag_lower)
-                if p.stream_tbody_id == DOM_NONE && !p.stream_disabled && tag_lower == "tr" {
+                p.builder.auto_close_before_start_id(stored_tid, tag_lower)
+                if p.stream_tbody_id == DOM_NONE && !p.stream_disabled && stored_tid == p.builder.id_tr {
                     if p.builder.check_open_tbody_is_direct_body_table() is .Some(tid) {
                         p.stream_tbody_id = tid
                         p.stream_mark = HtmlBatchMark {
@@ -1347,7 +1562,8 @@ priv fn StreamingHtmlParser.step_on_str(mut p: StreamingHtmlParser, input: str, 
                 p.builder.extract_meta_from_range(attr_start, attr_len)
             }
 
-            let is_void = !in_svg && html_is_void_element(tag_lower)
+            let tfl = p.builder.tag_flags[stored_tid.to_u64()]
+            let is_void = !in_svg && (tfl & HTML_TF_VOID) != 0u8
             let should_self_close = is_void || (in_svg && self_closing)
             let node_id = p.builder.append_node(NodeKind.Element, stored_tid, in_svg, attr_start, attr_len)
 
@@ -1355,7 +1571,7 @@ priv fn StreamingHtmlParser.step_on_str(mut p: StreamingHtmlParser, input: str, 
                 if tag_lower == "table" {
                     p.stream_nested_table += 1
                     p.stream_disabled = true
-                } else if (tag_lower == "td" || tag_lower == "th") && attr_len > 0 {
+                } else if (stored_tid == p.builder.id_td || stored_tid == p.builder.id_th) && attr_len > 0 {
                     if p.builder.attrs_have_multi_rowspan(attr_start, attr_len) {
                         p.stream_has_rowspan = true
                     }
@@ -1365,7 +1581,7 @@ priv fn StreamingHtmlParser.step_on_str(mut p: StreamingHtmlParser, input: str, 
             if !should_self_close {
                 let pushed_to_open = p.builder.push_open(node_id, stored_tid, in_svg)
 
-                if !in_svg && tag_lower == "tbody" && p.stream_tbody_id == DOM_NONE && !p.stream_disabled {
+                if !in_svg && stored_tid == p.builder.id_tbody && p.stream_tbody_id == DOM_NONE && !p.stream_disabled {
                     if p.builder.check_open_tbody_is_direct_body_table() is .Some(tid) {
                         p.stream_tbody_id = tid
                         p.stream_mark = HtmlBatchMark {
@@ -1385,7 +1601,7 @@ priv fn StreamingHtmlParser.step_on_str(mut p: StreamingHtmlParser, input: str, 
                     p.builder.strip_next_newline = true
                 }
 
-                if !in_svg && (html_is_raw_text_element(tag_lower) || html_is_rcdata_element(tag_lower)) {
+                if !in_svg && (tfl & HTML_TF_RAW_RCDATA) != 0u8 {
                     let (raw_end, next_pos) = html_find_closing_raw_tag(input, pos, tag_lower)
                     let raw_start = pos
                     if tag_lower == "textarea" && raw_start < raw_end {

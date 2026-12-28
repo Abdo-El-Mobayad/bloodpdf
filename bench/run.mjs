@@ -39,6 +39,7 @@ const fontsDir = join(rootDir, 'web', 'fonts');
 const args = process.argv.slice(2);
 const wantMarkdown = args.includes('--markdown');
 const wantJson = args.includes('--json');
+const noCompress = args.includes('--no-compress');
 const runsIdx = args.indexOf('--runs');
 const RUNS = runsIdx !== -1 && args[runsIdx + 1] ? Math.max(1, Number(args[runsIdx + 1]) || 3) : 5;
 const CLI_RUNS = Math.min(3, RUNS);
@@ -275,6 +276,7 @@ async function main() {
     { id: 'invoice', label: 'Enterprise SaaS Invoice (1p, USD/EUR + SVG QR)', html: getPresetById('invoice').html },
     { id: 'report', label: 'Executive Financial Report (multi-page + SVG charts)', html: getPresetById('report').html },
     { id: 'stress50', label: '50-Page Table Stress Test (2,150 rows)', html: getPresetById('stress50').html },
+    { id: 'stress100', label: '100-Page Table Stress Test (4,300 rows)', html: getPresetById('stress100').html },
   ];
 
   const workDir = mkdtempSync(join(tmpdir(), 'bloodpdf-bench-'));
@@ -345,11 +347,12 @@ async function main() {
         weasyColdMs: null,
       };
 
-      // bloodpdf Wasm (1 warmup + RUNS measured)
-      engine.renderDetailed(w.html);
+      // bloodpdf Wasm (3 warmups for V8 TurboFan tier-up + RUNS measured)
+      const wasmOpts = noCompress ? { compress: false } : {};
+      for (let i = 0; i < 3; i++) engine.renderDetailed(w.html, wasmOpts);
       const wasmTimes = [];
       for (let i = 0; i < RUNS; i++) {
-        const r = engine.renderDetailed(w.html);
+        const r = engine.renderDetailed(w.html, wasmOpts);
         wasmTimes.push(r.renderMs);
         row.pages = r.pageCount;
         row.pdfBytes = r.bytes;
@@ -360,9 +363,10 @@ async function main() {
       // bloodpdf Native CLI (cold process start + font load + render + write PDF)
       const nativeTimes = [];
       const nativeRss = [];
+      const compressFlags = noCompress ? ['--no-compress'] : [];
       for (let i = 0; i < CLI_RUNS; i++) {
         const outPdf = join(workDir, `native-${w.id}-${i}.pdf`);
-        const run = runWithRss(nativeBin, [htmlFiles[w.id], '-o', outPdf, ...fontFlags]);
+        const run = runWithRss(nativeBin, [htmlFiles[w.id], '-o', outPdf, ...fontFlags, ...compressFlags]);
         if (run.status !== 0) {
           throw new Error(`Native CLI failed on ${w.id}: ${run.stderr}`);
         }

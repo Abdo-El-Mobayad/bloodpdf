@@ -768,21 +768,21 @@ test "engine overflow-wrap break-word wraps 200-char unbroken URL onto multiple 
     assert res.page_count == 1u32
     assert engine_test_bytes_contains_ascii(res.pdf_bytes.view_of(), "https://api.example.invalid")
     assert engine_test_bytes_contains_ascii(res.pdf_bytes.view_of(), "deadbeef")
-    // Verify the single unbroken URL produced at least 4 separate BT..ET text blocks in the PDF stream
+    // Verify the single unbroken URL produced at least 4 separate positioned text lines (` Tm\n` / ` Td\n`)
     let pdf_str = res.pdf_bytes.view_of()
-    let bt_count: u64 = 0
+    let pos_count: u64 = 0
     let n = pdf_str.len()
     for i in 0..n {
         if i + 3u64 < n
-            && pdf_str[i] == 10u8
-            && pdf_str[i + 1u64] == 66u8
-            && pdf_str[i + 2u64] == 84u8
+            && pdf_str[i] == 32u8
+            && pdf_str[i + 1u64] == 84u8
+            && (pdf_str[i + 2u64] == 109u8 || pdf_str[i + 2u64] == 100u8)
             && pdf_str[i + 3u64] == 10u8
         {
-            bt_count = bt_count + 1u64
+            pos_count = pos_count + 1u64
         }
     }
-    assert bt_count >= 4u64
+    assert pos_count >= 4u64
 }
 
 test "streaming renderer 300-row table produces bit-identical PDF across arbitrary chunk sizes" {

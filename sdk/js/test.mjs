@@ -1511,43 +1511,79 @@ async function main() {
 
   await test('GH #6: &shy; soft hyphen — unbroken strip, narrow 2-line break & multi-&shy; word', async () => {
     /**
-     * Extract text strings grouped by PDF text block (BT ... ET) from a Std14 content stream.
-     * Joins parenthesized PDF string literals within each BT..ET block (handling kerning TJ arrays).
+     * Extract text lines grouped by baseline Y from Std14 content streams
+     * (handles both single-run and coalesced multi-Tm BT..ET blocks).
      */
     const extractTextLines = (pdf) => {
       const streams = extractPageContentStreams(pdf);
       const lines = [];
+      const parseLiterals = (chunk) => {
+        let out = '';
+        let i = 0;
+        while (i < chunk.length) {
+          if (chunk[i] === '(') {
+            i++;
+            let depth = 1;
+            while (i < chunk.length && depth > 0) {
+              if (chunk[i] === '\\' && i + 1 < chunk.length) {
+                out += chunk[i + 1];
+                i += 2;
+              } else if (chunk[i] === '(') {
+                depth++;
+                out += '(';
+                i++;
+              } else if (chunk[i] === ')') {
+                depth--;
+                if (depth > 0) out += ')';
+                i++;
+              } else {
+                out += chunk[i];
+                i++;
+              }
+            }
+          } else {
+            i++;
+          }
+        }
+        return out;
+      };
       for (const s of streams) {
         const blocks = s.match(/BT[\s\S]*?ET/g) || [];
         for (const blk of blocks) {
-          let lineText = '';
-          let i = 0;
-          while (i < blk.length) {
-            if (blk[i] === '(') {
-              i++;
-              let depth = 1;
-              while (i < blk.length && depth > 0) {
-                if (blk[i] === '\\' && i + 1 < blk.length) {
-                  lineText += blk[i + 1];
-                  i += 2;
-                } else if (blk[i] === '(') {
-                  depth++;
-                  lineText += '(';
-                  i++;
-                } else if (blk[i] === ')') {
-                  depth--;
-                  if (depth > 0) lineText += ')';
-                  i++;
-                } else {
-                  lineText += blk[i];
-                  i++;
-                }
+          const posRe = /(?:[-\d.]+\s+[-\d.]+\s+[-\d.]+\s+[-\d.]+\s+[-\d.]+\s+([-\d.]+)\s+Tm|([-\d.]+)\s+([-\d.]+)\s+Td)/g;
+          const matches = [...blk.matchAll(posRe)];
+          if (matches.length === 0) {
+            const t = parseLiterals(blk);
+            if (t.length > 0) lines.push(t);
+          } else {
+            let curY = null;
+            let curLine = '';
+            for (let mIdx = 0; mIdx < matches.length; mIdx++) {
+              const m = matches[mIdx];
+              let nextY;
+              if (m[1] !== undefined) {
+                nextY = Number(m[1]);
+              } else {
+                const dy = Number(m[3]);
+                nextY = (curY ?? 0) + dy;
               }
-            } else {
-              i++;
+              const start = m.index + m[0].length;
+              const end = mIdx + 1 < matches.length ? matches[mIdx + 1].index : blk.length;
+              const t = parseLiterals(blk.slice(start, end));
+              if (t.length === 0) {
+                curY = nextY;
+                continue;
+              }
+              if (curY !== null && Math.abs(curY - nextY) > 1e-3) {
+                if (curLine.length > 0) lines.push(curLine);
+                curLine = t;
+              } else {
+                curLine += t;
+              }
+              curY = nextY;
             }
+            if (curLine.length > 0) lines.push(curLine);
           }
-          if (lineText.length > 0) lines.push(lineText);
         }
       }
       return lines;
@@ -1658,23 +1694,59 @@ async function main() {
   await test('Goldmine: HTML5 entities (&Tab;/&NewLine;), U+2060 WJ zero-tofu & UAX #14 line breaking (ZWSP, WJ, hyphens:none)', async () => {
     const extractTextLines = (pdf) => {
       const lines = [];
+      const parseLiterals = (chunk) => {
+        let t = '';
+        let i = 0;
+        while (i < chunk.length) {
+          if (chunk[i] === '(') {
+            i++;
+            let depth = 1;
+            while (i < chunk.length && depth > 0) {
+              if (chunk[i] === '\\' && i + 1 < chunk.length) { t += chunk[i + 1]; i += 2; }
+              else if (chunk[i] === '(') { depth++; t += '('; i++; }
+              else if (chunk[i] === ')') { depth--; if (depth > 0) t += ')'; i++; }
+              else { t += chunk[i++]; }
+            }
+          } else { i++; }
+        }
+        return t;
+      };
       for (const s of extractPageContentStreams(pdf)) {
         for (const blk of s.match(/BT[\s\S]*?ET/g) || []) {
-          let t = '';
-          let i = 0;
-          while (i < blk.length) {
-            if (blk[i] === '(') {
-              i++;
-              let depth = 1;
-              while (i < blk.length && depth > 0) {
-                if (blk[i] === '\\' && i + 1 < blk.length) { t += blk[i + 1]; i += 2; }
-                else if (blk[i] === '(') { depth++; t += '('; i++; }
-                else if (blk[i] === ')') { depth--; if (depth > 0) t += ')'; i++; }
-                else { t += blk[i++]; }
+          const posRe = /(?:[-\d.]+\s+[-\d.]+\s+[-\d.]+\s+[-\d.]+\s+[-\d.]+\s+([-\d.]+)\s+Tm|([-\d.]+)\s+([-\d.]+)\s+Td)/g;
+          const matches = [...blk.matchAll(posRe)];
+          if (matches.length === 0) {
+            const t = parseLiterals(blk);
+            if (t.length > 0) lines.push(t);
+          } else {
+            let curY = null;
+            let curLine = '';
+            for (let mIdx = 0; mIdx < matches.length; mIdx++) {
+              const m = matches[mIdx];
+              let nextY;
+              if (m[1] !== undefined) {
+                nextY = Number(m[1]);
+              } else {
+                const dy = Number(m[3]);
+                nextY = (curY ?? 0) + dy;
               }
-            } else { i++; }
+              const start = m.index + m[0].length;
+              const end = mIdx + 1 < matches.length ? matches[mIdx + 1].index : blk.length;
+              const t = parseLiterals(blk.slice(start, end));
+              if (t.length === 0) {
+                curY = nextY;
+                continue;
+              }
+              if (curY !== null && Math.abs(curY - nextY) > 1e-3) {
+                if (curLine.length > 0) lines.push(curLine);
+                curLine = t;
+              } else {
+                curLine += t;
+              }
+              curY = nextY;
+            }
+            if (curLine.length > 0) lines.push(curLine);
           }
-          if (t.length > 0) lines.push(t);
         }
       }
       return lines;
@@ -1745,6 +1817,72 @@ async function main() {
       assert.ok(Math.abs(boxes[0][2] - 200) < 0.1 && Math.abs(boxes[0][3] - 200) < 0.1);
       const pageStream = extractPageContentStreams(pagePdf).join('\n');
       assert.ok(pageStream.includes('1 1 0 rg'), 'expected yellow body canvas fill (1 1 0 rg) on page');
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  await test('Render option: compress: false omits /FlateDecode on page streams & preserves landscape + content', async () => {
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      const rows = Array.from({ length: 40 }, (_, i) => `<tr><td>Row ${i + 1}</td><td>Value ${(i + 1) * 123}</td></tr>`).join('');
+      const html = `<!doctype html><html><body><h1>Compression Toggle</h1><table>${rows}</table></body></html>`;
+
+      const compressed = engine.renderDetailed(html, { pageSize: 'A4' });
+      const uncompressed = engine.renderDetailed(html, { pageSize: 'A4', compress: false });
+      const uncompressedLandscape = engine.renderDetailed(html, {
+        pageSize: 'A4',
+        landscape: true,
+        compress: false,
+      });
+
+      assertValidPdf(compressed.pdf, 'compress: true (default)');
+      assertValidPdf(uncompressed.pdf, 'compress: false');
+      assertValidPdf(uncompressedLandscape.pdf, 'compress: false + landscape: true');
+
+      assert.equal(uncompressed.pageCount, compressed.pageCount, 'page count must match regardless of compress flag');
+      assert.ok(
+        uncompressed.bytes > compressed.bytes,
+        `expected uncompressed PDF (${uncompressed.bytes} B) > compressed PDF (${compressed.bytes} B)`
+      );
+
+      // Verify every page content stream in compress: true uses /FlateDecode and in compress: false does NOT
+      const getPageContentObjs = (pdf) => {
+        const objs = parsePdfObjects(pdf);
+        const contentObjs = [];
+        for (const obj of objs.values()) {
+          if (obj.dict.includes('/Type /Page') && !obj.dict.includes('/Type /Pages')) {
+            const m = /\/Contents\s+(\d+)\s+0\s+R/.exec(obj.dict);
+            assert.ok(m, 'page missing /Contents reference');
+            contentObjs.push(objs.get(Number(m[1])));
+          }
+        }
+        return contentObjs;
+      };
+
+      const compStreams = getPageContentObjs(compressed.pdf);
+      const rawStreams = getPageContentObjs(uncompressed.pdf);
+      assert.equal(rawStreams.length, compStreams.length);
+      assert.ok(rawStreams.length >= 1);
+      for (const s of compStreams) {
+        assert.ok(s.dict.includes('/FlateDecode'), 'default compressed page stream must use /FlateDecode');
+      }
+      for (const s of rawStreams) {
+        assert.ok(!s.dict.includes('/FlateDecode'), 'compress: false page stream must NOT use /FlateDecode');
+        assert.ok(s.inflatedText.includes('BT') && s.inflatedText.includes('ET'), 'raw stream must contain readable PDF text ops');
+      }
+      // Identical logical page content stream bytes once compressed stream is inflated
+      for (let i = 0; i < compStreams.length; i++) {
+        assert.equal(rawStreams[i].inflatedText, compStreams[i].inflatedText, `page ${i + 1} content stream mismatch`);
+      }
+
+      // Verify bit 0 (landscape) + bit 1 (no_compress) work simultaneously
+      const landBoxes = extractMediaBoxes(uncompressedLandscape.pdf);
+      assert.ok(landBoxes.length >= 1);
+      assert.ok(Math.abs(landBoxes[0][2] - 841.89) < 0.05 && Math.abs(landBoxes[0][3] - 595.28) < 0.05);
+      for (const s of getPageContentObjs(uncompressedLandscape.pdf)) {
+        assert.ok(!s.dict.includes('/FlateDecode'), 'landscape + compress: false page stream must NOT use /FlateDecode');
+      }
     } finally {
       engine.dispose();
     }

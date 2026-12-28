@@ -238,6 +238,9 @@ pub fn bloodpdf_register_font(
 ///
 /// Pass `page_w_pt <= 0` or `page_h_pt <= 0` for default A4 (`595.28 x 841.89` pt).
 /// Pass negative `margin_*_pt` to use the engine default / `@page` margins.
+/// `landscape` is a backwards-compatible flags bitmask:
+///   - bit 0 (`1`): landscape page orientation
+///   - bit 1 (`2`): disable Flate compression on page content streams (`compress = false`)
 /// Returns 0 on success or < 0 on error.
 @export("bloodpdf_render")
 pub fn bloodpdf_render(
@@ -290,7 +293,8 @@ pub fn bloodpdf_render(
     if margin_left_pt >= 0.0 {
         opts.margin_left = margin_left_pt
     }
-    opts.landscape = landscape != 0
+    opts.landscape = (landscape & 1u32) != 0u32
+    opts.compress = (landscape & 2u32) == 0u32
     opts.extra_css = move css_str
 
     let res = bloodpdf.render_html_to_pdf_with_registries(

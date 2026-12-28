@@ -412,7 +412,7 @@ pub fn DomTree.attr_value(tree: DomTree, attr_idx: u64) -> str {
 
 pub fn DomTree.node_get_attr(tree: DomTree, node_id: u32, name: str) -> Option<str> {
     let idx = node_id.to_u64()
-    if idx >= tree.nodes.len() || tree.nodes[idx].kind != NodeKind.Element {
+    if idx >= tree.nodes.len() || tree.nodes[idx].kind != NodeKind.Element || tree.nodes[idx].data_len == 0 {
         return .None
     }
     let start = tree.nodes[idx].data_start.to_u64()
@@ -440,7 +440,7 @@ pub fn DomTree.node_get_attr(tree: DomTree, node_id: u32, name: str) -> Option<s
 
 pub fn DomTree.node_has_attr(tree: DomTree, node_id: u32, name: str) -> bool {
     let idx = node_id.to_u64()
-    if idx >= tree.nodes.len() || tree.nodes[idx].kind != NodeKind.Element {
+    if idx >= tree.nodes.len() || tree.nodes[idx].kind != NodeKind.Element || tree.nodes[idx].data_len == 0 {
         return false
     }
     let start = tree.nodes[idx].data_start.to_u64()
@@ -2451,6 +2451,7 @@ pub struct TextRunPool {
     pub mark_y_spans: Vec<(u32, u32, u16)>
     pub spacings: Vec<TextSpacing>
     pub run_styles: Vec<RunStyle>
+    pub last_rs_idx: u16 = 0u16
     pub retain_all_text: bool
 }
 
@@ -2468,6 +2469,7 @@ pub fn TextRunPool.new() -> TextRunPool {
         mark_y_spans: []
         spacings: [TextSpacing { letter_spacing: 0.0, word_spacing: 0.0 }]
         run_styles: []
+        last_rs_idx: 0u16
         retain_all_text: false
     }
 }
@@ -2481,6 +2483,15 @@ pub fn TextRunPool.intern_run_style(
     flags: u16,
 ) -> u16 {
     let n = pool.run_styles.len()
+    let mru = pool.last_rs_idx.to_u64()
+    if mru < n {
+        let s = pool.run_styles[mru]
+        if s.font_id == font_id && s.font_size == font_size && s.color == color
+            && s.spacing_idx == spacing_idx && s.flags == flags
+        {
+            return pool.last_rs_idx
+        }
+    }
     for i in 0..n {
         let s = pool.run_styles[i]
         if s.font_id == font_id
@@ -2489,14 +2500,16 @@ pub fn TextRunPool.intern_run_style(
             && s.spacing_idx == spacing_idx
             && s.flags == flags
         {
-            return i.to_u16()
+            pool.last_rs_idx = i.to_u16()
+            return pool.last_rs_idx
         }
     }
     if n >= 65535 {
         return 0u16
     }
     pool.run_styles.push(RunStyle { font_size, color, font_id, spacing_idx, flags })
-    n.to_u16()
+    pool.last_rs_idx = n.to_u16()
+    pool.last_rs_idx
 }
 
 pub fn TextRunPool.get_run_style(pool: TextRunPool, idx: u16) -> RunStyle {

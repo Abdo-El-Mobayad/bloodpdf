@@ -17,7 +17,7 @@
 
 A **pure-Blood (`caps: []`) HTML5 + CSS3 Paged Media to PDF 1.7 rendering engine** with **zero `unsafe` blocks**, **zero C dependencies**, and **zero WebAssembly host imports** — achieving **`0.9983 SSIM` (Mean MAE `0.11`) Chrome 159 1:1 visual parity across 29 verification cases (including Arabic/Persian RTL `0.9971` and 14 world scripts `0.9920`)** and **`O(1)` streaming memory (`6.4 MiB` peak RSS at 1,001 pages / `4.3 MiB` in Wasm)** while replacing 400 MB+ Headless Chrome / Puppeteer containers with a single deterministic, **SSRF-impossible** sub-megabyte binary:
 
-- **Native CLI (`bloodpdf`)** — single static binary (`bloodpdf input.html -o out.pdf`, `--stdin`, `--css`, `--font`, `--page-size`, `--landscape`, `--margin`, `--json`)
+- **Native CLI (`bloodpdf`)** — single static binary (`bloodpdf input.html -o out.pdf`, `--stdin`, `--css`, `--font`, `--page-size`, `--landscape`, `--no-compress`, `--margin`, `--json`)
 - **Zero-Import WebAssembly (`bloodpdf.wasm`)** — runs identically in **Cloudflare Workers**, **Browsers**, **Node.js 20+**, **Deno**, and **Bun** with `WebAssembly.Module.imports(mod).length === 0`
 - **Multi-Language SDKs** — official **npm** (`bloodpdf`), **PyPI** (`bloodpdf`), **NuGet** (`BloodPdf`), and **Homebrew** (`ilyasakin/tap/bloodpdf`) packages producing **bit-for-bit identical SHA-256 PDFs**
 - **Live Browser Studio (`web/`)** — instant HTML/CSS-to-PDF editor with **13 global presets** and bundled SIL OFL 1.1 IBM Plex + lazy-loaded Noto Sans script UTF-8 fonts
@@ -246,8 +246,8 @@ Built with `./scripts/build.sh --release`:
 <!-- RELEASE_SIZES_START -->
 | Artifact | Raw | `gzip -9` | `brotli -Z` | Notes |
 |---|---:|---:|---:|---|
-| `dist/bloodpdf` | 1,573,973 B (1,537.1 KiB) | 816,336 B (797.2 KiB) | 625,860 B (611.2 KiB) | Native CLI binary (`arm64`) |
-| `dist/bloodpdf.wasm` | 997,370 B (974.0 KiB) | 435,535 B (425.3 KiB) | 352,597 B (344.3 KiB) | **0 host imports**, `caps: []`, zero `unsafe` |
+| `dist/bloodpdf` | 1,574,085 B (1,537.2 KiB) | 821,214 B (802.0 KiB) | 631,942 B (617.1 KiB) | Native CLI binary (`arm64`) |
+| `dist/bloodpdf.wasm` | 997,190 B (973.8 KiB) | 441,346 B (431.0 KiB) | 359,765 B (351.3 KiB) | **0 host imports**, `caps: []`, zero `unsafe` |
 <!-- RELEASE_SIZES_END -->
 
 ---
@@ -259,17 +259,18 @@ Reproducible benchmark comparing `bloodpdf` (Wasm & Native CLI) against Headless
 <!-- BENCHMARKS_START -->
 | Workload | Pages | `bloodpdf` Wasm (warm) | `bloodpdf` Native CLI (cold) | Headless Chrome (warm CDP) | Headless Chrome (cold CLI) | Speedup (Warm) |
 |---|---:|---:|---:|---:|---:|---:|
-| Enterprise SaaS Invoice (1p, USD/EUR + SVG QR) | 1 | **12.4 ms** | 9.69 ms | 60.7 ms | 594 ms | **4.9×** |
-| Executive Financial Report (multi-page + SVG charts) | 4 | **10.9 ms** | 11.2 ms | 71.9 ms | 629 ms | **6.6×** |
-| 50-Page Table Stress Test (2,150 rows) | 51 | **107 ms** | 57.6 ms | 713 ms | 1388 ms | **6.7×** |
+| Enterprise SaaS Invoice (1p, USD/EUR + SVG QR) | 1 | **7.22 ms** | 8.60 ms | 60.8 ms | 597 ms | **8.4×** |
+| Executive Financial Report (multi-page + SVG charts) | 4 | **3.58 ms** | 7.94 ms | 74.9 ms | 586 ms | **20.9×** |
+| 50-Page Table Stress Test (2,150 rows) | 51 | **17.5 ms** | 15.7 ms | 775 ms | 1463 ms | **44.2×** |
+| 100-Page Table Stress Test (4,300 rows) | 101 | **33.8 ms** | 24.9 ms | 1740 ms | 2740 ms | **51.5×** |
 
 | Engine | Artifact Footprint | Cold Start | Peak RSS Memory | Wasm Imports / Attack Surface |
 |---|---:|---:|---:|---|
-| **`bloodpdf.wasm`** | **974.0 KiB** (428.4 KiB gz) | **13.5 ms** | **4.4 MiB** (linear memory) | **0 imports (`caps: []`, SSRF-impossible)** |
-| **`bloodpdf` Native CLI** | **1.5 MiB** | **9.69 ms** | **5.9 MiB** (6.4 MiB @ 1,001p) | Pure Blood core (`caps: []`) |
-| Headless Chrome | 1504.4 MiB | 594 ms | 545.2 MiB | Full browser + network/FS stack (SSRF risk) |
+| **`bloodpdf.wasm`** | **973.8 KiB** (431.0 KiB gz) | **14.7 ms** | **3.7–6.1 MiB** (linear memory) | **0 imports (`caps: []`, SSRF-impossible)** |
+| **`bloodpdf` Native CLI** | **1.5 MiB** | **8.60 ms** | **5.8 MiB** (6.3 MiB @ 1,001p / 170 ms) | Pure Blood core (`caps: []`) |
+| Headless Chrome | 1504.4 MiB | 597 ms | 1134.3 MiB | Full browser + network/FS stack (SSRF risk) |
 
-> Measured on darwin arm64 (Apple M3 Pro), Node v24.24.0 (median of 5 warm Wasm / 3 CLI runs; all 5 IBM Plex UTF-8 TTF fonts loaded).
+> Measured on darwin arm64 (Apple M3 Pro), Node v24.24.0 (median of 5 warm Wasm / 3 CLI runs; all 5 IBM Plex UTF-8 TTF fonts loaded; full Flate compression enabled — optional `--no-compress` / `{ compress: false }` renders 51p in **14.4 ms** Wasm / **8.3 ms** CLI and 101p in **27.8 ms** Wasm / **14.6 ms** CLI).
 <!-- BENCHMARKS_END -->
 
 ---

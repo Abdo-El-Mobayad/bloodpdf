@@ -671,13 +671,53 @@ export class BloodPdfEngine {
   }
 
   /**
-   * Free a slice allocated via `_writeBytes`.
-   * @param {{ ptr: number, len: number }} slice
+   * Free a slice allocated via `_writeBytes` or `_writeString`.
+   * @param {{ ptr: number, len: number, allocLen?: number }} slice
    */
   _freeSlice(slice) {
-    if (slice.ptr !== 0 && slice.len > 0) {
-      this._e.blood_free(slice.ptr, slice.len);
+    const freeLen = slice.allocLen ?? slice.len;
+    if (slice.ptr !== 0 && freeLen > 0) {
+      this._e.blood_free(slice.ptr, freeLen);
     }
+  }
+
+  /**
+   * Encode a JS string directly into Wasm linear memory using `TextEncoder.encodeInto`
+   * to avoid intermediate JS `Uint8Array` allocation and double-copying on large HTML/CSS.
+   * Returns `{ ptr: 0, len: 0, allocLen: 0 }` for empty strings.
+   * @param {string} str
+   * @returns {{ ptr: number, len: number, allocLen: number }}
+   */
+  _writeString(str) {
+    const strLen = str.length;
+    if (strLen === 0) {
+      return { ptr: 0, len: 0, allocLen: 0 };
+    }
+    const ptr = this._e.blood_alloc(strLen, 16) >>> 0;
+    if (ptr === 0) {
+      throw new BloodPdfError(`Wasm blood_alloc(${strLen}) failed`);
+    }
+    const { read, written } = textEncoder.encodeInto(
+      str,
+      new Uint8Array(this._e.memory.buffer, ptr, strLen)
+    );
+    if (read === strLen) {
+      return { ptr, len: written, allocLen: strLen };
+    }
+    const tail = textEncoder.encode(str.slice(read));
+    const totalLen = (written + tail.byteLength) >>> 0;
+    const fullPtr = this._e.blood_alloc(totalLen, 16) >>> 0;
+    if (fullPtr === 0) {
+      this._e.blood_free(ptr, strLen);
+      throw new BloodPdfError(`Wasm blood_alloc(${totalLen}) failed`);
+    }
+    const mem = new Uint8Array(this._e.memory.buffer);
+    if (written > 0) {
+      mem.copyWithin(fullPtr, ptr, ptr + written);
+    }
+    mem.set(tail, fullPtr + written);
+    this._e.blood_free(ptr, strLen);
+    return { ptr: fullPtr, len: totalLen, allocLen: totalLen };
   }
 
   /**
@@ -972,6 +1012,7 @@ export class BloodPdfEngine {
    *   fonts?: Array<{ family: string, weight?: number | string, style?: string | boolean, italic?: boolean, data: Uint8Array | ArrayBuffer | ArrayBufferView }>,
    *   pageSize?: 'A4' | 'Letter' | 'Legal' | 'A3' | 'A5' | { width: number | string, height: number | string },
    *   landscape?: boolean,
+   *   compress?: boolean,
    *   margin?: number | string | { top?: number | string, right?: number | string, bottom?: number | string, left?: number | string },
    * }} [options]
    * @returns {{ pdf: Uint8Array, pageCount: number, renderMs: number, bytes: number, warnings: string[] }}
@@ -1000,16 +1041,15 @@ export class BloodPdfEngine {
         : '';
     const { width: pageW, height: pageH } = resolvePageSize(options.pageSize);
     const margin = parseMargin(options.margin);
-    const landscape = options.landscape ? 1 : 0;
+    // Bit 0 = landscape, bit 1 = no_compress (backwards-compatible with 0/1 ABI).
+    const renderFlags = (options.landscape ? 1 : 0) | (options.compress === false ? 2 : 0);
 
     // If per-call `options.fonts` are passed, use a dedicated ephemeral handle so
     // persistent fonts registered via `engine.registerFont()` are never clobbered.
     const perCallFonts = Array.isArray(options.fonts) && options.fonts.length > 0;
-    const htmlBytes = textEncoder.encode(preparedHtml);
-    const cssBytes = textEncoder.encode(extraCss);
     let handle = 0n;
-    let htmlSlice = { ptr: 0, len: 0 };
-    let cssSlice = { ptr: 0, len: 0 };
+    let htmlSlice = { ptr: 0, len: 0, allocLen: 0 };
+    let cssSlice = { ptr: 0, len: 0, allocLen: 0 };
     let trapped = false;
 
     try {
@@ -1027,8 +1067,8 @@ export class BloodPdfEngine {
         }
       }
 
-      htmlSlice = this._writeBytes(htmlBytes);
-      cssSlice = this._writeBytes(cssBytes);
+      htmlSlice = this._writeString(preparedHtml);
+      cssSlice = this._writeString(extraCss);
 
       const rc = Number(
         this._e.bloodpdf_render(
@@ -1043,7 +1083,7 @@ export class BloodPdfEngine {
           margin.right,
           margin.bottom,
           margin.left,
-          landscape
+          renderFlags
         )
       );
 

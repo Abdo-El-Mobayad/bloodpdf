@@ -1871,3 +1871,34 @@ test "default ignorable format chars measure zero and emit zero glyphs" {
     reg.collect_missing_glyph_warnings(mut ws)
     assert ws.is_empty()
 }
+
+test "ascii cache parity for gid advance kern and subset reset" {
+    let bytes = font_test_build_synthetic_ttf()
+    let ttf = try { parse_truetype(bytes)? } catch { PdfError { .. } => { assert false; return } }
+    assert ttf.ascii_gid.len() == 128
+    assert ttf.ascii_adv.len() == 128
+    for b1 in 32u64..127u64 {
+        let g1 = ttf.ascii_gid[b1]
+        assert g1 == ttf_cmap_lookup(ttf, b1.to_u32())
+        assert ttf.ascii_adv[b1] == ttf_glyph_advance_1000(ttf, g1)
+    }
+    // Verify lazy ascii_kern + ascii_subset_gid cache consistently and reset cleanly
+    let reg = FontRegistry.new()
+    let fid = try {
+        reg.register_ttf_owned(FontInput {
+            family: "SynthCache", weight: 400, style: FontStyle.Normal, data: bytes
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+    assert reg.resolve(["\"SynthCache\"", "sans-serif"], 400, FontStyle.Normal) == fid
+    let w_before = reg.measure_text(fid, "AV AV", 12.0, 0.0)
+    let r1 = reg.shape_run(fid, "AV AV", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    let r2 = reg.shape_run(fid, "AV AV", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    let w_after = reg.measure_text(fid, "AV AV", 12.0, 0.0)
+    assert w_before == w_after
+    assert r1.gids == r2.gids
+    assert r1.width == r2.width
+    reg.reset_render_state()
+    let r3 = reg.shape_run(fid, "AV AV", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert r3.gids == r1.gids
+    assert r3.width == r1.width
+}

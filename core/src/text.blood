@@ -1361,10 +1361,6 @@ pub fn reorder_rtl_visual(text: str) -> str {
 // White-Space Normalization
 // ============================================================================
 
-priv fn text_is_ascii_ws(cp: u32) -> bool {
-    cp == 32 || cp == 9 || cp == 10 || cp == 13 || cp == 12
-}
-
 priv fn text_is_horiz_ws(cp: u32) -> bool {
     cp == 32 || cp == 9 || cp == 12
 }
@@ -1373,23 +1369,47 @@ pub fn collapse_whitespace_tab(text: str, ws: WhiteSpace, tab_size: f64) -> str 
     if text.is_empty() {
         return ""
     }
-    let out = std.bytes.Bytes.with_capacity(text.len())
-    match ws {
-        WhiteSpace.Normal | WhiteSpace.Nowrap => {
-            let prev_space = false
-            for ch in text.chars() {
-                let cp: u32 = ch
-                if text_is_ascii_ws(cp) {
-                    if !prev_space {
-                        out.push_byte(32)
-                        prev_space = true
-                    }
-                } else {
-                    let _ = out.push_scalar(cp)
-                    prev_space = false
+    if ws == WhiteSpace.Normal || ws == WhiteSpace.Nowrap {
+        let n = text.len()
+        let needs_work = false
+        let prev_sp = false
+        for i in 0..n {
+            let b = text.byte(i)
+            if b == 32u8 {
+                if prev_sp {
+                    needs_work = true
+                    break
                 }
+                prev_sp = true
+            } else if b == 9u8 || b == 10u8 || b == 13u8 || b == 12u8 {
+                needs_work = true
+                break
+            } else {
+                prev_sp = false
             }
         }
+        if !needs_work {
+            return text.clone()
+        }
+        let out = std.bytes.Bytes.with_capacity(n)
+        let prev_space = false
+        for i in 0..n {
+            let b = text.byte(i)
+            if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 12u8 {
+                if !prev_space {
+                    out.push_byte(32u8)
+                    prev_space = true
+                }
+            } else {
+                out.push_byte(b)
+                prev_space = false
+            }
+        }
+        return out.into_str_lossy()
+    }
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    match ws {
+        WhiteSpace.Normal | WhiteSpace.Nowrap => {}
         WhiteSpace.Pre | WhiteSpace.PreWrap | WhiteSpace.BreakSpaces => {
             let ts: u64 = if tab_size <= 0.0 { 0u64 } else { std.f64.round(tab_size).to_u64() }
             let col: u64 = 0

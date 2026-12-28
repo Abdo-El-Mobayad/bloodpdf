@@ -66,6 +66,8 @@ export interface RenderOptions {
   fonts?: FontInput[];
   pageSize?: PageSizeOption;
   landscape?: boolean;
+  /** Compress PDF page content streams with FlateDecode (default: true). Set false for fastest rendering. */
+  compress?: boolean;
   margin?: MarginOption;
   /** Optional per-render Wasm linear-memory budget override in bytes. */
   maxMemoryBytes?: number;

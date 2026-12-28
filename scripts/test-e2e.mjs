@@ -802,7 +802,7 @@ async function main() {
         const res = runCli([flag], { encoding: 'utf8' });
         assert.equal(res.status, 0, `${flag} exited with ${res.status}`);
         assert.ok(res.stdout.includes('USAGE:'), `${flag}: missing USAGE:`);
-        for (const opt of ['--stdin', '--css', '--font', '--page-size', '--landscape', '--margin', '--json']) {
+        for (const opt of ['--stdin', '--css', '--font', '--page-size', '--landscape', '--no-compress', '--margin', '--json']) {
           assert.ok(res.stdout.includes(opt), `${flag}: missing ${opt} in help text`);
         }
       }
@@ -946,6 +946,73 @@ async function main() {
       assert.equal(m2.bytes, r2.stdout.byteLength);
       assert.equal(m2.pages, 1);
       assert.ok(m2.render_ms >= 0);
+    });
+
+    await test('CLI & Wasm: --no-compress / compress: false omits /FlateDecode, matches SHA-256 & preserves pdftotext', async () => {
+      const compPath = join(workDir, 'no-compress-default.pdf');
+      const rawCliPath = join(workDir, 'no-compress-cli.pdf');
+      const rawLandPath = join(workDir, 'no-compress-land.pdf');
+      const rows = Array.from(
+        { length: 35 },
+        (_, i) => `<tr><td>Item ${i + 1}</td><td>İstanbul ğüşiöç — ₺${(i + 1) * 100}</td></tr>`
+      ).join('');
+      const ncHtml = `<!doctype html><html><head><style>body{font-family:"IBM Plex Sans",sans-serif;}</style></head><body><h1>Uncompressed Stream Check</h1><table>${rows}</table></body></html>`;
+      const ncInPath = join(workDir, 'no-compress.html');
+      writeFileSync(ncInPath, ncHtml, 'utf8');
+
+      const fontArgs = bundledFonts.flatMap((f) => ['--font', `${f.family}=${f.path}`]);
+      const rComp = runCli([ncInPath, ...fontArgs, '-o', compPath], { encoding: 'utf8' });
+      assert.equal(rComp.status, 0, `compressed CLI failed: ${rComp.stderr}`);
+      const rRaw = runCli([ncInPath, ...fontArgs, '--no-compress', '-o', rawCliPath], { encoding: 'utf8' });
+      assert.equal(rRaw.status, 0, `--no-compress CLI failed: ${rRaw.stderr}`);
+      const rLand = runCli([ncInPath, ...fontArgs, '--landscape', '--no-compress', '-o', rawLandPath], { encoding: 'utf8' });
+      assert.equal(rLand.status, 0, `--landscape --no-compress CLI failed: ${rLand.stderr}`);
+
+      const compBytes = new Uint8Array(readFileSync(compPath));
+      const rawCliBytes = new Uint8Array(readFileSync(rawCliPath));
+      const rawLandBytes = new Uint8Array(readFileSync(rawLandPath));
+      assertValidPdf(compBytes, 'CLI compressed');
+      assertValidPdf(rawCliBytes, 'CLI --no-compress');
+      assertValidPdf(rawLandBytes, 'CLI --landscape --no-compress');
+      assert.ok(rawCliBytes.byteLength > compBytes.byteLength, 'uncompressed PDF should be larger than Flate-compressed PDF');
+
+      // Check page content stream object has no /FlateDecode
+      const checkPageStreamsUncompressed = (pdf, label) => {
+        const txt = latin1.decode(pdf);
+        const contentsRefs = [...txt.matchAll(/\/Type\s+\/Page\b[\s\S]*?\/Contents\s+(\d+)\s+0\s+R/g)].map((m) => Number(m[1]));
+        assert.ok(contentsRefs.length >= 1, `${label}: no page /Contents found`);
+        for (const id of contentsRefs) {
+          const objRe = new RegExp(`\\b${id} 0 obj\\s*<<([\\s\\S]*?)>>\\s*stream`);
+          const m = objRe.exec(txt);
+          assert.ok(m, `${label}: missing stream dict for content obj ${id}`);
+          assert.ok(!m[1].includes('/FlateDecode'), `${label}: content obj ${id} must not use /FlateDecode`);
+        }
+      };
+      checkPageStreamsUncompressed(rawCliBytes, 'CLI --no-compress');
+      checkPageStreamsUncompressed(rawLandBytes, 'CLI --landscape --no-compress');
+
+      // Verify CLI === Wasm byte-for-byte SHA-256 for both portrait and landscape compress: false
+      const eng = await createEngine(distWasmPath);
+      try {
+        for (const f of bundledFonts) {
+          eng.registerFont({ family: f.family, weight: f.weight, style: f.style, data: f.data });
+        }
+        const wasmRaw = eng.render(ncHtml, { compress: false });
+        const wasmLand = eng.render(ncHtml, { landscape: true, compress: false });
+        assert.equal(sha256(rawCliBytes), sha256(wasmRaw), 'CLI --no-compress must match Wasm compress: false byte-for-byte');
+        assert.equal(sha256(rawLandBytes), sha256(wasmLand), 'CLI --landscape --no-compress must match Wasm byte-for-byte');
+      } finally {
+        eng.dispose();
+      }
+
+      if (pdftotextAvailable) {
+        const pComp = spawnSync('pdftotext', [compPath, '-'], { encoding: 'utf8', timeout: 10_000 });
+        const pRaw = spawnSync('pdftotext', [rawCliPath, '-'], { encoding: 'utf8', timeout: 10_000 });
+        assert.equal(pComp.status, 0);
+        assert.equal(pRaw.status, 0);
+        assert.equal(pRaw.stdout, pComp.stdout, '--no-compress pdftotext output must match compressed PDF identically');
+        assert.ok(pRaw.stdout.includes('Uncompressed Stream Check') && pRaw.stdout.includes('İstanbul ğüşiöç'));
+      }
     });
 
     await test('CLI: invalid invocations return non-zero exit codes with error diagnostics', async () => {
@@ -1347,12 +1414,21 @@ async function main() {
       assert.ok(streamEnd > streamStart, 'break-word PDF malformed stream bounds');
       const contentStream = inflateSync(wasmPdf.subarray(streamStart, streamEnd)).toString('latin1');
 
-      // 1. Verify >= 4 distinct text baseline Y positions (`1 0 0 1 <x> <y> Tm`)
+      // 1. Verify >= 4 distinct text baseline Y positions (`1 0 0 1 <x> <y> Tm` and relative `<dx> <dy> Td`)
       const ySet = new Set();
       const xVals = [];
-      for (const m of contentStream.matchAll(/1 0 0 1 ([\d.]+) ([\d.]+) Tm/g)) {
-        xVals.push(Number(m[1]));
-        ySet.add(Number(m[2]).toFixed(2));
+      let curX = 0;
+      let curY = 0;
+      for (const m of contentStream.matchAll(/(?:1 0 0 1 ([-\d.]+) ([-\d.]+) Tm|([-\d.]+) ([-\d.]+) Td)/g)) {
+        if (m[1] !== undefined) {
+          curX = Number(m[1]);
+          curY = Number(m[2]);
+        } else {
+          curX += Number(m[3]);
+          curY += Number(m[4]);
+        }
+        xVals.push(curX);
+        ySet.add(curY.toFixed(2));
       }
       assert.ok(
         ySet.size >= 4,
