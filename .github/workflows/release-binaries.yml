@@ -1,0 +1,179 @@
+name: Build & Upload Native Release Binaries
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing GitHub Release tag to attach native binaries to (e.g. v1.2.1)'
+        required: true
+        default: 'v1.2.1'
+
+permissions:
+  contents: write
+
+env:
+  BLOOD_VERSION: v0.0.25
+
+jobs:
+  build-unix:
+    name: Build Native CLI (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            runner: ubuntu-latest
+            blood_archive: blood-0.0.25-linux-x86_64.tar.gz
+            blood_sha256: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            blood_archive: blood-0.0.25-linux-arm64.tar.gz
+            blood_sha256: 68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249
+          - target: darwin-arm64
+            runner: macos-14
+            blood_archive: blood-0.0.25-macos-arm64.tar.gz
+            blood_sha256: d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
+    steps:
+      - name: Resolve release tag
+        id: tag
+        run: |
+          TAG="${{ github.event.inputs.release_tag || github.event.release.tag_name }}"
+          echo "value=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.tag.outputs.value }}
+
+      - name: Install Linux C toolchain (cc/clang)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang gcc curl ca-certificates
+
+      - name: Cache Blood toolchain
+        id: blood-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.blood
+          key: blood-${{ matrix.target }}-${{ env.BLOOD_VERSION }}-tar
+
+      - name: Install Blood toolchain
+        if: steps.blood-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          ARCHIVE="$RUNNER_TEMP/${{ matrix.blood_archive }}"
+          curl -fsSL --proto '=https' --proto-redir '=https' --output "$ARCHIVE" \
+            "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/${{ matrix.blood_archive }}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            ACTUAL="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          else
+            ACTUAL="$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')"
+          fi
+          if [ "$ACTUAL" != "${{ matrix.blood_sha256 }}" ]; then
+            echo "Blood archive checksum mismatch: got $ACTUAL expected ${{ matrix.blood_sha256 }}" >&2
+            exit 1
+          fi
+          mkdir -p "$HOME/.blood"
+          tar -xzf "$ARCHIVE" -C "$HOME/.blood"
+          rm -f "$ARCHIVE"
+
+      - name: Add Blood to PATH
+        run: |
+          BLOOD_BIN="$(find "$HOME/.blood" -maxdepth 3 -type f -name blood -perm -u+x | head -n 1)"
+          test -n "$BLOOD_BIN"
+          dirname "$BLOOD_BIN" >> "$GITHUB_PATH"
+          "$BLOOD_BIN" --version
+
+      - name: Build native release CLI and smoke-test
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          blood build bloodpdf.cli.main --release --opt 2 --lto full -o dist/bloodpdf
+          ./dist/bloodpdf --version
+          printf '<!doctype html><html><body><h1>bloodpdf smoke test</h1></body></html>' > "$RUNNER_TEMP/smoke.html"
+          ./dist/bloodpdf "$RUNNER_TEMP/smoke.html" -o "$RUNNER_TEMP/smoke.pdf"
+          head -c 5 "$RUNNER_TEMP/smoke.pdf" | grep -q '%PDF-'
+          ls -lh dist/bloodpdf "$RUNNER_TEMP/smoke.pdf"
+
+      - name: Pack and upload release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.tag.outputs.value }}"
+          TARBALL="bloodpdf-${TAG}-${{ matrix.target }}.tar.gz"
+          tar -czf "$RUNNER_TEMP/${TARBALL}" -C dist bloodpdf
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd "$RUNNER_TEMP" && sha256sum "${TARBALL}" > "${TARBALL}.sha256")
+          else
+            (cd "$RUNNER_TEMP" && shasum -a 256 "${TARBALL}" > "${TARBALL}.sha256")
+          fi
+          cat "$RUNNER_TEMP/${TARBALL}.sha256"
+          gh release upload "${TAG}" \
+            "$RUNNER_TEMP/${TARBALL}" \
+            "$RUNNER_TEMP/${TARBALL}.sha256" \
+            --clobber
+
+  build-windows:
+    name: Build Native CLI (windows-x86_64)
+    runs-on: windows-latest
+    steps:
+      - name: Resolve release tag
+        id: tag
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.release_tag }}"
+          if (-not $tag) { $tag = "${{ github.event.release.tag_name }}" }
+          "value=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Checkout release tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.tag.outputs.value }}
+
+      - name: Install Blood toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $archive = "$env:RUNNER_TEMP\blood-0.0.25-windows-x86_64.zip"
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/$env:BLOOD_VERSION/blood-0.0.25-windows-x86_64.zip" -OutFile $archive
+          $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower()
+          $expected = "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"
+          if ($actual -ne $expected) { throw "Checksum mismatch: $actual != $expected" }
+          $dest = "$env:USERPROFILE\.blood"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Expand-Archive -Path $archive -DestinationPath $dest -Force
+          $bloodExe = Get-ChildItem -Path $dest -Recurse -Filter "blood.exe" | Select-Object -First 1
+          if (-not $bloodExe) { throw "blood.exe not found" }
+          $bloodExe.Directory.FullName | Out-File -FilePath $env:GITHUB_PATH -Append
+          & $bloodExe.FullName --version
+
+      - name: Build native Windows CLI and smoke-test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          blood build bloodpdf.cli.main --release --opt 2 --lto full -o dist\bloodpdf.exe
+          .\dist\bloodpdf.exe --version
+          '<!doctype html><html><body><h1>bloodpdf smoke test</h1></body></html>' | Set-Content "$env:RUNNER_TEMP\smoke.html"
+          .\dist\bloodpdf.exe "$env:RUNNER_TEMP\smoke.html" -o "$env:RUNNER_TEMP\smoke.pdf"
+          $hdr = [System.Text.Encoding]::ASCII.GetString((Get-Content "$env:RUNNER_TEMP\smoke.pdf" -AsByteStream -TotalCount 5))
+          if ($hdr -ne "%PDF-") { throw "Invalid PDF header: $hdr" }
+
+      - name: Pack and upload Windows release asset
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ steps.tag.outputs.value }}"
+          $zipName = "bloodpdf-$tag-windows-x86_64.zip"
+          $zipPath = "$env:RUNNER_TEMP\$zipName"
+          Compress-Archive -Path "dist\bloodpdf.exe" -DestinationPath $zipPath -Force
+          $hash = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLower()
+          "$hash  $zipName" | Set-Content "$zipPath.sha256"
+          gh release upload $tag $zipPath "$zipPath.sha256" --clobber
