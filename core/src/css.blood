@@ -1742,7 +1742,7 @@ priv fn css_supports_decl(prop: str, val: str) -> bool {
     if p.is_empty() || v.is_empty() { return false }
     if p.starts_with("--") { return true }
     if p == "display" {
-        return packed_str_has(";block;inline;inline-block;flex;inline-flex;grid;inline-grid;table;table-row;table-cell;list-item;none;flow-root;", v)
+        return packed_str_has(";block;inline;inline-block;flex;inline-flex;grid;inline-grid;table;inline-table;table-row;table-cell;list-item;none;flow-root;", v)
     }
     if p == "position" {
         return packed_str_has(";static;relative;absolute;fixed;", v)
@@ -4828,13 +4828,13 @@ priv fn css_apply_declaration(mut style: ComputedStyle, parent: ComputedStyle, r
     if pid < 0 { return }
     match pid {
         0 => {
-            style.display = match packed_str_idx(";block;inline;inline-block;flex;inline-flex;grid;inline-grid;table;table-row-group;table-header-group;table-footer-group;table-row;table-cell;table-column;table-column-group;table-caption;list-item;flow-root;none;", v_lower) {
+            style.display = match packed_str_idx(";block;inline;inline-block;flex;inline-flex;grid;inline-grid;table;table-row-group;table-header-group;table-footer-group;table-row;table-cell;table-column;table-column-group;table-caption;list-item;flow-root;none;inline-table;", v_lower) {
                 0 => Display.Block, 1 => Display.Inline, 2 => Display.InlineBlock, 3 => Display.Flex
                 4 => Display.InlineFlex, 5 => Display.Grid, 6 => Display.InlineGrid, 7 => Display.Table
                 8 => Display.TableRowGroup, 9 => Display.TableHeaderGroup, 10 => Display.TableFooterGroup
                 11 => Display.TableRow, 12 => Display.TableCell, 13 => Display.TableColumn
                 14 => Display.TableColumnGroup, 15 => Display.TableCaption, 16 => Display.ListItem
-                17 => Display.FlowRoot, 18 => Display.None
+                17 => Display.FlowRoot, 18 => Display.None, 19 => Display.InlineTable
                 _ => style.display
             }
         }

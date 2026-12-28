@@ -658,6 +658,7 @@ priv fn is_inline_level_display(d: Display) -> bool {
         || d == Display.InlineBlock
         || d == Display.InlineFlex
         || d == Display.InlineGrid
+        || d == Display.InlineTable
 }
 
 priv fn is_svg_tag(tag: str, is_svg: bool) -> bool {
@@ -2842,7 +2843,12 @@ priv fn push_inline_atomic_atom(
     } else {
         false
     }
-    let base_off = if atomic.kind == BoxKind.InlineBlock && s.overflow == Overflow.Visible {
+    let base_off = if (atomic.kind == BoxKind.InlineBlock
+        || atomic.kind == BoxKind.Table
+        || s.display == Display.InlineFlex
+        || s.display == Display.InlineGrid)
+        && s.overflow == Overflow.Visible
+    {
         if inline_block_last_baseline(atomic, state.edges, state.runs, 0u32) is .Some(last_bl_y) {
             std.f64.clamp(am.top + (last_bl_y - atomic.rect.y), 0.0, total_h)
         } else {
@@ -2969,6 +2975,7 @@ priv fn collect_inline_atoms_inner(
         || disp == Display.InlineBlock
         || disp == Display.InlineFlex
         || disp == Display.InlineGrid
+        || disp == Display.InlineTable
     {
         push_inline_atomic_atom(mut state, mut fonts, mut atoms, node_id, avail_w, avail_h, href)
         return
@@ -4447,6 +4454,9 @@ priv fn layout_atomic_inline(
     }
     let sid = state.styled.node_style_id(node_id)
     let s = state.styled.pool.styles[sid.to_u64()]
+    if s.display == Display.InlineTable {
+        return layout_table_box(mut state, mut fonts, node_id, avail_w, avail_h, inherited_href, .None)
+    }
     let pad = resolve_padding(s, avail_w)
     let border = resolve_border(s)
     let margin = resolve_margin(s, avail_w)
@@ -4729,6 +4739,25 @@ priv fn layout_block_fast_leaf_text(
     .Some(move b)
 }
 
+priv fn flush_pseudo_pending_inline(
+    mut state: LayoutState,
+    mut fonts: FontRegistry,
+    mut pending_inline: Vec<InlineAtom>,
+    content_x: f64,
+    mut cursor_y: f64,
+    flow_w: f64,
+    parent_sid: u32,
+    active_floats: [FloatExclusion],
+    mut children_boxes: Vec<LayoutBox>,
+) -> () {
+    if !pending_inline.is_empty() {
+        let flush_atoms = std.mem.take(mut pending_inline)
+        let (lines, lh) = layout_inline_atoms_with_floats(mut state, mut fonts, move flush_atoms, content_x, cursor_y, flow_w, parent_sid, active_floats)
+        for lb in move lines { children_boxes.push(move lb) }
+        cursor_y = cursor_y + lh
+    }
+}
+
 priv fn layout_block_pseudo_elem(
     mut state: LayoutState,
     mut fonts: FontRegistry,
@@ -4768,24 +4797,14 @@ priv fn layout_block_pseudo_elem(
             )
         }
     } else if !txt.is_empty() {
-        if !pending_inline.is_empty() {
-            let flush_atoms = std.mem.take(mut pending_inline)
-            let (lines, lh) = layout_inline_atoms_with_floats(mut state, mut fonts, move flush_atoms, content_x, cursor_y, flow_w, parent_sid, active_floats)
-            for lb in move lines { children_boxes.push(move lb) }
-            cursor_y = cursor_y + lh
-        }
+        flush_pseudo_pending_inline(mut state, mut fonts, mut pending_inline, content_x, mut cursor_y, flow_w, parent_sid, active_floats, mut children_boxes)
         let p_atoms: Vec<InlineAtom> = []
         push_block_text_atoms(mut p_atoms, mut fonts, txt, state.styled.pool.styles[ps_sid.to_u64()], ps_sid, href, false)
         let (plines, ph) = layout_inline_atoms_with_floats(mut state, mut fonts, move p_atoms, content_x, cursor_y, flow_w, ps_sid, active_floats)
         for lb in move plines { children_boxes.push(move lb) }
         cursor_y = cursor_y + ph
     } else if has_vis {
-        if !pending_inline.is_empty() {
-            let flush_atoms = std.mem.take(mut pending_inline)
-            let (lines, lh) = layout_inline_atoms_with_floats(mut state, mut fonts, move flush_atoms, content_x, cursor_y, flow_w, parent_sid, active_floats)
-            for lb in move lines { children_boxes.push(move lb) }
-            cursor_y = cursor_y + lh
-        }
+        flush_pseudo_pending_inline(mut state, mut fonts, mut pending_inline, content_x, mut cursor_y, flow_w, parent_sid, active_floats, mut children_boxes)
         let pb = build_empty_pseudo_box(mut state, ps_sid, flow_w, child_avail_h, true)
         let pbm = box_margin(pb, state.edges)
         shift_box_tree(mut state, mut pb, content_x + pbm.left - pb.rect.x, cursor_y + pbm.top - pb.rect.y)
@@ -5171,31 +5190,8 @@ priv fn compute_block_setup(
         }
     }
 
-    let h_chrome = pad.left + pad.right + border.left + border.right
     let v_chrome = pad.top + pad.bottom + border.top + border.bottom
-
-    let ml_auto = s.margin_left.is_auto()
-    let mr_auto = s.margin_right.is_auto()
-    let cw = 0.0
-    if forced_outer_w is .Some(fw) {
-        cw = std.f64.max(0.0, fw - h_chrome)
-    } else if s.width.resolve_opt(avail_w) is .Some(w) {
-        cw = clamp_content_width(s, to_content_w(s, w, pad, border), avail_w, pad, border)
-    } else if s.aspect_ratio > 0.001 && s.height.resolve_opt(avail_h).is_some() {
-        let h_val = s.height.resolve(avail_h)
-        let ch_def = to_content_h(s, h_val, pad, border)
-        cw = clamp_content_width(s, ch_def * s.aspect_ratio, avail_w, pad, border)
-    } else {
-        let ml = if ml_auto { 0.0 } else { margin.left }
-        let mr = if mr_auto { 0.0 } else { margin.right }
-        let raw_cw = std.f64.max(0.0, avail_w - ml - mr - h_chrome)
-        cw = clamp_content_width(s, raw_cw, avail_w, pad, border)
-    }
-
-    let box_w = cw + h_chrome
-    if forced_outer_w is .None {
-        resolve_auto_h_margins(ml_auto, mr_auto, avail_w, box_w, mut margin)
-    }
+    let (cw, box_w) = resolve_container_cw_and_margins(s, pad, border, avail_w, avail_h, forced_outer_w, true, mut margin)
 
     let child_avail_h = if s.height.resolve_opt(avail_h) is .Some(hh) {
         to_content_h(s, hh, pad, border)
@@ -5422,6 +5418,14 @@ priv fn push_marker_circle_ops(mut ops: Vec<PathOp>, cx: f64, cy: f64, r: f64) -
     ops.push(PathOp.Close)
 }
 
+priv fn shift_inside_list_marker(mut state: LayoutState, mut child_box: LayoutBox, shift_dx: f64) -> () {
+    let rs = child_box.run_start.to_u64()
+    for ri in 0..child_box.run_len.to_u64() { state.runs.shift_run(rs + ri, shift_dx, 0.0) }
+    if !child_box.children.is_empty() && child_box.children[0].kind == BoxKind.TextLine {
+        shift_box_tree(mut state, mut child_box.children[0], shift_dx, 0.0)
+    }
+}
+
 priv fn layout_block_apply_list_marker(
     mut state: LayoutState,
     mut fonts: FontRegistry,
@@ -5462,12 +5466,7 @@ priv fn layout_block_apply_list_marker(
         let bullet_y0 = (half_lead + ascent) - std.f64.floor(asc_px * 0.45 + 0.5) * 0.75
         let cy = bullet_y0 + r
         let cx = if cs_inside {
-            let shift_dx = d + 5.0
-            let rs = child_box.run_start.to_u64()
-            for ri in 0..child_box.run_len.to_u64() { state.runs.shift_run(rs + ri, shift_dx, 0.0) }
-            if !child_box.children.is_empty() && child_box.children[0].kind == BoxKind.TextLine {
-                shift_box_tree(mut state, mut child_box.children[0], shift_dx, 0.0)
-            }
+            shift_inside_list_marker(mut state, mut child_box, d + 5.0)
             r + 1.0
         } else {
             let x0_px = -std.f64.floor(7.0 + 0.625 * fs_px + 0.5)
@@ -5502,12 +5501,7 @@ priv fn layout_block_apply_list_marker(
         let cr = box_content_rect(child_box, state.edges, state.extras.view_of())
         let m_y = cr.y + half_lead + ascent
         let m_x = if cs_inside {
-            let shift_dx = mw + 4.0
-            let rs = child_box.run_start.to_u64()
-            for ri in 0..child_box.run_len.to_u64() { state.runs.shift_run(rs + ri, shift_dx, 0.0) }
-            if !child_box.children.is_empty() && child_box.children[0].kind == BoxKind.TextLine {
-                shift_box_tree(mut state, mut child_box.children[0], shift_dx, 0.0)
-            }
+            shift_inside_list_marker(mut state, mut child_box, mw + 4.0)
             cr.x
         } else {
             cr.x - mw
@@ -5567,33 +5561,14 @@ priv fn layout_block_finalize_push(
         }
     }
     let box_h = final_ch + setup.v_chrome
-
-    if setup.is_abs_cb && state.pending_abs.len() > abs_mark {
-        let pad_rect = Rect {
-            x: setup.border.left
-            y: setup.border.top
-            w: std.f64.max(0.0, setup.box_w - setup.border.left - setup.border.right)
-            h: std.f64.max(0.0, box_h - setup.border.top - setup.border.bottom)
-        }
-        drain_pending_abs(mut state, mut fonts, abs_mark, pad_rect, mut children_boxes)
-    }
-
-    let eid = state.edges.intern(BoxEdges { margin, padding: setup.pad, border: setup.border })
-    let b = make_layout_box(
-        BoxKind.Block,
-        Rect { x: 0.0, y: 0.0, w: setup.box_w, h: box_h },
-        sid,
-        eid,
-        0u32,
-        0u16,
-        move children_boxes,
+    let b = build_final_container_box(
+        mut state, mut fonts, BoxKind.Block, node_id, sid, setup.pad, setup.border, margin,
+        setup.box_w, box_h, setup.is_abs_cb, abs_mark, href, move children_boxes,
     )
     if !col_rule_xs.is_empty() {
         let eidx = box_extra_ensure(mut b, mut state.extras)
         state.extras[eidx].column_rule_xs = move col_rule_xs
     }
-    attach_node_metadata(mut state, mut b, node_id, href)
-    attach_bg_image(mut state, mut b)
     out.push(move b)
 }
 
@@ -5643,6 +5618,7 @@ priv fn is_plain_block_element(state: LayoutState, node_id: u32) -> bool {
         && disp != Display.Grid
         && disp != Display.InlineGrid
         && disp != Display.Table
+        && disp != Display.InlineTable
 }
 
 priv fn only_floats_inside(state: LayoutState, b: LayoutBox) -> bool {
@@ -5920,6 +5896,7 @@ priv fn prepare_block_child_floats(
         || cs_disp == Display.Grid
         || cs_disp == Display.InlineGrid
         || cs_disp == Display.Table
+        || cs_disp == Display.InlineTable
         || cs.overflow != Overflow.Visible
         || named_page_transition(state, cid).is_some()
 
@@ -6006,6 +5983,21 @@ priv fn layout_block_box_inner(
 }
 
 // Explicit heap-stack iterative block layout: O(1) Wasm call stack regardless of DOM nesting depth!
+priv fn has_meaningful_inline_atoms(atoms: [InlineAtom]) -> bool {
+    for i in 0..atoms.len() {
+        match atoms[i].kind {
+            InlineAtomKind.Space { collapsible, .. } => {
+                if !collapsible {
+                    return true
+                }
+            }
+            InlineAtomKind.SoftBreak => {}
+            _ => return true
+        }
+    }
+    false
+}
+
 priv fn flush_block_frame_inline(
     mut state: LayoutState,
     mut fonts: FontRegistry,
@@ -6014,6 +6006,10 @@ priv fn flush_block_frame_inline(
     apply_prev_mb: bool,
 ) -> () {
     if frame.pending_inline.is_empty() {
+        return
+    }
+    if !has_meaningful_inline_atoms(frame.pending_inline.view_of()) {
+        frame.pending_inline.truncate(0u64)
         return
     }
     if apply_prev_mb && frame.has_prev_block {
@@ -6030,6 +6026,275 @@ priv fn flush_block_frame_inline(
         frame.children_boxes.push(move lb)
     }
     frame.cursor_y = frame.cursor_y + lh
+}
+
+priv fn inline_contains_block(state: LayoutState, node_id: u32, depth: u32) -> bool {
+    if depth >= MAX_LAYOUT_DEPTH {
+        return false
+    }
+    let cid = state.dom.first_child(node_id)
+    while cid != DOM_NONE {
+        if state.dom.nodes[cid.to_u64()].kind == NodeKind.Element {
+            let ctag = state.dom.node_tag(cid)
+            if !is_skipped_tag(ctag) {
+                let cs = state.styled.pool.styles[state.styled.node_style_id(cid).to_u64()]
+                if cs.display != Display.None
+                    && cs.position != Position.Absolute
+                    && cs.position != Position.Fixed
+                    && cs.float == FloatKind.None
+                {
+                    if cs.display == Display.Inline
+                        && ctag != "br"
+                        && ctag != "wbr"
+                        && !is_replaced_elem(ctag, state.dom.nodes[cid.to_u64()].is_svg)
+                    {
+                        if inline_contains_block(state, cid, depth + 1u32) {
+                            return true
+                        }
+                    } else if !is_inline_level_display(cs.display)
+                        && ctag != "br"
+                        && ctag != "wbr"
+                        && !(is_form_control_tag(ctag) && cs.display != Display.Block)
+                    {
+                        return true
+                    }
+                }
+            }
+        }
+        cid = state.dom.next_sibling(cid)
+    }
+    false
+}
+
+priv fn slice_inline_chrome_style(mut state: LayoutState, sid: u32, cut_left: bool, cut_right: bool) -> u32 {
+    let ms = state.styled.pool.get(sid)
+    if cut_left {
+        ms.border_left = BorderSide.none()
+        ms.padding_left = Length.pt(0.0)
+        ms.border_radius.tl = 0.0
+        ms.border_radius.bl = 0.0
+    }
+    if cut_right {
+        ms.border_right = BorderSide.none()
+        ms.padding_right = Length.pt(0.0)
+        ms.border_radius.tr = 0.0
+        ms.border_radius.br = 0.0
+    }
+    state.styled.pool.intern(move ms)
+}
+
+priv fn split_inline_cut_right(
+    mut state: LayoutState,
+    mut atoms: Vec<InlineAtom>,
+    from_idx: u64,
+    cur_sid: u32,
+    cur_chrome: bool,
+) -> () {
+    if !cur_chrome {
+        return
+    }
+    let sliced_sid = STYLE_NONE
+    for i in from_idx..atoms.len() {
+        if atoms[i].span_style_id == cur_sid {
+            if sliced_sid == STYLE_NONE {
+                sliced_sid = slice_inline_chrome_style(mut state, cur_sid, false, true)
+            }
+            atoms[i].span_style_id = sliced_sid
+            atoms[i].span_pad_right = 0.0
+        }
+    }
+}
+
+priv fn split_inline_after_block(
+    mut state: LayoutState,
+    sid: u32,
+    has_chrome: bool,
+    mut cur_sid: u32,
+    mut cur_chrome: bool,
+    mut seen_block: bool,
+) -> () {
+    if !seen_block {
+        seen_block = true
+        if has_chrome {
+            cur_sid = slice_inline_chrome_style(mut state, sid, true, false)
+            cur_chrome = inline_has_chrome(state.styled.pool.styles[cur_sid.to_u64()])
+        }
+    }
+}
+
+priv fn apply_block_clear_floats(mut frame: BlockFrame, cs_clear: ClearKind) -> () {
+    if cs_clear == ClearKind.None || frame.active_floats.is_empty() {
+        return
+    }
+    let cleared_y = frame.cursor_y
+    for fi in 0..frame.active_floats.len() {
+        let fl = frame.active_floats[fi]
+        if cs_clear == ClearKind.Both
+            || (cs_clear == ClearKind.Left && fl.side == FloatKind.Left)
+            || (cs_clear == ClearKind.Right && fl.side == FloatKind.Right)
+        {
+            cleared_y = std.f64.max(cleared_y, fl.rect.y + fl.rect.h)
+        }
+    }
+    if cleared_y > frame.cursor_y {
+        frame.cursor_y = cleared_y
+        frame.has_prev_block = false
+        frame.prev_margin_bottom = 0.0
+    }
+}
+
+priv fn layout_block_handle_oof_or_float(
+    mut state: LayoutState,
+    mut fonts: FontRegistry,
+    mut frame: BlockFrame,
+    cid: u32,
+    cs_pos: Position,
+    cs_float: FloatKind,
+    cs_clear: ClearKind,
+    block_sid: u32,
+    href: str,
+) -> bool {
+    if cs_pos == Position.Fixed {
+        layout_block_push_fixed(mut state, mut fonts, cid, href)
+        return true
+    }
+    if cs_pos == Position.Absolute {
+        state.pending_abs.push(PendingAbs { node_id: cid, href: href.clone() })
+        return true
+    }
+    if cs_float != FloatKind.None {
+        flush_block_frame_inline(mut state, mut fonts, mut frame, block_sid, false)
+        let cy_now = frame.cursor_y
+        layout_block_float_child(
+            mut state, mut fonts, cid, cs_float, cs_clear, frame.setup.content_x, frame.setup.flow_w,
+            frame.setup.child_avail_h, cy_now, href, mut frame.active_floats, mut frame.children_boxes,
+        )
+        return true
+    }
+    false
+}
+
+// CSS 2.1 §9.2.1.1: Split an inline element containing block-level descendants around those blocks.
+priv fn layout_split_inline_node(
+    mut state: LayoutState,
+    mut fonts: FontRegistry,
+    mut frame: BlockFrame,
+    node_id: u32,
+    block_sid: u32,
+    inherited_href: str,
+) -> () {
+    if state.layout_depth >= MAX_LAYOUT_DEPTH {
+        return
+    }
+    state.layout_depth = state.layout_depth + 1u32
+
+    let sid = state.styled.node_style_id(node_id)
+    let st = state.styled.pool.styles[sid.to_u64()]
+    let prev_cdepth = counters_enter_node(mut state, st)
+    let href = effective_href(state.dom, node_id, inherited_href)
+    let has_chrome = inline_has_chrome(st)
+    let cur_sid = sid
+    let cur_chrome = has_chrome
+    let seen_block = false
+    let seg_start = frame.pending_inline.len()
+
+    if state.styled.before_style_id(node_id).is_some() {
+        push_inline_pseudo_atoms(
+            mut state, mut fonts, mut frame.pending_inline, node_id, true,
+            frame.setup.flow_w, frame.setup.child_avail_h, href,
+        )
+    }
+
+    let cid = state.dom.first_child(node_id)
+    while cid != DOM_NONE {
+        let ckind = state.dom.nodes[cid.to_u64()].kind
+        if ckind == NodeKind.Text {
+            push_text_atoms(
+                mut frame.pending_inline, mut fonts, state.dom.node_text(cid),
+                state.styled.pool.styles[cur_sid.to_u64()], cur_sid, href, cur_chrome,
+            )
+            cid = state.dom.next_sibling(cid)
+            continue
+        }
+        let ctag = state.dom.node_tag(cid)
+        if ckind != NodeKind.Element || is_skipped_tag(ctag) {
+            cid = state.dom.next_sibling(cid)
+            continue
+        }
+
+        let cs = state.styled.pool.styles[state.styled.node_style_id(cid).to_u64()]
+        let cs_disp = cs.display
+        let cs_pos = cs.position
+        let cs_float = cs.float
+        let cs_clear = cs.clear
+        if cs_disp == Display.None
+            || layout_block_handle_oof_or_float(mut state, mut fonts, mut frame, cid, cs_pos, cs_float, cs_clear, block_sid, href)
+        {
+            cid = state.dom.next_sibling(cid)
+            continue
+        }
+
+        let is_inline_child = (is_inline_level_display(cs_disp) || ctag == "br" || ctag == "wbr" || is_form_control_tag(ctag))
+            && cs_disp != Display.Block
+        if is_inline_child {
+            if cs_disp == Display.Inline
+                && ctag != "br"
+                && ctag != "wbr"
+                && !is_replaced_elem(ctag, state.dom.nodes[cid.to_u64()].is_svg)
+                && inline_contains_block(state, cid, 0u32)
+            {
+                split_inline_cut_right(mut state, mut frame.pending_inline, seg_start, cur_sid, cur_chrome)
+                layout_split_inline_node(mut state, mut fonts, mut frame, cid, block_sid, href)
+                split_inline_after_block(mut state, sid, has_chrome, mut cur_sid, mut cur_chrome, mut seen_block)
+                seg_start = frame.pending_inline.len()
+            } else {
+                collect_inline_atoms_from_node(
+                    mut state, mut fonts, mut frame.pending_inline, cid, cur_sid,
+                    frame.setup.flow_w, frame.setup.child_avail_h, href,
+                )
+            }
+            cid = state.dom.next_sibling(cid)
+            continue
+        }
+
+        // Block-level descendant inside inline: slice chrome, flush preceding inline run, lay out full block!
+        split_inline_cut_right(mut state, mut frame.pending_inline, seg_start, cur_sid, cur_chrome)
+        flush_block_frame_inline(mut state, mut fonts, mut frame, block_sid, true)
+        split_inline_after_block(mut state, sid, has_chrome, mut cur_sid, mut cur_chrome, mut seen_block)
+
+        apply_block_clear_floats(mut frame, cs_clear)
+        let prevent_top_collapse = !frame.children_boxes.is_empty() || frame.setup.has_top_collapse_barrier
+        let child_w = frame.setup.flow_w
+        let float_extra_x = 0.0
+        let float_min_y = frame.cursor_y
+        let tr_fl: Vec<FloatExclusion> = []
+        if !frame.active_floats.is_empty() {
+            let (cw_f, fx, fy, fls) = prepare_block_child_floats(
+                state, cid, cs_disp, frame.setup.content_x, frame.setup.flow_w, frame.cursor_y,
+                frame.has_prev_block, frame.prev_margin_bottom, prevent_top_collapse,
+                frame.active_floats.view_of(),
+            )
+            child_w = cw_f
+            float_extra_x = fx
+            float_min_y = fy
+            tr_fl = move fls
+        }
+        layout_element_into_floats(
+            mut state, mut fonts, cid, child_w, frame.setup.child_avail_h, href, .None, move tr_fl, mut frame.children_boxes,
+        )
+        finish_block_child(mut state, mut fonts, mut frame, cid, cs_disp, prevent_top_collapse, float_extra_x, float_min_y)
+        seg_start = frame.pending_inline.len()
+        cid = state.dom.next_sibling(cid)
+    }
+
+    if state.styled.after_style_id(node_id).is_some() {
+        push_inline_pseudo_atoms(
+            mut state, mut fonts, mut frame.pending_inline, node_id, false,
+            frame.setup.flow_w, frame.setup.child_avail_h, href,
+        )
+    }
+    counters_exit_node(mut state, prev_cdepth)
+    state.layout_depth = state.layout_depth - 1u32
 }
 
 priv fn layout_block_step_children(
@@ -6079,19 +6344,7 @@ priv fn layout_block_step_children(
         if cs_disp == Display.None {
             continue
         }
-        if cs_pos == Position.Fixed {
-            let saved_d = state.layout_depth
-            state.layout_depth = saved_d + cur_depth
-            layout_block_push_fixed(mut state, mut fonts, cid, frame.href)
-            state.layout_depth = saved_d
-            continue
-        }
-        if cs_pos == Position.Absolute {
-            state.pending_abs.push(PendingAbs { node_id: cid, href: frame.href.clone() })
-            continue
-        }
-
-        if frame.is_fieldset && ctag == "legend" && frame.legend_boxes.is_empty() {
+        if frame.is_fieldset && ctag == "legend" && frame.legend_boxes.is_empty() && cs_pos != Position.Fixed && cs_pos != Position.Absolute {
             let saved_d = state.layout_depth
             state.layout_depth = saved_d + cur_depth
             layout_block_push_legend(
@@ -6102,52 +6355,39 @@ priv fn layout_block_step_children(
             continue
         }
 
-        if cs_float != FloatKind.None {
-            flush_block_frame_inline(mut state, mut fonts, mut frame, f_sid, false)
-            let cy_now = frame.cursor_y
-            let saved_d = state.layout_depth
-            state.layout_depth = saved_d + cur_depth
-            layout_block_float_child(
-                mut state, mut fonts, cid, cs_float, cs_clear, frame.setup.content_x, frame.setup.flow_w,
-                frame.setup.child_avail_h, cy_now, frame.href, mut frame.active_floats, mut frame.children_boxes,
-            )
+        let saved_d = state.layout_depth
+        state.layout_depth = saved_d + cur_depth
+        let fhref_oof = frame.href.clone()
+        if layout_block_handle_oof_or_float(mut state, mut fonts, mut frame, cid, cs_pos, cs_float, cs_clear, f_sid, fhref_oof) {
             state.layout_depth = saved_d
             continue
         }
 
         let is_inline_child = (is_inline_level_display(cs_disp) || ctag == "br" || ctag == "wbr" || is_form_control_tag(ctag))
-            && !(cs_disp == Display.Block)
+            && cs_disp != Display.Block
         if is_inline_child {
-            let saved_d = state.layout_depth
-            state.layout_depth = saved_d + cur_depth
-            collect_inline_atoms_from_node(
-                mut state, mut fonts, mut frame.pending_inline, cid, f_sid,
-                frame.setup.flow_w, frame.setup.child_avail_h, frame.href,
-            )
+            if cs_disp == Display.Inline
+                && ctag != "br"
+                && ctag != "wbr"
+                && !is_replaced_elem(ctag, state.dom.nodes[cid.to_u64()].is_svg)
+                && inline_contains_block(state, cid, 0u32)
+            {
+                let fhref_sp = frame.href.clone()
+                layout_split_inline_node(mut state, mut fonts, mut frame, cid, f_sid, fhref_sp)
+            } else {
+                collect_inline_atoms_from_node(
+                    mut state, mut fonts, mut frame.pending_inline, cid, f_sid,
+                    frame.setup.flow_w, frame.setup.child_avail_h, frame.href,
+                )
+            }
             state.layout_depth = saved_d
             continue
         }
+        state.layout_depth = saved_d
 
         flush_block_frame_inline(mut state, mut fonts, mut frame, f_sid, true)
 
-        if cs_clear != ClearKind.None && !frame.active_floats.is_empty() {
-            let cleared_y = frame.cursor_y
-            for fi in 0..frame.active_floats.len() {
-                let fl = frame.active_floats[fi]
-                if cs_clear == ClearKind.Both
-                    || (cs_clear == ClearKind.Left && fl.side == FloatKind.Left)
-                    || (cs_clear == ClearKind.Right && fl.side == FloatKind.Right)
-                {
-                    cleared_y = std.f64.max(cleared_y, fl.rect.y + fl.rect.h)
-                }
-            }
-            if cleared_y > frame.cursor_y {
-                frame.cursor_y = cleared_y
-                frame.has_prev_block = false
-                frame.prev_margin_bottom = 0.0
-            }
-        }
-
+        apply_block_clear_floats(mut frame, cs_clear)
         let prevent_top_collapse = !frame.children_boxes.is_empty() || frame.setup.has_top_collapse_barrier
         let child_w = frame.setup.flow_w
         let float_extra_x = 0.0
@@ -6164,7 +6404,6 @@ priv fn layout_block_step_children(
             float_min_y = fy
             child_floats = move tr_fl
         }
-
         let eff_w = child_w
         let eff_h = frame.setup.child_avail_h
         if named_page_transition(state, cid) is .Some(dims) {
@@ -6270,13 +6509,16 @@ priv fn layout_block_push_into(
             )
         }
 
-        if !frame.pending_inline.is_empty() {
+        if has_meaningful_inline_atoms(frame.pending_inline.view_of()) {
             flush_block_frame_inline(mut state, mut fonts, mut frame, f_sid, true)
-        } else if frame.has_prev_block {
-            if frame.setup.has_bot_collapse_barrier {
-                frame.cursor_y = frame.cursor_y + frame.prev_margin_bottom
-            } else if !frame.setup.is_body_or_cell {
-                frame.margin.bottom = collapse_margins(frame.margin.bottom, frame.prev_margin_bottom)
+        } else {
+            frame.pending_inline.truncate(0u64)
+            if frame.has_prev_block {
+                if frame.setup.has_bot_collapse_barrier {
+                    frame.cursor_y = frame.cursor_y + frame.prev_margin_bottom
+                } else if !frame.setup.is_body_or_cell {
+                    frame.margin.bottom = collapse_margins(frame.margin.bottom, frame.prev_margin_bottom)
+                }
             }
         }
 
@@ -6358,6 +6600,133 @@ priv fn layout_flex_box(
     b
 }
 
+priv fn resolve_container_cw_and_margins(
+    s: ComputedStyle,
+    pad: EdgeValues,
+    border: EdgeValues,
+    avail_w: f64,
+    avail_h: f64,
+    forced_outer_w: Option<f64>,
+    allow_ar: bool,
+    mut margin: EdgeValues,
+) -> (f64, f64) {
+    let h_chrome = pad.left + pad.right + border.left + border.right
+    let ml_auto = s.margin_left.is_auto()
+    let mr_auto = s.margin_right.is_auto()
+    let cw = if forced_outer_w is .Some(fw) {
+        std.f64.max(0.0, fw - h_chrome)
+    } else if s.width.resolve_opt(avail_w) is .Some(w) {
+        clamp_content_width(s, to_content_w(s, w, pad, border), avail_w, pad, border)
+    } else if allow_ar && s.aspect_ratio > 0.001 && s.height.resolve_opt(avail_h).is_some() {
+        let ch_def = to_content_h(s, s.height.resolve(avail_h), pad, border)
+        clamp_content_width(s, ch_def * s.aspect_ratio, avail_w, pad, border)
+    } else {
+        let ml = if ml_auto { 0.0 } else { margin.left }
+        let mr = if mr_auto { 0.0 } else { margin.right }
+        clamp_content_width(s, std.f64.max(0.0, avail_w - ml - mr - h_chrome), avail_w, pad, border)
+    }
+    let box_w = cw + h_chrome
+    if forced_outer_w is .None {
+        resolve_auto_h_margins(ml_auto, mr_auto, avail_w, box_w, mut margin)
+    }
+    (cw, box_w)
+}
+
+priv fn stretch_box_height(mut state: LayoutState, mut b: LayoutBox, target_h: f64) -> () {
+    let cur_cr = box_content_rect(b, state.edges, state.extras.view_of())
+    let dh = target_h - b.rect.h
+    b.rect.h = target_h
+    box_set_content_rect(mut b, Rect { x: cur_cr.x, y: cur_cr.y, w: cur_cr.w, h: cur_cr.h + dh }, state.edges, mut state.extras)
+}
+
+priv fn build_final_container_box(
+    mut state: LayoutState,
+    mut fonts: FontRegistry,
+    kind: BoxKind,
+    node_id: u32,
+    sid: u32,
+    pad: EdgeValues,
+    border: EdgeValues,
+    margin: EdgeValues,
+    box_w: f64,
+    box_h: f64,
+    is_abs_cb: bool,
+    abs_mark: u64,
+    href: str,
+    move children_boxes: Vec<LayoutBox>,
+) -> LayoutBox {
+    if is_abs_cb && state.pending_abs.len() > abs_mark {
+        let pad_rect = Rect {
+            x: border.left
+            y: border.top
+            w: std.f64.max(0.0, box_w - border.left - border.right)
+            h: std.f64.max(0.0, box_h - border.top - border.bottom)
+        }
+        drain_pending_abs(mut state, mut fonts, abs_mark, pad_rect, mut children_boxes)
+    }
+
+    let eid = state.edges.intern(BoxEdges { margin, padding: pad, border })
+    let b = make_layout_box(kind, Rect { x: 0.0, y: 0.0, w: box_w, h: box_h }, sid, eid, 0u32, 0u16, move children_boxes)
+    attach_node_metadata(mut state, mut b, node_id, href)
+    attach_bg_image(mut state, mut b)
+    b
+}
+
+priv fn finalize_container_box(
+    mut state: LayoutState,
+    mut fonts: FontRegistry,
+    kind: BoxKind,
+    node_id: u32,
+    sid: u32,
+    pad: EdgeValues,
+    border: EdgeValues,
+    margin: EdgeValues,
+    box_w: f64,
+    auto_ch: f64,
+    definite_ch: Option<f64>,
+    avail_h: f64,
+    v_chrome: f64,
+    is_abs_cb: bool,
+    abs_mark: u64,
+    href: str,
+    move children_boxes: Vec<LayoutBox>,
+) -> LayoutBox {
+    let st_fin = state.styled.pool.styles[sid.to_u64()]
+    let final_ch = if definite_ch is .Some(hh) {
+        clamp_content_height(st_fin, to_content_h(st_fin, hh, pad, border), avail_h, pad, border)
+    } else {
+        clamp_content_height(st_fin, auto_ch, avail_h, pad, border)
+    }
+    build_final_container_box(
+        mut state, mut fonts, kind, node_id, sid, pad, border, margin,
+        box_w, final_ch + v_chrome, is_abs_cb, abs_mark, href, move children_boxes,
+    )
+}
+
+priv fn flex_cross_offset(
+    start_auto: bool,
+    end_auto: bool,
+    eff_align: AlignItems,
+    line_cross: f64,
+    item_cross: f64,
+    m_start: f64,
+    m_end: f64,
+) -> f64 {
+    if start_auto && end_auto {
+        std.f64.max(0.0, (line_cross - item_cross) * 0.5)
+    } else if start_auto {
+        std.f64.max(0.0, line_cross - item_cross - m_end)
+    } else if end_auto {
+        m_start
+    } else {
+        match eff_align {
+            AlignItems.FlexEnd => line_cross - item_cross - m_end
+            AlignItems.Center => (line_cross - item_cross) * 0.5
+            _ => m_start
+        }
+    }
+}
+
 priv fn layout_flex_box_impl(
     mut state: LayoutState,
     mut fonts: FontRegistry,
@@ -6372,26 +6741,9 @@ priv fn layout_flex_box_impl(
     let pad = resolve_padding(s, avail_w)
     let border = resolve_border(s)
     let margin = resolve_margin(s, avail_w)
-    let h_chrome = pad.left + pad.right + border.left + border.right
     let v_chrome = pad.top + pad.bottom + border.top + border.bottom
     let href = effective_href(state.dom, node_id, inherited_href)
-
-    let ml_auto = s.margin_left.is_auto()
-    let mr_auto = s.margin_right.is_auto()
-    let cw = 0.0
-    if forced_outer_w is .Some(fw) {
-        cw = std.f64.max(0.0, fw - h_chrome)
-    } else if s.width.resolve_opt(avail_w) is .Some(w) {
-        cw = clamp_content_width(s, to_content_w(s, w, pad, border), avail_w, pad, border)
-    } else {
-        let ml = if ml_auto { 0.0 } else { margin.left }
-        let mr = if mr_auto { 0.0 } else { margin.right }
-        cw = clamp_content_width(s, std.f64.max(0.0, avail_w - ml - mr - h_chrome), avail_w, pad, border)
-    }
-    let box_w = cw + h_chrome
-    if forced_outer_w is .None {
-        resolve_auto_h_margins(ml_auto, mr_auto, avail_w, box_w, mut margin)
-    }
+    let (cw, box_w) = resolve_container_cw_and_margins(s, pad, border, avail_w, avail_h, forced_outer_w, false, mut margin)
 
     let definite_ch = s.height.resolve_opt(avail_h)
     let child_avail_h = if definite_ch is .Some(hh) { to_content_h(s, hh, pad, border) } else { avail_h }
@@ -6908,60 +7260,32 @@ priv fn layout_flex_box_impl(
             let m_end = it.margin_main_end + (if it.margin_main_end_auto { auto_margin_each } else { 0.0 })
             let eff_align = resolve_item_align(s_align_items, its.align_self)
 
+            let target_x = 0.0
+            let target_y = 0.0
             if is_row {
                 let mt_auto = its.margin_top.is_auto()
                 let mb_auto = its.margin_bottom.is_auto()
                 if !mt_auto && !mb_auto && eff_align == AlignItems.Stretch && its.height.is_auto() {
-                    let target_h = std.f64.max(b.rect.h, line_cross - bm.top - bm.bottom)
-                    let cur_cr = box_content_rect(b, state.edges, state.extras.view_of())
-                    let dh = target_h - b.rect.h
-                    b.rect.h = target_h
-                    box_set_content_rect(mut b, Rect { x: cur_cr.x, y: cur_cr.y, w: cur_cr.w, h: cur_cr.h + dh }, state.edges, mut state.extras)
+                    stretch_box_height(mut state, mut b, std.f64.max(b.rect.h, line_cross - bm.top - bm.bottom))
                 }
-                let cross_off = if mt_auto && mb_auto {
-                    std.f64.max(0.0, (line_cross - b.rect.h) * 0.5)
-                } else if mt_auto {
-                    std.f64.max(0.0, line_cross - b.rect.h - bm.bottom)
-                } else if mb_auto {
-                    bm.top
+                let cross_off = if !mt_auto && !mb_auto && eff_align == AlignItems.Baseline {
+                    std.f64.max(bm.top, max_baseline - flex_first_baseline_offset(b, state.runs))
                 } else {
-                    match eff_align {
-                        AlignItems.FlexEnd => line_cross - b.rect.h - bm.bottom
-                        AlignItems.Center => (line_cross - b.rect.h) * 0.5
-                        AlignItems.Baseline => {
-                            let bl = flex_first_baseline_offset(b, state.runs)
-                            std.f64.max(bm.top, max_baseline - bl)
-                        }
-                        _ => bm.top
-                    }
+                    flex_cross_offset(mt_auto, mb_auto, eff_align, line_cross, b.rect.h, bm.top, bm.bottom)
                 }
-                let target_x = content_x + main_cursor + m_start
-                let target_y = content_y + cross_cursor + cross_off
-                shift_box_tree(mut state, mut b, target_x - b.rect.x, target_y - b.rect.y)
-                apply_relative_offset(mut state, mut b, cw, child_avail_h)
+                target_x = content_x + main_cursor + m_start
+                target_y = content_y + cross_cursor + cross_off
                 main_cursor = main_cursor + m_start + b.rect.w + m_end + main_gap + extra_gap
             } else {
-                let ml_a = its.margin_left.is_auto()
-                let mr_a = its.margin_right.is_auto()
-                let cross_off = if ml_a && mr_a {
-                    std.f64.max(0.0, (line_cross - b.rect.w) * 0.5)
-                } else if ml_a {
-                    std.f64.max(0.0, line_cross - b.rect.w - bm.right)
-                } else if mr_a {
-                    bm.left
-                } else {
-                    match eff_align {
-                        AlignItems.FlexEnd => line_cross - b.rect.w - bm.right
-                        AlignItems.Center => (line_cross - b.rect.w) * 0.5
-                        _ => bm.left
-                    }
-                }
-                let target_x = content_x + cross_cursor + cross_off
-                let target_y = content_y + main_cursor + m_start
-                shift_box_tree(mut state, mut b, target_x - b.rect.x, target_y - b.rect.y)
-                apply_relative_offset(mut state, mut b, cw, child_avail_h)
+                let cross_off = flex_cross_offset(
+                    its.margin_left.is_auto(), its.margin_right.is_auto(), eff_align, line_cross, b.rect.w, bm.left, bm.right,
+                )
+                target_x = content_x + cross_cursor + cross_off
+                target_y = content_y + main_cursor + m_start
                 main_cursor = main_cursor + m_start + b.rect.h + m_end + main_gap + extra_gap
             }
+            shift_box_tree(mut state, mut b, target_x - b.rect.x, target_y - b.rect.y)
+            apply_relative_offset(mut state, mut b, cw, child_avail_h)
             children_boxes.push(move b)
         }
 
@@ -6978,29 +7302,10 @@ priv fn layout_flex_box_impl(
         }
         std.f64.max(0.0, max_y - content_y)
     }
-    let st_fin = state.styled.pool.styles[sid.to_u64()]
-    let final_ch = if definite_ch is .Some(hh) {
-        clamp_content_height(st_fin, to_content_h(st_fin, hh, pad, border), avail_h, pad, border)
-    } else {
-        clamp_content_height(st_fin, auto_ch, avail_h, pad, border)
-    }
-    let box_h = final_ch + v_chrome
-
-    if is_abs_cb && state.pending_abs.len() > abs_mark {
-        let pad_rect = Rect {
-            x: border.left
-            y: border.top
-            w: std.f64.max(0.0, box_w - border.left - border.right)
-            h: std.f64.max(0.0, box_h - border.top - border.bottom)
-        }
-        drain_pending_abs(mut state, mut fonts, abs_mark, pad_rect, mut children_boxes)
-    }
-
-    let eid = state.edges.intern(BoxEdges { margin, padding: pad, border })
-    let b = make_layout_box(BoxKind.Flex, Rect { x: 0.0, y: 0.0, w: box_w, h: box_h }, sid, eid, 0u32, 0u16, move children_boxes)
-    attach_node_metadata(mut state, mut b, node_id, href)
-    attach_bg_image(mut state, mut b)
-    b
+    finalize_container_box(
+        mut state, mut fonts, BoxKind.Flex, node_id, sid, pad, border, margin,
+        box_w, auto_ch, definite_ch, avail_h, v_chrome, is_abs_cb, abs_mark, href, move children_boxes,
+    )
 }
 
 priv fn flex_first_baseline_offset(b: LayoutBox, runs: TextRunPool) -> f64 {
@@ -7106,26 +7411,9 @@ priv fn layout_grid_box_impl(
     let pad = resolve_padding(s, avail_w)
     let border = resolve_border(s)
     let margin = resolve_margin(s, avail_w)
-    let h_chrome = pad.left + pad.right + border.left + border.right
     let v_chrome = pad.top + pad.bottom + border.top + border.bottom
     let href = effective_href(state.dom, node_id, inherited_href)
-
-    let ml_auto = s.margin_left.is_auto()
-    let mr_auto = s.margin_right.is_auto()
-    let cw = 0.0
-    if forced_outer_w is .Some(fw) {
-        cw = std.f64.max(0.0, fw - h_chrome)
-    } else if s.width.resolve_opt(avail_w) is .Some(w) {
-        cw = clamp_content_width(s, to_content_w(s, w, pad, border), avail_w, pad, border)
-    } else {
-        let ml = if ml_auto { 0.0 } else { margin.left }
-        let mr = if mr_auto { 0.0 } else { margin.right }
-        cw = clamp_content_width(s, std.f64.max(0.0, avail_w - ml - mr - h_chrome), avail_w, pad, border)
-    }
-    let box_w = cw + h_chrome
-    if forced_outer_w is .None {
-        resolve_auto_h_margins(ml_auto, mr_auto, avail_w, box_w, mut margin)
-    }
+    let (cw, box_w) = resolve_container_cw_and_margins(s, pad, border, avail_w, avail_h, forced_outer_w, false, mut margin)
 
     let definite_ch = s.height.resolve_opt(avail_h)
     let child_avail_h = if definite_ch is .Some(hh) { to_content_h(s, hh, pad, border) } else { avail_h }
@@ -7599,11 +7887,7 @@ priv fn layout_grid_box_impl(
         }
         let eff_align = resolve_item_align(s_align_items, ps.align_self)
         if eff_align == AlignItems.Stretch && ps.height.is_auto() {
-            let target_h = std.f64.max(b.rect.h, span_h - bm.top - bm.bottom)
-            let cur_cr = box_content_rect(b, state.edges, state.extras.view_of())
-            let dh = target_h - b.rect.h
-            b.rect.h = target_h
-            box_set_content_rect(mut b, Rect { x: cur_cr.x, y: cur_cr.y, w: cur_cr.w, h: cur_cr.h + dh }, state.edges, mut state.extras)
+            stretch_box_height(mut state, mut b, std.f64.max(b.rect.h, span_h - bm.top - bm.bottom))
         }
         let y_off = match eff_align {
             AlignItems.FlexEnd => span_h - b.rect.h - bm.bottom
@@ -7623,29 +7907,10 @@ priv fn layout_grid_box_impl(
         children_boxes.push(move b)
     }
 
-    let st_fin = state.styled.pool.styles[sid.to_u64()]
-    let final_ch = if definite_ch is .Some(hh) {
-        clamp_content_height(st_fin, to_content_h(st_fin, hh, pad, border), avail_h, pad, border)
-    } else {
-        clamp_content_height(st_fin, auto_ch, avail_h, pad, border)
-    }
-    let box_h = final_ch + v_chrome
-
-    if is_abs_cb && state.pending_abs.len() > abs_mark {
-        let pad_rect = Rect {
-            x: border.left
-            y: border.top
-            w: std.f64.max(0.0, box_w - border.left - border.right)
-            h: std.f64.max(0.0, box_h - border.top - border.bottom)
-        }
-        drain_pending_abs(mut state, mut fonts, abs_mark, pad_rect, mut children_boxes)
-    }
-
-    let eid = state.edges.intern(BoxEdges { margin, padding: pad, border })
-    let b = make_layout_box(BoxKind.Grid, Rect { x: 0.0, y: 0.0, w: box_w, h: box_h }, sid, eid, 0u32, 0u16, move children_boxes)
-    attach_node_metadata(mut state, mut b, node_id, href)
-    attach_bg_image(mut state, mut b)
-    b
+    finalize_container_box(
+        mut state, mut fonts, BoxKind.Grid, node_id, sid, pad, border, margin,
+        box_w, auto_ch, definite_ch, avail_h, v_chrome, is_abs_cb, abs_mark, href, move children_boxes,
+    )
 }
 
 priv fn grid_line_to_index(line: i32, num_tracks: u64) -> i64 {
@@ -7848,6 +8113,32 @@ priv fn collect_table_group_rows(state: LayoutState, cid: u32, mut num_cols: u64
     collect_table_section_rows(state, tr_ids.view_of(), mut num_cols)
 }
 
+priv fn layout_table_captions(
+    mut state: LayoutState,
+    mut fonts: FontRegistry,
+    caption_ids: [u32],
+    tbl_cap_side: CaptionSide,
+    want_bottom: bool,
+    final_cw: f64,
+    avail_h: f64,
+    href: str,
+    mut cur_y: f64,
+    mut section_boxes: Vec<LayoutBox>,
+) -> () {
+    for ci in 0..caption_ids.len() {
+        let cap_id = caption_ids[ci]
+        let cap_sid = state.styled.node_style_id(cap_id)
+        let is_bot = state.styled.pool.styles[cap_sid.to_u64()].caption_side == CaptionSide.Bottom || tbl_cap_side == CaptionSide.Bottom
+        if is_bot == want_bottom {
+            let cap_b = layout_block_box_inner(mut state, mut fonts, cap_id, final_cw, avail_h, href, .Some(final_cw))
+            let cm = box_margin(cap_b, state.edges)
+            shift_box_tree(mut state, mut cap_b, cm.left - cap_b.rect.x, cur_y + cm.top - cap_b.rect.y)
+            cur_y = cur_y + cm.top + cap_b.rect.h + cm.bottom
+            section_boxes.push(move cap_b)
+        }
+    }
+}
+
 priv fn layout_table_box_impl(
     mut state: LayoutState,
     mut fonts: FontRegistry,
@@ -7901,6 +8192,7 @@ priv fn layout_table_box_impl(
     let body_sections: Vec<TableSectionInfo> = []
     let footer_sections: Vec<TableSectionInfo> = []
     let loose_rows: Vec<u32> = []
+    let has_direct_cells = false
     let num_cols: u64 = 0
 
     let cid = state.dom.first_child(node_id)
@@ -7975,6 +8267,9 @@ priv fn layout_table_box_impl(
             body_sections.push(TableSectionInfo { kind: BoxKind.TableBodyGroup, node_id: .Some(cid), style_id: csid, rows: move rows })
         } else if ctag == "tr" || cs.display == Display.TableRow {
             loose_rows.push(cid)
+        } else if (ctag == "td" || ctag == "th" || cs.display == Display.TableCell) && !has_direct_cells {
+            has_direct_cells = true
+            loose_rows.push(node_id)
         }
         cid = state.dom.next_sibling(cid)
     }
@@ -8310,17 +8605,7 @@ priv fn layout_table_box_impl(
     let section_boxes: Vec<LayoutBox> = []
     let cur_y = eff_border_t + eff_pad.top + spacing_v
 
-    for ci in 0..caption_ids.len() {
-        let cap_id = caption_ids[ci]
-        let cap_sid = state.styled.node_style_id(cap_id)
-        if state.styled.pool.styles[cap_sid.to_u64()].caption_side != CaptionSide.Bottom && tbl_cap_side != CaptionSide.Bottom {
-            let cap_b = layout_block_box_inner(mut state, mut fonts, cap_id, final_cw, avail_h, href, .Some(final_cw))
-            let cm = box_margin(cap_b, state.edges)
-            shift_box_tree(mut state, mut cap_b, cm.left - cap_b.rect.x, cur_y + cm.top - cap_b.rect.y)
-            cur_y = cur_y + cm.top + cap_b.rect.h + cm.bottom
-            section_boxes.push(move cap_b)
-        }
-    }
+    layout_table_captions(mut state, mut fonts, caption_ids.view_of(), tbl_cap_side, false, final_cw, avail_h, href, mut cur_y, mut section_boxes)
 
     let sections_start_idx = section_boxes.len()
     let empty_sides: Vec<BorderSide> = Vec.filled<BorderSide>(num_cols, BorderSide.none())
@@ -8383,17 +8668,7 @@ priv fn layout_table_box_impl(
         cur_y = cur_y + distribute_table_extra_height(mut state, mut section_boxes, sections_start_idx, sections_end_idx, extra_tbl_h)
     }
 
-    for ci in 0..caption_ids.len() {
-        let cap_id = caption_ids[ci]
-        let cap_sid = state.styled.node_style_id(cap_id)
-        if state.styled.pool.styles[cap_sid.to_u64()].caption_side == CaptionSide.Bottom || tbl_cap_side == CaptionSide.Bottom {
-            let cap_b = layout_block_box_inner(mut state, mut fonts, cap_id, final_cw, avail_h, href, .Some(final_cw))
-            let cm = box_margin(cap_b, state.edges)
-            shift_box_tree(mut state, mut cap_b, cm.left - cap_b.rect.x, cur_y + cm.top - cap_b.rect.y)
-            cur_y = cur_y + cm.top + cap_b.rect.h + cm.bottom
-            section_boxes.push(move cap_b)
-        }
-    }
+    layout_table_captions(mut state, mut fonts, caption_ids.view_of(), tbl_cap_side, true, final_cw, avail_h, href, mut cur_y, mut section_boxes)
 
     let auto_ch = std.f64.max(0.0, cur_y - (eff_border_t + eff_pad.top))
     let box_h = std.f64.max(auto_ch, tbl_min_ch) + eff_v_chrome
@@ -10077,7 +10352,7 @@ priv fn layout_element_push_non_block(
         Display.Grid | Display.InlineGrid => {
             out.push(layout_grid_box(mut state, mut fonts, node_id, eff_w, eff_h, inherited_href, eff_forced))
         }
-        Display.Table => {
+        Display.Table | Display.InlineTable => {
             out.push(layout_table_box(mut state, mut fonts, node_id, eff_w, eff_h, inherited_href, eff_forced))
         }
         _ => {
@@ -10086,7 +10361,7 @@ priv fn layout_element_push_non_block(
     }
 }
 
-priv fn layout_element_into(
+priv fn layout_element_into_floats(
     mut state: LayoutState,
     mut fonts: FontRegistry,
     node_id: u32,
@@ -10094,6 +10369,7 @@ priv fn layout_element_into(
     avail_h: f64,
     inherited_href: str,
     forced_outer_w: Option<f64>,
+    move floats: Vec<FloatExclusion>,
     mut out: Vec<LayoutBox>,
 ) -> () {
     if state.layout_depth >= MAX_LAYOUT_DEPTH {
@@ -10119,11 +10395,25 @@ priv fn layout_element_into(
         && disp != Display.Grid
         && disp != Display.InlineGrid
         && disp != Display.Table
+        && disp != Display.InlineTable
     {
-        layout_block_push_into(mut state, mut fonts, node_id, eff_w, eff_h, inherited_href, eff_forced, [], mut out)
+        layout_block_push_into(mut state, mut fonts, node_id, eff_w, eff_h, inherited_href, eff_forced, move floats, mut out)
         return
     }
     layout_element_push_non_block(mut state, mut fonts, node_id, eff_w, eff_h, inherited_href, eff_forced, mut out)
+}
+
+priv fn layout_element_into(
+    mut state: LayoutState,
+    mut fonts: FontRegistry,
+    node_id: u32,
+    avail_w: f64,
+    avail_h: f64,
+    inherited_href: str,
+    forced_outer_w: Option<f64>,
+    mut out: Vec<LayoutBox>,
+) -> () {
+    layout_element_into_floats(mut state, mut fonts, node_id, avail_w, avail_h, inherited_href, forced_outer_w, [], mut out)
 }
 
 priv fn layout_element(

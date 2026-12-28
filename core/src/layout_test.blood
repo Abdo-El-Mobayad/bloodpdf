@@ -2455,6 +2455,109 @@ test "gh13 table row and cell explicit height is a minimum height with vertical-
     assert rs_r3.rect.y >= rs_c.rect.y + rs_c.rect.h - 0.1
 }
 
+test "gh15 block-in-inline splitting exact repro, nesting, links, tables, chrome, margins, and atomic inlines" {
+    // 1. Exact Issue #15 repro: <strong>Intro text: <br /><ol>...</ol></strong> + <span style="color:#b00">before <div>...</div><div>...</div> after</span>
+    let html1 = "<div id=\"w_br\" style=\"font-size:12pt;line-height:1.4\"><strong>Intro text: <br /><ol id=\"ol1\"><li id=\"li1\">First item</li><li id=\"li2\">Second item</li></ol></strong></div><div id=\"w_nobr\" style=\"font-size:12pt;line-height:1.4\"><strong>Intro text: <ol><li>First item</li><li>Second item</li></ol></strong></div><div id=\"w_span\" style=\"font-size:12pt;line-height:1.4\"><span style=\"color:#b00\">before <div id=\"d1\">block one</div><div id=\"d2\">block two</div> after</span></div>"
+    let lo1 = lt_run_layout(html1, 500.0, 800.0)
+    let w_br = lt_must_id(lo1, "w_br")
+    let w_nobr = lt_must_id(lo1, "w_nobr")
+    // Single <br /> immediately before <ol> must NOT emit an extra blank line (Chrome 159 parity)
+    assert lt_approx(w_br.rect.h, w_nobr.rect.h, 0.5)
+    let ol1 = lt_must_id(lo1, "ol1")
+    let li1 = lt_must_id(lo1, "li1")
+    let li2 = lt_must_id(lo1, "li2")
+    // List items inherit bold font-weight and have real list markers + stacked vertical geometry
+    assert lo1.style_pool.styles[li1.style_id.to_u64()].font_weight >= 700u16
+    assert li2.rect.y >= li1.rect.y + li1.rect.h - 0.1
+    assert ol1.rect.y > w_br.rect.y + 12.0
+    let ol_texts: Vec<str> = []
+    lt_collect_texts(ol1, lo1, mut ol_texts)
+    let joined_ol = ""
+    for t in ol_texts { joined_ol.push(t) }
+    assert joined_ol.contains("1.") && joined_ol.contains("First item")
+    assert joined_ol.contains("2.") && joined_ol.contains("Second item")
+    // Span around 2 divs produces 4 vertically ordered lines (before, block one, block two, after) all in #b00
+    let w_span = lt_must_id(lo1, "w_span")
+    let d1 = lt_must_id(lo1, "d1")
+    let d2 = lt_must_id(lo1, "d2")
+    assert w_span.children.len() == 4u64
+    assert w_span.children[0].kind == BoxKind.TextLine
+    assert d1.rect.y >= w_span.children[0].rect.y + w_span.children[0].rect.h - 0.1
+    assert d2.rect.y >= d1.rect.y + d1.rect.h - 0.1
+    assert w_span.children[3].kind == BoxKind.TextLine
+    assert w_span.children[3].rect.y >= d2.rect.y + d2.rect.h - 0.1
+    let d1_col = lo1.style_pool.styles[d1.style_id.to_u64()].color
+    assert d1_col.r == 187u8 && d1_col.g == 0u8 && d1_col.b == 0u8
+
+    // 2. Nested inlines: <span style="color:#06c"><em>outer <ol>...</ol> tail</em></span>
+    let html2 = "<div id=\"w_nest\" style=\"font-size:12pt;line-height:1.4\"><span style=\"color:#06c\"><em>outer <ol id=\"ol_n\"><li id=\"li_n1\">Item A</li><li id=\"li_n2\">Item B</li></ol> tail</em></span></div>"
+    let lo2 = lt_run_layout(html2, 500.0, 800.0)
+    let w_nest = lt_must_id(lo2, "w_nest")
+    let li_n1 = lt_must_id(lo2, "li_n1")
+    let li_n2 = lt_must_id(lo2, "li_n2")
+    assert w_nest.children.len() == 3u64
+    assert w_nest.children[0].kind == BoxKind.TextLine
+    assert w_nest.children[2].kind == BoxKind.TextLine
+    let nst = lo2.style_pool.styles[li_n1.style_id.to_u64()]
+    assert nst.font_style == FontStyle.Italic && nst.color.r == 0u8 && nst.color.g == 102u8 && nst.color.b == 204u8
+    assert li_n2.rect.y >= li_n1.rect.y + li_n1.rect.h - 0.1
+
+    // 3. Block inside <a href="..."> propagates link_href to before-text, block, and after-text
+    let html3 = "<div id=\"w_link\"><a href=\"https://example.com\">link before <div id=\"ldiv\" style=\"padding:4pt;border:1pt solid #999\">clickable block</div> link after</a></div>"
+    let lo3 = lt_run_layout(html3, 500.0, 800.0)
+    let w_link = lt_must_id(lo3, "w_link")
+    let ldiv = lt_must_id(lo3, "ldiv")
+    assert w_link.children.len() == 3u64
+    assert ldiv.extra_id != BOX_EXTRA_NONE && lo3.extras[ldiv.extra_id.to_u64()].link_href == "https://example.com"
+    assert !w_link.children[0].children.is_empty()
+    let pre_eid = w_link.children[0].children[0].extra_id
+    assert pre_eid != BOX_EXTRA_NONE && lo3.extras[pre_eid.to_u64()].link_href == "https://example.com"
+    let post_eid = w_link.children[2].children[0].extra_id
+    assert post_eid != BOX_EXTRA_NONE && lo3.extras[post_eid.to_u64()].link_href == "https://example.com"
+
+    // 4. <table> inside <span> splits into top line, BoxKind.Table, bottom line
+    let html4 = "<div id=\"w_tbl\"><span style=\"font-weight:bold\">top <table id=\"itbl\"><tr><td id=\"tc1\">C1</td><td id=\"tc2\">C2</td></tr></table> bottom</span></div>"
+    let lo4 = lt_run_layout(html4, 500.0, 800.0)
+    let w_tbl = lt_must_id(lo4, "w_tbl")
+    let itbl = lt_must_id(lo4, "itbl")
+    let tc1 = lt_must_id(lo4, "tc1")
+    let tc2 = lt_must_id(lo4, "tc2")
+    assert w_tbl.children.len() == 3u64
+    assert itbl.kind == BoxKind.Table
+    assert tc2.rect.x > tc1.rect.x + 5.0
+    assert lt_approx(tc1.rect.y, tc2.rect.y, 0.5)
+    assert lo4.style_pool.styles[tc1.style_id.to_u64()].font_weight >= 700u16
+
+    // 5. Split inline chrome slices right border before block and left border after block
+    let html5 = "<div id=\"w_chr\"><span style=\"background-color:#ffe;border:1pt solid #c90;padding:2pt 4pt\">before <div id=\"cdiv\">mid</div> after</span></div>"
+    let lo5 = lt_run_layout(html5, 500.0, 800.0)
+    let w_chr = lt_must_id(lo5, "w_chr")
+    let cdiv = lt_must_id(lo5, "cdiv")
+    assert w_chr.children.len() == 3u64
+    let pre_st = lo5.style_pool.styles[w_chr.children[0].children[0].style_id.to_u64()]
+    let post_st = lo5.style_pool.styles[w_chr.children[2].children[0].style_id.to_u64()]
+    assert pre_st.border_left.width > 0.5 && pre_st.border_right.width == 0.0
+    assert post_st.border_left.width == 0.0 && post_st.border_right.width > 0.5
+    assert lo5.style_pool.styles[cdiv.style_id.to_u64()].background_color.is_transparent()
+
+    // 6. Whitespace-only inline fragments emit ZERO blank lines and preserve margin collapsing
+    let html6 = "<div id=\"w_ws\" style=\"border-top:1pt solid #000\"><strong>\n  <div id=\"wa\" style=\"margin-top:10pt;margin-bottom:15pt\">A</div>\n  <div id=\"wb\" style=\"margin-top:25pt\">B</div>\n</strong></div>"
+    let lo6 = lt_run_layout(html6, 500.0, 800.0)
+    let w_ws = lt_must_id(lo6, "w_ws")
+    let wa = lt_must_id(lo6, "wa")
+    let wb = lt_must_id(lo6, "wb")
+    assert w_ws.children.len() == 2u64
+    // Collapsed margin between wa (mb:15) and wb (mt:25) must be exactly 25pt (not 40pt, no blank line!)
+    assert lt_approx(wb.rect.y - (wa.rect.y + wa.rect.h), 25.0, 0.5)
+
+    // 7. inline-block / inline-flex / inline-table MUST NOT split the enclosing inline
+    let html7 = "<div id=\"w_atom\"><span>pre <div style=\"display:inline-block\">IB</div> mid <div style=\"display:inline-flex\"><span>IF1</span><span>IF2</span></div> mid2 <div style=\"display:inline-table\"><div style=\"display:table-cell\">IT</div></div> post</span></div>"
+    let lo7 = lt_run_layout(html7, 500.0, 800.0)
+    let w_atom = lt_must_id(lo7, "w_atom")
+    assert w_atom.children.len() == 1u64
+    assert w_atom.children[0].kind == BoxKind.TextLine
+}
+
 
 
 

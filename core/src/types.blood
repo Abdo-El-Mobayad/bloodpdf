@@ -583,6 +583,7 @@ pub enum Display {
     Grid
     InlineGrid
     Table
+    InlineTable
     TableRowGroup
     TableHeaderGroup
     TableFooterGroup
@@ -1886,7 +1887,7 @@ priv fn computed_style_hash(s: ComputedStyle) -> u64 {
     let disp_u: u64 = match s.display {
         Display.Block => 1, Display.FlowRoot => 2, Display.Inline => 3, Display.InlineBlock => 4
         Display.Flex => 5, Display.InlineFlex => 6, Display.Grid => 7, Display.InlineGrid => 8
-        Display.Table => 9, Display.TableRowGroup => 10, Display.TableHeaderGroup => 11
+        Display.Table => 9, Display.InlineTable => 20, Display.TableRowGroup => 10, Display.TableHeaderGroup => 11
         Display.TableFooterGroup => 12, Display.TableRow => 13, Display.TableCell => 14
         Display.TableColumn => 15, Display.TableColumnGroup => 16, Display.TableCaption => 17
         Display.ListItem => 18, Display.None => 19

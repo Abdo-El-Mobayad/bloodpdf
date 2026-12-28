@@ -2285,6 +2285,138 @@ async function main() {
     }
   });
 
+  // --------------------------------------------------------------------------
+  // 14. GH #15: Block-in-inline splitting (CSS 2.1 §9.2.1.1)
+  // --------------------------------------------------------------------------
+  await test('GH #15: block-in-inline splitting preserves <ol> markers, line breaks, nested inlines & <a href> block links', async () => {
+    const html = `<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  @page { size: A4; margin: 10mm; }
+  body { margin: 0; font-family: "IBM Plex Sans", sans-serif; font-size: 12pt; line-height: 1.4; color: #111; }
+</style></head><body>
+  <div>
+    <ol><li>First item</li><li>Second item</li></ol>
+  </div>
+  <div>
+    <strong>Intro text: <br /><ol><li>First item</li><li>Second item</li></ol></strong>
+  </div>
+  <div>
+    <span style="color:#b00">before <div>block one</div><div>block two</div> after</span>
+  </div>
+  <div>
+    <span style="color:#06c"><em>outer <ol><li>Nested A</li><li>Nested B</li></ol> tail</em></span>
+  </div>
+  <div>
+    <a href="https://example.com/block-link">link before <div style="padding:4px;border:1px solid #999">clickable block</div> link after</a>
+  </div>
+</body></html>`;
+
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular });
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 700, style: 'normal', data: plexSansBold });
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'italic', data: plexSansItalic });
+
+      const res = engine.renderDetailed(html);
+      const { text } = assertValidPdf(res.pdf, 'GH #15');
+      assert.equal(res.pageCount, 1, `GH #15 expected 1 page, got ${res.pageCount}`);
+
+      // Verify <a href> link annotations cover split inline segments AND the block child
+      const linkUriMatches = text.match(/\/URI\s*\(https:\/\/example\.com\/block-link\)/g) || [];
+      assert.ok(
+        linkUriMatches.length >= 3,
+        `GH #15 expected >= 3 /URI annotations for split <a href> (before + block + after), found ${linkUriMatches.length}`
+      );
+
+      // Verify <br /> before <ol> produces NO extra blank line vs no <br />
+      const noBrHtml = `<!doctype html><html><head><style>@page{size:A4;margin:10mm;}body{margin:0;font-family:"IBM Plex Sans",sans-serif;font-size:12pt;line-height:1.4;}</style></head><body><strong>Intro text:<ol><li>First item</li><li>Second item</li></ol></strong></body></html>`;
+      const oneBrHtml = `<!doctype html><html><head><style>@page{size:A4;margin:10mm;}body{margin:0;font-family:"IBM Plex Sans",sans-serif;font-size:12pt;line-height:1.4;}</style></head><body><strong>Intro text: <br /><ol><li>First item</li><li>Second item</li></ol></strong></body></html>`;
+      const extractMinY = (pdfBytes) => {
+        const s = extractPageContentStreams(pdfBytes)[0];
+        const ys = [];
+        let curY = 0;
+        const opRe = /1 0 0 1 ([-\d.]+) ([-\d.]+) Tm|([-\d.]+) ([-\d.]+) Td/g;
+        let m;
+        while ((m = opRe.exec(s)) !== null) {
+          curY = m[2] !== undefined ? Number(m[2]) : curY + Number(m[4]);
+          ys.push(curY);
+        }
+        return Math.min(...ys);
+      };
+      const minYNoBr = extractMinY(engine.render(noBrHtml));
+      const minYOneBr = extractMinY(engine.render(oneBrHtml));
+      assert.ok(
+        Math.abs(minYNoBr - minYOneBr) < 0.5,
+        `GH #15 trailing <br /> before <ol> added bogus blank line (noBr minY=${minYNoBr}, oneBr minY=${minYOneBr})`
+      );
+
+      const hasPtt = (() => {
+        const r = spawnSync('pdftotext', ['-v'], { encoding: 'utf8', timeout: 5000 });
+        return !r.error && (r.status === 0 || (r.stderr && r.stderr.includes('pdftotext')));
+      })();
+      if (hasPtt) {
+        const tmp = mkdtempSync(join(tmpdir(), 'bloodpdf-gh15-sdk-'));
+        try {
+          const pdfPath = join(tmp, 'gh15.pdf');
+          writeFileSync(pdfPath, res.pdf);
+          const ptt = spawnSync('pdftotext', ['-layout', pdfPath, '-'], { encoding: 'utf8', timeout: 15_000 });
+          assert.equal(ptt.status, 0, `GH #15 pdftotext failed: ${ptt.stderr}`);
+          const lines = ptt.stdout
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter((l) => l.length > 0);
+
+          // Control <ol> AND <strong>-wrapped <ol> must BOTH emit "1. First item" and "2. Second item"
+          const firstItemLines = lines.filter((l) => /1\.\s+First item/.test(l));
+          const secondItemLines = lines.filter((l) => /2\.\s+Second item/.test(l));
+          assert.equal(
+            firstItemLines.length,
+            2,
+            `GH #15 expected 2 "1. First item" lines (control + <strong>), got ${firstItemLines.length} in:\n${ptt.stdout}`
+          );
+          assert.equal(
+            secondItemLines.length,
+            2,
+            `GH #15 expected 2 "2. Second item" lines (control + <strong>), got ${secondItemLines.length} in:\n${ptt.stdout}`
+          );
+
+          // Verify exact ordering and separate lines for every fragment
+          const expectedOrderedLines = [
+            /1\.\s+First item/,
+            /2\.\s+Second item/,
+            /^Intro text:$/,
+            /1\.\s+First item/,
+            /2\.\s+Second item/,
+            /^before$/,
+            /^block one$/,
+            /^block two$/,
+            /^after$/,
+            /^outer$/,
+            /1\.\s+Nested A/,
+            /2\.\s+Nested B/,
+            /^tail$/,
+            /^link before$/,
+            /^clickable block$/,
+            /^link after$/,
+          ];
+          let cursor = -1;
+          for (const pat of expectedOrderedLines) {
+            const idx = lines.findIndex((l, i) => i > cursor && pat.test(l));
+            assert.ok(
+              idx > cursor,
+              `GH #15 expected separate line matching ${pat} after line ${cursor}, actual lines:\n${lines.join('\n')}`
+            );
+            cursor = idx;
+          }
+        } finally {
+          rmSync(tmp, { recursive: true, force: true });
+        }
+      }
+    } finally {
+      engine.dispose();
+    }
+  });
+
   console.log(`\nbloodpdf SDK tests PASSED (${passed}/${passed})`);
 }
 

@@ -1973,6 +1973,85 @@ async function main() {
       console.log(`        (3/3 cases 3p CLI===Wasm: ${hashes.join(', ')})`);
     });
 
+    await test('Regression [GH #15]: Block-in-inline splitting (<ol> in <strong>, <div> in <span>, nested inline, <a href>) & CLI === Wasm SHA-256', async () => {
+      const gh15Html = `<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  @page { size: A4; margin: 10mm; }
+  body { margin: 0; font-family: "IBM Plex Sans", sans-serif; font-size: 12pt; line-height: 1.4; color: #111; }
+</style></head><body>
+  <div><ol><li>First item</li><li>Second item</li></ol></div>
+  <div><strong>Intro text: <br /><ol><li>First item</li><li>Second item</li></ol></strong></div>
+  <div><span style="color:#b00">before <div>block one</div><div>block two</div> after</span></div>
+  <div><span style="color:#06c"><em>outer <ol><li>Item A</li><li>Item B</li></ol> tail</em></span></div>
+  <div><a href="https://example.com/gh15">link before <div style="padding:4px;border:1px solid #999">clickable block</div> link after</a></div>
+</body></html>`;
+
+      const fonts = bundledFonts.filter((f) => f.family === 'IBM Plex Sans');
+      const inPath = join(workDir, 'gh15.html');
+      const cliOut = join(workDir, 'gh15-cli.pdf');
+      writeFileSync(inPath, gh15Html, 'utf8');
+
+      const cliFontArgs = fonts.flatMap((f) => ['--font', `${f.family}=${f.path}`]);
+      const cliRes = runCli([inPath, ...cliFontArgs, '-o', cliOut, '--json'], { encoding: 'utf8' });
+      assert.equal(cliRes.status, 0, `GH #15 CLI failed: ${cliRes.stderr}`);
+      const cliMeta = JSON.parse(cliRes.stdout.trim());
+      const cliPdf = new Uint8Array(readFileSync(cliOut));
+
+      const eng = await createEngine(distWasmPath);
+      let wasmRes;
+      try {
+        for (const f of fonts) eng.registerFont({ family: f.family, weight: f.weight, style: f.style, data: f.data });
+        wasmRes = eng.renderDetailed(gh15Html);
+      } finally {
+        eng.dispose();
+      }
+
+      const { text } = assertValidPdf(cliPdf, 'GH #15 CLI');
+      assertValidPdf(wasmRes.pdf, 'GH #15 Wasm');
+      assert.equal(sha256(cliPdf), sha256(wasmRes.pdf), 'GH #15 CLI !== Wasm SHA-256');
+      assert.equal(cliMeta.pages, 1);
+      assert.equal(wasmRes.pageCount, 1);
+      const uriMatches = text.match(/\/URI\s*\(https:\/\/example\.com\/gh15\)/g) || [];
+      assert.ok(uriMatches.length >= 3, `GH #15 expected >= 3 /URI link annotations, got ${uriMatches.length}`);
+
+      if (pdftotextAvailable) {
+        const ptt = spawnSync('pdftotext', ['-layout', cliOut, '-'], { encoding: 'utf8', timeout: 15_000 });
+        assert.equal(ptt.status, 0, `GH #15 pdftotext failed: ${ptt.stderr}`);
+        const lines = ptt.stdout
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l.length > 0);
+
+        assert.equal(lines.filter((l) => /1\.\s+First item/.test(l)).length, 2, `GH #15 missing 1. First item:\n${ptt.stdout}`);
+        assert.equal(lines.filter((l) => /2\.\s+Second item/.test(l)).length, 2, `GH #15 missing 2. Second item:\n${ptt.stdout}`);
+        const ordered = [
+          /1\.\s+First item/,
+          /2\.\s+Second item/,
+          /^Intro text:$/,
+          /1\.\s+First item/,
+          /2\.\s+Second item/,
+          /^before$/,
+          /^block one$/,
+          /^block two$/,
+          /^after$/,
+          /^outer$/,
+          /1\.\s+Item A/,
+          /2\.\s+Item B/,
+          /^tail$/,
+          /^link before$/,
+          /^clickable block$/,
+          /^link after$/,
+        ];
+        let cursor = -1;
+        for (const pat of ordered) {
+          const idx = lines.findIndex((l, i) => i > cursor && pat.test(l));
+          assert.ok(idx > cursor, `GH #15 expected separate line ${pat} after ${cursor}:\n${lines.join('\n')}`);
+          cursor = idx;
+        }
+      }
+      console.log(`        (1p, CLI===Wasm sha256=${sha256(cliPdf).slice(0, 12)})`);
+    });
+
     // ========================================================================
     // PART 3: Security & Repository Hygiene Checks
     // ========================================================================
