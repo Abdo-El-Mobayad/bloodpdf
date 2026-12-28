@@ -354,7 +354,7 @@ priv struct HtmlBuilder {
     attrs: Vec<DomAttr>
     text_buf: std.bytes.Bytes
     tag_pool: Vec<str>
-    tag_map: Map<str, u16>
+    tag_map: Map<str, u32>
     open_stack: Vec<u32>
     capped_stack: Vec<HtmlCappedTag>
     svg_depth: u32
@@ -365,18 +365,18 @@ priv struct HtmlBuilder {
     id_tbody: u16
 }
 
-priv fn html_intern_str(mut pool: Vec<str>, mut map: Map<str, u16>, s: str) -> u16 {
+priv fn html_intern_str(mut pool: Vec<str>, mut map: Map<str, u32>, s: str) -> u16 {
     if map.lookup(s) is .Some(id) {
-        return id
+        return id.to_u16()
     }
     if pool.len() >= 65535 {
         return 0u16
     }
-    let id = pool.len().to_u16()
+    let id = pool.len().to_u32()
     let owned = s.clone()
     pool.push(owned.clone())
     map.insert(move owned, id)
-    id
+    id.to_u16()
 }
 
 priv fn HtmlBuilder.intern_tag(mut b: HtmlBuilder, s: str) -> u16 {
@@ -386,7 +386,7 @@ priv fn HtmlBuilder.intern_tag(mut b: HtmlBuilder, s: str) -> u16 {
 priv fn HtmlBuilder.intern_tag_slice(mut b: HtmlBuilder, input: str, start: u64, end: u64) -> u16 {
     let s: view str = input[start..end]
     if b.tag_map.lookup(s) is .Some(id) {
-        return id
+        return id.to_u16()
     }
     html_intern_str(mut b.tag_pool, mut b.tag_map, s.to_owned())
 }
@@ -397,7 +397,7 @@ priv fn HtmlBuilder.new_with_hint(input_len: u64) -> HtmlBuilder {
     let est_text: u64 = if input_len > 256 { input_len / 2 } else { 256 }
 
     let tag_pool: Vec<str> = []
-    let tag_map: Map<str, u16> = Map.new()
+    let tag_map: Map<str, u32> = Map.new()
     let _ = html_intern_str(mut tag_pool, mut tag_map, "")
     let doc_tid = html_intern_str(mut tag_pool, mut tag_map, "#document")
     let id_tbody = html_intern_str(mut tag_pool, mut tag_map, "tbody")

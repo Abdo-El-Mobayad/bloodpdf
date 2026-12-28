@@ -636,6 +636,8 @@ pub enum TextAlign {
     Center
     Right
     Justify
+    Start
+    End
 }
 
 @derive(Copy, Eq, Show)
@@ -1373,7 +1375,7 @@ pub fn ComputedStyle.default() -> ComputedStyle {
         line_height_is_normal: true
         letter_spacing: 0.0
         word_spacing: 0.0
-        text_align: TextAlign.Left
+        text_align: TextAlign.Start
         text_transform: TextTransform.None
         text_indent: 0.0
         white_space: WhiteSpace.Normal
@@ -1866,6 +1868,7 @@ priv fn computed_style_hash(s: ComputedStyle) -> u64 {
     h = fnv_mix_f64(h, s.line_height)
     let ta_u: u64 = match s.text_align {
         TextAlign.Left => 0, TextAlign.Center => 1, TextAlign.Right => 2, TextAlign.Justify => 3
+        TextAlign.Start => 4, TextAlign.End => 5
     }
     h = fnv_mix_u64(h, ta_u)
     h = fnv_mix_len(h, s.width)

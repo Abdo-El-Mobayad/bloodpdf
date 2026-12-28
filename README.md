@@ -246,8 +246,8 @@ Built with `./scripts/build.sh --release`:
 <!-- RELEASE_SIZES_START -->
 | Artifact | Raw | `gzip -9` | `brotli -Z` | Notes |
 |---|---:|---:|---:|---|
-| `dist/bloodpdf` | 1,590,549 B (1,553.3 KiB) | 812,149 B (793.1 KiB) | 616,773 B (602.3 KiB) | Native CLI binary (`arm64`) |
-| `dist/bloodpdf.wasm` | 998,531 B (975.1 KiB) | 429,049 B (419.0 KiB) | 341,463 B (333.5 KiB) | **0 host imports**, `caps: []`, zero `unsafe` |
+| `dist/bloodpdf` | 1,557,477 B (1,521.0 KiB) | 808,921 B (790.0 KiB) | 617,849 B (603.4 KiB) | Native CLI binary (`arm64`) |
+| `dist/bloodpdf.wasm` | 988,975 B (965.8 KiB) | 432,837 B (422.7 KiB) | 347,948 B (339.8 KiB) | **0 host imports**, `caps: []`, zero `unsafe` |
 <!-- RELEASE_SIZES_END -->
 
 ---

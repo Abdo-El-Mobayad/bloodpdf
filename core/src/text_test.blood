@@ -764,4 +764,32 @@ test "uax14 cjk line breaking kinsoku shori and greek cyrillic text transform" {
     assert transform_text("ΕΛΛΗΝΙΚΑ", TextTransform.Lowercase) == "ελληνικα"
     assert transform_text("привет ёлка українська ґ", TextTransform.Uppercase) == "ПРИВЕТ ЁЛКА УКРАЇНСЬКА Ґ"
     assert transform_text("ПРИВЕТ ЁЛКА ЇЖ", TextTransform.Lowercase) == "привет ёлка їж"
+
+    // Japanese line-break: normal allows break before U+30FC (CJ), Thai breaks before leading vowels
+    assert !text_is_kinsoku_no_start(0x30FC)
+    assert text_is_cjk_breakable(0x0E40) && text_is_kinsoku_no_end(0x0E40)
+    assert text_is_cjk_breakable(0x0E43) && text_is_kinsoku_no_end(0x0E43)
+}
+
+test "uax9 bidi weak neutral and paired bracket conformance" {
+    // 1. .doc-id: INV-2026-0842 · ٢٠٢٦/١٢/٢٨ -> ٢٠٢٦/١٢/٢٨ · INV-2026-0842
+    assert reorder_rtl_visual("INV-2026-0842 · ٢٠٢٦/١٢/٢٨") == "٢٠٢٦/١٢/٢٨ · INV-2026-0842"
+    // 2. .status-badge: معتمدة · ZATCA Phase 2 ✓ -> ✓ ZATCA Phase 2 · <rev>
+    let badge = reorder_rtl_visual("معتمدة · ZATCA Phase 2 ✓")
+    assert badge.starts_with("✓ ZATCA Phase 2 · ")
+    // 3. W7: Hebrew + PDF 1.7 keeps "PDF 1.7" in LTR order (NOT "1.7 PDF")
+    let he_pdf = reorder_rtl_visual("מנוע PDF 1.7 מהיר")
+    assert he_pdf.contains("PDF 1.7")
+    // 4. W2 + N0: Arabic (15%) -> (%15)
+    let pct = reorder_rtl_visual("ضريبة (15%)")
+    assert pct.starts_with("(%15) ")
+    // 5. N0 + W7: رقم الآيبان (IBAN): SA44 2000 -> SA44 2000 :(IBAN) ...
+    let iban = reorder_rtl_visual("رقم (IBAN): SA44 2000")
+    assert iban.starts_with("SA44 2000 :(IBAN) ")
+    // 6. W5 + N1: Hebrew ₪14,850.00. -> .₪14,850.00 ...
+    let ils = reorder_rtl_visual("סה״כ ₪14,850.00.")
+    assert ils.starts_with(".₪14,850.00 ")
+    // 7. Trailing period + (٢٠٢٦) after INV-2026
+    let ar_yr = reorder_rtl_visual("نص · INV-2026 (٢٠٢٦).")
+    assert ar_yr.starts_with(".(٢٠٢٦) INV-2026 · ")
 }

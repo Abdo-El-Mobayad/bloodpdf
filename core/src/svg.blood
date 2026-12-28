@@ -961,8 +961,10 @@ priv fn svg_apply_node_attrs(mut st: SvgState, dom: DomTree, node_id: u32, vb_w:
 }
 
 priv struct SvgDefs {
-    linear_grads: Map<str, LinearGradient>
-    radial_grads: Map<str, RadialGradient>
+    linear_grad_ids: Map<str, u32>
+    linear_grads: Vec<LinearGradient>
+    radial_grad_ids: Map<str, u32>
+    radial_grads: Vec<RadialGradient>
     clip_paths: Map<str, u32>
     ids: Map<str, u32>
 }
@@ -1077,15 +1079,17 @@ priv fn svg_collect_defs_single(dom: DomTree, node_id: u32, mut defs: SvgDefs) -
             let stops = svg_collect_gradient_stops(dom, node_id)
             if stops.is_empty() {
                 if svg_parse_href_id(dom, node_id) is .Some(ref_id) {
-                    if defs.linear_grads.get_view(ref_id) is .Some(pg) {
-                        stops = pg.stops.clone()
-                    } else if defs.radial_grads.get_view(ref_id) is .Some(rg) {
-                        stops = rg.stops.clone()
+                    if defs.linear_grad_ids.lookup(ref_id) is .Some(li) {
+                        stops = defs.linear_grads[li.to_u64()].stops.clone()
+                    } else if defs.radial_grad_ids.lookup(ref_id) is .Some(ri) {
+                        stops = defs.radial_grads[ri.to_u64()].stops.clone()
                     }
                 }
             }
             if !stops.is_empty() {
-                defs.linear_grads.insert(gid, LinearGradient { angle_deg, stops, repeating })
+                let gi = defs.linear_grads.len().to_u32()
+                defs.linear_grads.push(LinearGradient { angle_deg, stops, repeating })
+                defs.linear_grad_ids.insert(gid, gi)
             }
         }
         return true
@@ -1104,17 +1108,19 @@ priv fn svg_collect_defs_single(dom: DomTree, node_id: u32, mut defs: SvgDefs) -
             let stops = svg_collect_gradient_stops(dom, node_id)
             if stops.is_empty() {
                 if svg_parse_href_id(dom, node_id) is .Some(ref_id) {
-                    if defs.radial_grads.get_view(ref_id) is .Some(rg) {
-                        stops = rg.stops.clone()
-                    } else if defs.linear_grads.get_view(ref_id) is .Some(lg) {
-                        stops = lg.stops.clone()
+                    if defs.radial_grad_ids.lookup(ref_id) is .Some(ri) {
+                        stops = defs.radial_grads[ri.to_u64()].stops.clone()
+                    } else if defs.linear_grad_ids.lookup(ref_id) is .Some(li) {
+                        stops = defs.linear_grads[li.to_u64()].stops.clone()
                     }
                 }
             }
             if !stops.is_empty() {
-                defs.radial_grads.insert(gid, RadialGradient {
+                let gi = defs.radial_grads.len().to_u32()
+                defs.radial_grads.push(RadialGradient {
                     cx, cy, rx: r, ry: r, fx, fy, r0, is_pct, repeating, stops
                 })
+                defs.radial_grad_ids.insert(gid, gi)
             }
         }
         return true
@@ -1124,8 +1130,10 @@ priv fn svg_collect_defs_single(dom: DomTree, node_id: u32, mut defs: SvgDefs) -
 
 priv fn svg_collect_defs(dom: DomTree, root_id: u32) -> SvgDefs {
     let defs = SvgDefs {
-        linear_grads: Map.new<str, LinearGradient>()
-        radial_grads: Map.new<str, RadialGradient>()
+        linear_grad_ids: Map.new<str, u32>()
+        linear_grads: []
+        radial_grad_ids: Map.new<str, u32>()
+        radial_grads: []
         clip_paths: Map.new<str, u32>()
         ids: Map.new<str, u32>()
     }
@@ -1472,7 +1480,8 @@ priv fn svg_emit_shape(
         .None
     }
     let fill_gradient: Option<LinearGradient> = if allow_fill && !st.fill.gradient_id.is_empty() && fill_alpha > 0.0 {
-        if defs.linear_grads.get_view(st.fill.gradient_id) is .Some(g) {
+        if defs.linear_grad_ids.lookup(st.fill.gradient_id) is .Some(li) {
+            let g = defs.linear_grads[li.to_u64()]
             .Some(LinearGradient { angle_deg: g.angle_deg, stops: g.stops.clone(), repeating: g.repeating })
         } else {
             .None
@@ -1483,7 +1492,8 @@ priv fn svg_emit_shape(
     let fill_radial_gradient: Option<RadialGradient> = if allow_fill && !st.fill.gradient_id.is_empty()
         && fill_gradient.is_none() && fill_alpha > 0.0
     {
-        if defs.radial_grads.get_view(st.fill.gradient_id) is .Some(rg) {
+        if defs.radial_grad_ids.lookup(st.fill.gradient_id) is .Some(ri) {
+            let rg = defs.radial_grads[ri.to_u64()]
             .Some(RadialGradient {
                 cx: rg.cx, cy: rg.cy, rx: rg.rx, ry: rg.ry,
                 fx: rg.fx, fy: rg.fy, r0: rg.r0,

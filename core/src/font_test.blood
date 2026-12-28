@@ -1633,8 +1633,7 @@ test "arabic gsub contextual shaping rlig ignore-marks gpos mark and mkmk" {
 
     let raw = font_test_build_arabic_ot_ttf()
     let ttf = try { parse_truetype(raw)? } catch { PdfError { .. } => { assert false; return } }
-    assert ttf.gsub_arabic_singles.len() == 3
-    assert ttf.gsub_arabic_ligas.len() == 1
+    assert ttf.gsub_length > 0
     assert ttf.gpos_mark_refs.len() == 2
 
     // Logical: "بَّلَا" (Beh + Shadda + Fatha + Lam + Fatha + Alef)
@@ -1715,4 +1714,21 @@ test "arabic gsub contextual shaping rlig ignore-marks gpos mark and mkmk" {
     assert r3_again == 3u32 && pool.len() == 4u64
     pool.truncate(2u64)
     assert pool.len() == 2u64
+}
+
+test "devanagari i-matra reorder armenian to-unicode and space fallback" {
+    assert font_needs_complex_shaping("हिन्दी")
+    assert font_needs_complex_shaping("แม่นยำ")
+
+    // Armenian ու ligature -> lossless <05780582> in /ToUnicode
+    let cmap = build_to_unicode_cmap([GlyphUnicodeEntry { gid: 7u16, codepoint: font_liga_to_unicode_cp(0x0578u32, 0x0582u32) }])
+    assert cmap.contains("<0007> <05780582>")
+
+    // Devanagari i-matra (U+093F) reorders before its consonant base even without GSUB tables
+    let raw = font_test_build_synthetic_ttf()
+    let ttf = try { parse_truetype(raw)? } catch { PdfError { .. } => { assert false; return } }
+    let dev = font_shape_complex_ttf(ttf, "हि", false)
+    assert dev.len() == 2
+    assert dev[0].to_uni_cp == 0x093Fu32 // ि before ह!
+    assert dev[1].to_uni_cp == 0x0939u32
 }

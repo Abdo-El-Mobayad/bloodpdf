@@ -682,86 +682,261 @@ pub fn text_has_arabic_chars(text: str) -> bool {
     false
 }
 
-// Split logical codepoints into visual-order BiDi runs (for an RTL base paragraph).
-// Combining marks inherit their preceding base character's direction.
+// UAX #9 Bidi character classes (compact u8 encoding):
+// 0=ON, 1=L, 2=R, 3=AL, 4=EN, 5=AN, 6=ES, 7=ET, 8=CS, 9=NSM
+priv fn bidi_char_class(cp: u32) -> u8 {
+    if text_is_combining_mark(cp) { return 9u8 }
+    if (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) { return 1u8 }
+    if (cp >= 48 && cp <= 57) || (cp >= 0x06F0 && cp <= 0x06F9) { return 4u8 }
+    if cp == 43 || cp == 45 { return 6u8 } // + -
+    if cp == 44 || cp == 46 || cp == 47 || cp == 58 || cp == 0x00A0 || cp == 0x060C { return 8u8 } // , . / : NBSP ،
+    if cp == 37 || cp == 36 || cp == 35 || cp == 0x00A3 || cp == 0x00A5 || cp == 0x00B0 || cp == 0x00B1
+        || cp == 0x066A || cp == 0x20A9 || cp == 0x20AA || cp == 0x20AC || cp == 0x20B9 || cp == 0x20BA
+        || cp == 0x20BD || cp == 0x20BF
+    {
+        return 7u8
+    }
+    if (cp >= 0x0660 && cp <= 0x0669) || cp == 0x066B || cp == 0x066C { return 5u8 }
+    if cp >= 0x0590 && cp <= 0x05FF { return 2u8 }
+    if (cp >= 0x0600 && cp <= 0x06FF) || (cp >= 0x0750 && cp <= 0x08FF)
+        || (cp >= 0xFB50 && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFF)
+    {
+        return 3u8
+    }
+    if cp < 0x00C0 || (cp >= 0x2000 && cp <= 0x2BFF) || (cp >= 0x3000 && cp <= 0x303F) || cp == 0x00D7 || cp == 0x00F7 {
+        return 0u8
+    }
+    1u8
+}
+
+priv fn bidi_open_bracket_close(cp: u32) -> u32 {
+    if cp == 40 { 41u32 } else if cp == 91 { 93u32 } else if cp == 123 { 125u32 }
+    else if cp == 60 { 62u32 } else if cp == 0x00AB { 0x00BBu32 } else if cp == 0x2039 { 0x203Au32 }
+    else { 0u32 }
+}
+
+priv fn bidi_is_close_bracket(cp: u32) -> bool {
+    cp == 41 || cp == 93 || cp == 125 || cp == 62 || cp == 0x00BB || cp == 0x203A
+}
+
+priv fn bidi_strong_for_neutral(c: u8) -> u8 {
+    if c == 1u8 { 1u8 } else if c == 2u8 || c == 4u8 || c == 5u8 { 2u8 } else { 0u8 }
+}
+
+// UAX #9 BiDi level resolver (W1-W7, N0 paired brackets, N1-N2, I1-I2).
+// Returns per-codepoint embedding levels (even = LTR, odd = RTL).
+pub fn bidi_resolve_levels(cps: [u32], base_rtl: bool) -> Vec<u8> {
+    let n = cps.len()
+    let levels = Vec.filled<u8>(n, if base_rtl { 1u8 } else { 0u8 })
+    if n == 0 {
+        return levels
+    }
+    let embed_dir: u8 = if base_rtl { 2u8 } else { 1u8 }
+    let opp_dir: u8 = if base_rtl { 1u8 } else { 2u8 }
+
+    let cls = Vec.filled<u8>(n, 0u8)
+    for i in 0..n {
+        cls[i] = bidi_char_class(cps[i])
+    }
+
+    // W1: NSM takes preceding char's type (or sor = embed_dir)
+    for i in 0..n {
+        if cls[i] == 9u8 {
+            cls[i] = if i > 0 { cls[i - 1] } else { embed_dir }
+        }
+    }
+
+    // W2: EN -> AN when last strong type is AL; W3: AL -> R
+    let last_strong = embed_dir
+    for i in 0..n {
+        let c = cls[i]
+        if c == 1u8 || c == 2u8 || c == 3u8 {
+            last_strong = c
+            if c == 3u8 { cls[i] = 2u8 }
+        } else if c == 4u8 && last_strong == 3u8 {
+            cls[i] = 5u8
+        }
+    }
+
+    // W4: Single ES between EN..EN -> EN; single CS between EN..EN -> EN or AN..AN -> AN
+    for i in 1..n {
+        if i + 1 >= n { break }
+        let c = cls[i]
+        let p = cls[i - 1]
+        let nx = cls[i + 1]
+        if c == 6u8 && p == 4u8 && nx == 4u8 {
+            cls[i] = 4u8
+        } else if c == 8u8 && p == nx && (p == 4u8 || p == 5u8) {
+            cls[i] = p
+        }
+    }
+
+    // W5: Contiguous ET adjacent to EN -> EN
+    let wi: u64 = 0
+    while wi < n {
+        if cls[wi] != 7u8 { wi += 1; continue }
+        let wj = wi
+        while wj < n && cls[wj] == 7u8 { wj += 1 }
+        if (wi > 0 && cls[wi - 1] == 4u8) || (wj < n && cls[wj] == 4u8) {
+            for k in wi..wj { cls[k] = 4u8 }
+        }
+        wi = wj
+    }
+
+    // W6: Remaining ES/ET/CS -> ON
+    for i in 0..n {
+        if cls[i] == 6u8 || cls[i] == 7u8 || cls[i] == 8u8 {
+            cls[i] = 0u8
+        }
+    }
+
+    // W7: EN -> L when last strong type is L
+    let ls7 = embed_dir
+    for i in 0..n {
+        let c = cls[i]
+        if c == 1u8 || c == 2u8 {
+            ls7 = c
+        } else if c == 4u8 && ls7 == 1u8 {
+            cls[i] = 1u8
+        }
+    }
+
+    // N0: Paired Brackets Algorithm (BD16 + N0)
+    let st_idx: Vec<u64> = []
+    let st_close: Vec<u32> = []
+    let pair_o: Vec<u64> = []
+    let pair_c: Vec<u64> = []
+    for i in 0..n {
+        let cp = cps[i]
+        let expected_c = bidi_open_bracket_close(cp)
+        if expected_c != 0u32 {
+            if st_idx.len() < 63 {
+                st_idx.push(i)
+                st_close.push(expected_c)
+            }
+        } else if bidi_is_close_bracket(cp) && !st_idx.is_empty() {
+            let sp = st_idx.len()
+            while sp > 0 {
+                sp -= 1
+                if st_close[sp] == cp {
+                    pair_o.push(st_idx[sp])
+                    pair_c.push(i)
+                    st_idx.truncate(sp)
+                    st_close.truncate(sp)
+                    break
+                }
+            }
+        }
+    }
+    // Sort pairs by opening index ascending (insertion sort, typically <= 4 pairs)
+    for pi in 1..pair_o.len() {
+        let ko = pair_o[pi]
+        let kc = pair_c[pi]
+        let pj = pi
+        while pj > 0 && pair_o[pj - 1] > ko {
+            pair_o[pj] = pair_o[pj - 1]
+            pair_c[pj] = pair_c[pj - 1]
+            pj -= 1
+        }
+        pair_o[pj] = ko
+        pair_c[pj] = kc
+    }
+    for pi in 0..pair_o.len() {
+        let o = pair_o[pi]
+        let c = pair_c[pi]
+        let has_embed = false
+        let has_opp = false
+        for k in (o + 1)..c {
+            let s = bidi_strong_for_neutral(cls[k])
+            if s == embed_dir { has_embed = true; break }
+            if s == opp_dir { has_opp = true }
+        }
+        if has_embed {
+            cls[o] = embed_dir
+            cls[c] = embed_dir
+        } else if has_opp {
+            let ctx_dir = embed_dir
+            let p = o
+            while p > 0 {
+                p -= 1
+                let s = bidi_strong_for_neutral(cls[p])
+                if s != 0u8 {
+                    ctx_dir = s
+                    break
+                }
+            }
+            cls[o] = ctx_dir
+            cls[c] = ctx_dir
+        }
+    }
+
+    // N1 & N2: Resolve remaining ON runs using surrounding strong types (EN/AN count as R)
+    let ni: u64 = 0
+    while ni < n {
+        if cls[ni] != 0u8 { ni += 1; continue }
+        let nj = ni
+        while nj < n && cls[nj] == 0u8 { nj += 1 }
+        let prev_s = if ni > 0 { bidi_strong_for_neutral(cls[ni - 1]) } else { embed_dir }
+        let next_s = if nj < n { bidi_strong_for_neutral(cls[nj]) } else { embed_dir }
+        let res = if prev_s != 0u8 && prev_s == next_s { prev_s } else { embed_dir }
+        for k in ni..nj { cls[k] = res }
+        ni = nj
+    }
+
+    // I1 & I2: Assign implicit embedding levels
+    for i in 0..n {
+        let c = cls[i]
+        if !base_rtl {
+            levels[i] = if c == 2u8 { 1u8 } else if c == 4u8 || c == 5u8 { 2u8 } else { 0u8 }
+        } else {
+            levels[i] = if c == 2u8 { 1u8 } else { 2u8 }
+        }
+    }
+    levels
+}
+
+// Split logical codepoints into visual-order BiDi runs (UAX #9 + Rule L2).
 pub fn bidi_split_visual_runs(cps: [u32], base_rtl: bool) -> Vec<BidiRunSpan> {
     let n = cps.len()
     let spans: Vec<BidiRunSpan> = []
     if n == 0 {
         return spans
     }
+    let levels = bidi_resolve_levels(cps, base_rtl)
 
-    // 0 = neutral, 1 = LTR, 2 = RTL
-    let dir = Vec.filled<u8>(n, 0u8)
-    for i in 0..n {
-        let cp = cps[i]
-        if text_is_combining_mark(cp) {
-            // Combining marks attach to their base character's direction
-            dir[i] = if i > 0 { dir[i - 1] } else if base_rtl { 2u8 } else { 1u8 }
-        } else if text_is_ltr_cp(cp) {
-            dir[i] = 1u8
-        } else if text_is_rtl_cp(cp) {
-            dir[i] = 2u8
-        }
-    }
-
-    // Resolve neutrals & weak LTR separators (-, ., /, :, @, _, ,, +, $, %, currency):
-    // 1) Common separators inside LTR tokens (e.g. SKU-WASM-01, bloodpdf.dev, 2026/12/28, $42,500.00)
-    //    bind to LTR whenever between LTR runs or attached to a digit.
-    let base_d: u8 = if base_rtl { 2u8 } else { 1u8 }
-    let i: u64 = 0
-    while i < n {
-        if dir[i] != 0u8 {
-            i += 1
-            continue
-        }
-        let j = i
-        while j < n && dir[j] == 0u8 {
-            j += 1
-        }
-        let prev_d: u8 = if i > 0 { dir[i - 1] } else { base_d }
-        let next_d: u8 = if j < n { dir[j] } else { base_d }
-        let resolved: u8 = if prev_d == next_d {
-            prev_d
-        } else if j == i + 1 {
-            let sep = cps[i]
-            let is_num_prefix = (sep == 43 || sep == 45 || sep == 36 || sep == 0x20AC || sep == 0x00A3 || sep == 0x20BA)
-                && next_d == 1u8 && j < n && ((cps[j] >= 48 && cps[j] <= 57) || text_is_arabic_digit(cps[j]))
-            let is_num_suffix = (sep == 37) && prev_d == 1u8 && i > 0
-                && ((cps[i - 1] >= 48 && cps[i - 1] <= 57) || text_is_arabic_digit(cps[i - 1]))
-            if is_num_prefix || is_num_suffix { 1u8 } else { base_d }
-        } else {
-            base_d
-        }
-        for k in i..j {
-            dir[k] = resolved
-        }
-        i = j
-    }
-
-    // Group into contiguous same-direction runs
-    let logical_runs: Vec<BidiRunSpan> = []
+    // Group into contiguous same-level runs
+    let run_lv: Vec<u8> = []
     let pos: u64 = 0
     while pos < n {
-        let d = dir[pos]
+        let lv = levels[pos]
         let end = pos + 1
-        while end < n && dir[end] == d {
+        while end < n && levels[end] == lv {
             end += 1
         }
-        logical_runs.push(BidiRunSpan { start: pos, end, is_rtl: d == 2u8 })
+        spans.push(BidiRunSpan { start: pos, end, is_rtl: (lv & 1u8) == 1u8 })
+        run_lv.push(lv)
         pos = end
     }
 
-    if base_rtl {
-        let r = logical_runs.len()
-        while r > 0 {
-            r -= 1
-            spans.push(logical_runs[r])
+    // UAX #9 Rule L2: reverse contiguous sequences of runs at level >= lv (lv = 2 down to 1)
+    let lv: u8 = 2u8
+    while lv >= 1u8 {
+        let ri: u64 = 0
+        while ri < spans.len() {
+            if run_lv[ri] < lv { ri += 1; continue }
+            let rj = ri
+            while rj < spans.len() && run_lv[rj] >= lv { rj += 1 }
+            let a = ri
+            let b = rj - 1
+            while a < b {
+                let ts = spans[a]; spans[a] = spans[b]; spans[b] = ts
+                let tl = run_lv[a]; run_lv[a] = run_lv[b]; run_lv[b] = tl
+                a += 1
+                b -= 1
+            }
+            ri = rj
         }
-    } else {
-        for r in 0..logical_runs.len() {
-            spans.push(logical_runs[r])
-        }
+        lv -= 1u8
     }
     spans
 }
@@ -938,8 +1113,9 @@ priv fn text_count_spaces(cps: [u32], from: u64, to: u64) -> u64 {
     count
 }
 
-// UAX #14 CJK Ideographs / Kana / Hangul line-breaking & Kinsoku Shori rules
+// UAX #14 CJK Ideographs / Kana / Hangul line-breaking & Thai leading-vowel syllable breaks
 pub fn text_is_cjk_breakable(cp: u32) -> bool {
+    if cp >= 0x0E40 && cp <= 0x0E44 { return true } // Thai leading vowels (เ แ โ ใ ไ) start new syllables
     if cp < 0x1100 { return false }
     (cp >= 0x4E00 && cp <= 0x9FFF)       // CJK Unified Ideographs
         || (cp >= 0x3400 && cp <= 0x4DBF) // CJK Ext A
@@ -956,11 +1132,12 @@ pub fn text_is_kinsoku_no_start(cp: u32) -> bool {
         || cp == 0xFF0C || cp == 0xFF0E || cp == 0xFF01 || cp == 0xFF1F // ， ． ！ ？
         || cp == 0xFF1A || cp == 0xFF1B || cp == 0xFF09                 // ： ； ）
         || cp == 0x3009 || cp == 0x300B || cp == 0x300D || cp == 0x300F // 〉 》 」 』
-        || cp == 0x3011 || cp == 0x3015 || cp == 0x30FB || cp == 0x30FC // 】 〕 ・ ー
+        || cp == 0x3011 || cp == 0x3015 || cp == 0x30FB                 // 】 〕 ・
 }
 
 pub fn text_is_kinsoku_no_end(cp: u32) -> bool {
-    cp == 0xFF08 || cp == 0x3008 || cp == 0x300A || cp == 0x300C || cp == 0x300E || cp == 0x3010 || cp == 0x3014
+    (cp >= 0x0E40 && cp <= 0x0E44) // Thai leading vowels never break AFTER
+        || cp == 0xFF08 || cp == 0x3008 || cp == 0x300A || cp == 0x300C || cp == 0x300E || cp == 0x3010 || cp == 0x3014
 }
 
 priv fn text_is_break_after(cp: u32) -> bool {
@@ -1217,10 +1394,10 @@ pub fn align_line_x(container_x: f64, max_width: f64, line_width: f64, align: Te
         TextAlign.Center => {
             if max_width > line_width { container_x + (max_width - line_width) * 0.5 } else { container_x }
         }
-        TextAlign.Right => {
+        TextAlign.Right | TextAlign.End => {
             if max_width > line_width { container_x + (max_width - line_width) } else { container_x }
         }
-        TextAlign.Left | TextAlign.Justify => container_x
+        TextAlign.Left | TextAlign.Start | TextAlign.Justify => container_x
     }
 }
 

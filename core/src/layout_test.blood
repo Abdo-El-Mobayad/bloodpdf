@@ -2078,6 +2078,69 @@ test "layout rtl flexbox row grid columns table columns and cjk uax14 wrapping" 
     assert cjk.children.len() >= 2u64
 }
 
+test "layout rtl physical text-align left right vs logical start end and multi-run bidi" {
+    let html = """
+    <html><head><style>
+      body { margin: 0; direction: rtl; font-family: Helvetica, sans-serif; font-size: 10pt; }
+      #r-def { width: 300pt; }
+      #r-left { width: 300pt; text-align: left; }
+      #r-right { width: 300pt; text-align: right; }
+      #r-end { width: 300pt; text-align: end; }
+      #r-bidi { width: 300pt; }
+      .mono { font-family: Courier, monospace; }
+    </style></head><body>
+      <div id="r-def">Align</div>
+      <div id="r-left">Align</div>
+      <div id="r-right">Align</div>
+      <div id="r-end">Align</div>
+      <div id="r-bidi"><strong>IBAN:</strong> <span class="mono">SA44</span> · <span>2027-01-27</span></div>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 600.0)
+    // Under dir="rtl": default (Start) aligns right; explicit left stays physical left; end aligns left
+    let r_def = lt_runs(lt_must_id(lo, "r-def").children[0], lo)
+    let r_left = lt_runs(lt_must_id(lo, "r-left").children[0], lo)
+    let r_right = lt_runs(lt_must_id(lo, "r-right").children[0], lo)
+    let r_end = lt_runs(lt_must_id(lo, "r-end").children[0], lo)
+    assert !r_def.is_empty() && !r_left.is_empty() && !r_right.is_empty() && !r_end.is_empty()
+    assert r_def[0].x > 200.0
+    assert lt_approx(r_left[0].x, 0.0, 0.5)
+    assert r_right[0].x > 200.0
+    assert lt_approx(r_end[0].x, 0.0, 0.5)
+
+    // Multi-run RTL line preserves UAX #9 visual ordering across spans/fonts
+    let r_bidi = lt_must_id(lo, "r-bidi")
+    assert r_bidi.children.len() == 1u64
+    let bidi_runs = lt_runs(r_bidi.children[0], lo)
+    assert bidi_runs.len() >= 3u64
+    // Runs must be monotonically ordered left-to-right visually
+    for i in 1..bidi_runs.len() {
+        assert bidi_runs[i].x >= bidi_runs[i - 1u64].x - 0.1
+    }
+}
+
+test "layout flex align-items baseline cross-size includes max_baseline plus max_under" {
+    let html = """
+    <html><head><style>
+      body { margin: 0; font-family: Helvetica, sans-serif; line-height: 1.44; }
+      #row { display: flex; justify-content: space-between; align-items: baseline; width: 200pt; }
+      #big { font-size: 10pt; }
+      #tag { font-size: 6.5pt; padding: 1pt 4pt 4pt 4pt; }
+    </style></head><body>
+      <div id="row"><span id="big">Title</span><span id="tag">TAG</span></div>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 600.0)
+    let row = lt_must_id(lo, "row")
+    let big = lt_must_id(lo, "big")
+    let tag = lt_must_id(lo, "tag")
+    // Both items share a baseline, and the flex row height must cover the shifted tag's bottom!
+    assert row.rect.h >= (tag.rect.y - row.rect.y) + tag.rect.h - 0.05
+    assert row.rect.h > big.rect.h + 1.0
+}
+
+
+
 
 
 

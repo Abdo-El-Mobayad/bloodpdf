@@ -361,67 +361,6 @@ priv fn scale_metric_1000(val: i16, upem: u16) -> i64 {
     (val.to_i64() * 1000) / upem.to_i64()
 }
 
-priv fn build_tounicode_cmap(entries: [GlyphUnicodeEntry]) -> Vec<u8> {
-    let b = std.bytes.Bytes.with_capacity(entries.len() * 20 + 512)
-    b.push_str("/CIDInit /ProcSet findresource begin\n")
-    b.push_str("12 dict begin\n")
-    b.push_str("begincmap\n")
-    b.push_str("/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n")
-    b.push_str("/CMapName /Adobe-Identity-UCS def\n")
-    b.push_str("/CMapType 2 def\n")
-    b.push_str("1 begincodespacerange\n")
-    b.push_str("<0000> <FFFF>\n")
-    b.push_str("endcodespacerange\n")
-
-    // PDF spec allows at most 100 entries per beginbfchar block
-    let n = entries.len()
-    let pos: u64 = 0
-    while pos < n {
-        let end = if pos + 100 < n { pos + 100 } else { n }
-        let count = end - pos
-        b.push_u64(count)
-        b.push_str(" beginbfchar\n")
-        let i = pos
-        while i < end {
-            let e = entries[i]
-            b.push_byte(60u8) // '<'
-            push_hex_u16(mut b, e.gid)
-            b.push_str("> <")
-            if e.codepoint == 0xFEF5u32 || e.codepoint == 0xFEF6u32 {
-                push_hex_u16(mut b, 0x0644u16)
-                push_hex_u16(mut b, 0x0622u16)
-            } else if e.codepoint == 0xFEF7u32 || e.codepoint == 0xFEF8u32 {
-                push_hex_u16(mut b, 0x0644u16)
-                push_hex_u16(mut b, 0x0623u16)
-            } else if e.codepoint == 0xFEF9u32 || e.codepoint == 0xFEFAu32 {
-                push_hex_u16(mut b, 0x0644u16)
-                push_hex_u16(mut b, 0x0625u16)
-            } else if e.codepoint == 0xFEFBu32 || e.codepoint == 0xFEFCu32 {
-                push_hex_u16(mut b, 0x0644u16)
-                push_hex_u16(mut b, 0x0627u16)
-            } else if e.codepoint <= 0xFFFFu32 {
-                push_hex_u16(mut b, e.codepoint.to_u16())
-            } else {
-                let adj = e.codepoint - 0x10000u32
-                let hi = (0xD800u32 + (adj >> 10)).to_u16()
-                let lo = (0xDC00u32 + (adj & 0x3FFu32)).to_u16()
-                push_hex_u16(mut b, hi)
-                push_hex_u16(mut b, lo)
-            }
-            b.push_str(">\n")
-            i += 1
-        }
-        b.push_str("endbfchar\n")
-        pos = end
-    }
-
-    b.push_str("endcmap\n")
-    b.push_str("CMapName currentdict /CMap defineresource pop\n")
-    b.push_str("end\n")
-    b.push_str("end\n")
-    std.bytes.Bytes.into_vec(move b)
-}
-
 priv fn sort_widths(widths: [GlyphWidthEntry]) -> Vec<GlyphWidthEntry> {
     let out: Vec<GlyphWidthEntry> = Vec.with_capacity<GlyphWidthEntry>(widths.len())
     for i in 0..widths.len() {
@@ -548,7 +487,7 @@ priv fn emit_font_resource(mut w: PdfWriter, font: PdfFontResource, compress: bo
     let cmap_bytes = if !font.to_unicode_cmap.is_empty() {
         std.bytes.of_str(font.to_unicode_cmap)
     } else {
-        build_tounicode_cmap(font.to_unicode_entries.view_of())
+        std.bytes.of_str(build_to_unicode_cmap(font.to_unicode_entries.view_of()))
     }
     let empty_dict: Vec<u8> = []
     let tounicode_id = pdf_add_stream_object(mut w, empty_dict.view_of(), cmap_bytes.view_of(), compress)
@@ -868,14 +807,14 @@ priv fn expand_gradient_stops(stops: [GradientStop], repeating: bool) -> Vec<Gra
     out
 }
 
-priv fn emit_gradient_rgb_function(mut w: PdfWriter, stops: [GradientStop]) -> u32 {
+priv fn emit_gradient_function(mut w: PdfWriter, stops: [GradientStop], is_alpha: bool) -> u32 {
     let n = stops.len()
     if n == 2 {
         let fb = std.bytes.Bytes.new()
         fb.push_str("<< /FunctionType 2 /Domain [0 1] /C0 [")
-        push_rgb_triplet(mut fb, stops[0].color)
+        if is_alpha { push_color_comp(mut fb, stops[0].color.a) } else { push_rgb_triplet(mut fb, stops[0].color) }
         fb.push_str("] /C1 [")
-        push_rgb_triplet(mut fb, stops[1].color)
+        if is_alpha { push_color_comp(mut fb, stops[1].color.a) } else { push_rgb_triplet(mut fb, stops[1].color) }
         fb.push_str("] /N 1 >>")
         return pdf_add_object(mut w, std.bytes.Bytes.into_vec(move fb))
     }
@@ -884,55 +823,9 @@ priv fn emit_gradient_rgb_function(mut w: PdfWriter, stops: [GradientStop]) -> u
     while i + 1 < n {
         let sb = std.bytes.Bytes.new()
         sb.push_str("<< /FunctionType 2 /Domain [0 1] /C0 [")
-        push_rgb_triplet(mut sb, stops[i].color)
+        if is_alpha { push_color_comp(mut sb, stops[i].color.a) } else { push_rgb_triplet(mut sb, stops[i].color) }
         sb.push_str("] /C1 [")
-        push_rgb_triplet(mut sb, stops[i + 1].color)
-        sb.push_str("] /N 1 >>")
-        sub_ids.push(pdf_add_object(mut w, std.bytes.Bytes.into_vec(move sb)))
-        i += 1
-    }
-    let st = std.bytes.Bytes.new()
-    st.push_str("<< /FunctionType 3 /Domain [0 1] /Functions [")
-    for k in 0..sub_ids.len() {
-        if k > 0 { st.push_byte(32u8) }
-        st.push_u64(sub_ids[k].to_u64())
-        st.push_str(" 0 R")
-    }
-    st.push_str("] /Bounds [")
-    let b_idx: u64 = 1
-    while b_idx + 1 < n {
-        if b_idx > 1 { st.push_byte(32u8) }
-        push_num(mut st, std.f64.clamp(stops[b_idx].offset, 0.0, 1.0))
-        b_idx += 1
-    }
-    st.push_str("] /Encode [")
-    for k in 0..sub_ids.len() {
-        if k > 0 { st.push_byte(32u8) }
-        st.push_str("0 1")
-    }
-    st.push_str("] >>")
-    pdf_add_object(mut w, std.bytes.Bytes.into_vec(move st))
-}
-
-priv fn emit_gradient_alpha_function(mut w: PdfWriter, stops: [GradientStop]) -> u32 {
-    let n = stops.len()
-    if n == 2 {
-        let fb = std.bytes.Bytes.new()
-        fb.push_str("<< /FunctionType 2 /Domain [0 1] /C0 [")
-        push_color_comp(mut fb, stops[0].color.a)
-        fb.push_str("] /C1 [")
-        push_color_comp(mut fb, stops[1].color.a)
-        fb.push_str("] /N 1 >>")
-        return pdf_add_object(mut w, std.bytes.Bytes.into_vec(move fb))
-    }
-    let sub_ids: Vec<u32> = []
-    let i: u64 = 0
-    while i + 1 < n {
-        let sb = std.bytes.Bytes.new()
-        sb.push_str("<< /FunctionType 2 /Domain [0 1] /C0 [")
-        push_color_comp(mut sb, stops[i].color.a)
-        sb.push_str("] /C1 [")
-        push_color_comp(mut sb, stops[i + 1].color.a)
+        if is_alpha { push_color_comp(mut sb, stops[i + 1].color.a) } else { push_rgb_triplet(mut sb, stops[i + 1].color) }
         sb.push_str("] /N 1 >>")
         sub_ids.push(pdf_add_object(mut w, std.bytes.Bytes.into_vec(move sb)))
         i += 1
@@ -1036,7 +929,7 @@ priv fn emit_linear_gradient_shading(
         return .None
     }
 
-    let fn_obj_id = emit_gradient_rgb_function(mut w, stops.view_of())
+    let fn_obj_id = emit_gradient_function(mut w, stops.view_of(), false)
 
     // CSS Images L3 §3.2.1: corner keywords (`to bottom right`, etc.) are perpendicular to
     // the neighboring-corner diagonal; angle_deg: 0 = to top, 90 = to right, 180 = to bottom.
@@ -1098,7 +991,7 @@ priv fn emit_linear_gradient_shading(
     } else if alpha_info.uniform {
         .Some(get_or_add_gs(mut w, mut tr, alpha_info.alpha.to_f64() / 255.0, 1.0))
     } else {
-        let alpha_fn_id = emit_gradient_alpha_function(mut w, stops.view_of())
+        let alpha_fn_id = emit_gradient_function(mut w, stops.view_of(), true)
         let gsh = std.bytes.Bytes.new()
         gsh.push_str("<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [")
         push_num(mut gsh, x0)
@@ -1169,7 +1062,7 @@ priv fn emit_radial_gradient_shading(
     let local_fy = if needs_scale { cy_pdf + (fy_pdf - cy_pdf) / sy } else { fy_pdf }
     let safe_r0 = if r0 > 0.0 { r0 } else { 0.0 }
 
-    let fn_obj_id = emit_gradient_rgb_function(mut w, stops.view_of())
+    let fn_obj_id = emit_gradient_function(mut w, stops.view_of(), false)
 
     let sh = std.bytes.Bytes.new()
     sh.push_str("<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [")
@@ -1198,7 +1091,7 @@ priv fn emit_radial_gradient_shading(
     } else if alpha_info.uniform {
         .Some(get_or_add_gs(mut w, mut tr, alpha_info.alpha.to_f64() / 255.0, 1.0))
     } else {
-        let alpha_fn_id = emit_gradient_alpha_function(mut w, stops.view_of())
+        let alpha_fn_id = emit_gradient_function(mut w, stops.view_of(), true)
         let gsh = std.bytes.Bytes.new()
         gsh.push_str("<< /ShadingType 3 /ColorSpace /DeviceGray /Coords [")
         push_num(mut gsh, fx_td)
@@ -1539,6 +1432,20 @@ priv fn emit_stroke_rect(
     s.push_str("Q\n")
 }
 
+priv fn push_stroke_seg(mut s: std.bytes.Bytes, x1: f64, y1: f64, x2: f64, y2: f64) -> () {
+    push_point(mut s, x1, y1)
+    s.push_str(" m ")
+    push_point(mut s, x2, y2)
+    s.push_str(" l S\n")
+}
+
+priv fn push_stroke_color_w(mut s: std.bytes.Bytes, color: Color, width: f64) -> () {
+    push_rgb_triplet(mut s, color)
+    s.push_str(" RG\n")
+    push_num(mut s, width)
+    s.push_str(" w\n")
+}
+
 priv fn emit_draw_line(
     mut w: PdfWriter,
     mut tr: PageResourceTracker,
@@ -1561,23 +1468,16 @@ priv fn emit_draw_line(
     if len <= 1.0e-6 {
         return
     }
-    // Outward normal (up for horizontal lines, left for vertical lines) in top-down space
     let nx = 0.0
     let ny = -1.0
     if std.f64.abs(dx) >= std.f64.abs(dy) {
         nx = dy / len
         ny = -dx / len
-        if ny > 0.0 {
-            nx = -nx
-            ny = -ny
-        }
+        if ny > 0.0 { nx = -nx; ny = -ny }
     } else {
         nx = -dy / len
         ny = dx / len
-        if nx > 0.0 {
-            nx = -nx
-            ny = -ny
-        }
+        if nx > 0.0 { nx = -nx; ny = -ny }
     }
 
     s.push_str("q\n")
@@ -1591,30 +1491,17 @@ priv fn emit_draw_line(
     match style {
         BorderStyle.Double => {
             if width < 1.5 {
-                push_rgb_triplet(mut s, color)
-                s.push_str(" RG\n")
-                push_num(mut s, width)
-                s.push_str(" w\n[] 0 d\n")
-                push_point(mut s, x1, page_h - y1)
-                s.push_str(" m ")
-                push_point(mut s, x2, page_h - y2)
-                s.push_str(" l S\n")
+                push_stroke_color_w(mut s, color, width)
+                s.push_str("[] 0 d\n")
+                push_stroke_seg(mut s, x1, page_h - y1, x2, page_h - y2)
             } else {
                 let bw_px = std.f64.floor(width * (96.0 / 72.0) + 0.5)
                 let stripe = std.f64.max(1.0, std.f64.floor(bw_px / 3.0)) * 0.75
                 let delta = (width - stripe) * 0.5
-                push_rgb_triplet(mut s, color)
-                s.push_str(" RG\n")
-                push_num(mut s, stripe)
-                s.push_str(" w\n[] 0 d\n")
-                push_point(mut s, x1 + nx * delta, page_h - (y1 + ny * delta))
-                s.push_str(" m ")
-                push_point(mut s, x2 + nx * delta, page_h - (y2 + ny * delta))
-                s.push_str(" l S\n")
-                push_point(mut s, x1 - nx * delta, page_h - (y1 - ny * delta))
-                s.push_str(" m ")
-                push_point(mut s, x2 - nx * delta, page_h - (y2 - ny * delta))
-                s.push_str(" l S\n")
+                push_stroke_color_w(mut s, color, stripe)
+                s.push_str("[] 0 d\n")
+                push_stroke_seg(mut s, x1 + nx * delta, page_h - (y1 + ny * delta), x2 + nx * delta, page_h - (y2 + ny * delta))
+                push_stroke_seg(mut s, x1 - nx * delta, page_h - (y1 - ny * delta), x2 - nx * delta, page_h - (y2 - ny * delta))
             }
         }
         BorderStyle.Groove | BorderStyle.Ridge => {
@@ -1622,78 +1509,40 @@ priv fn emit_draw_line(
             let light = lighten_bevel_color(color)
             let c_outer = if style == BorderStyle.Groove { dark } else { light }
             let c_inner = if style == BorderStyle.Groove { light } else { dark }
-            let half = width * 0.5
             let off = width * 0.25
-            push_num(mut s, half)
-            s.push_str(" w\n[] 0 d\n")
-            push_rgb_triplet(mut s, c_outer)
-            s.push_str(" RG\n")
-            push_point(mut s, x1 + nx * off, page_h - (y1 + ny * off))
-            s.push_str(" m ")
-            push_point(mut s, x2 + nx * off, page_h - (y2 + ny * off))
-            s.push_str(" l S\n")
+            push_stroke_color_w(mut s, c_outer, width * 0.5)
+            s.push_str("[] 0 d\n")
+            push_stroke_seg(mut s, x1 + nx * off, page_h - (y1 + ny * off), x2 + nx * off, page_h - (y2 + ny * off))
             push_rgb_triplet(mut s, c_inner)
             s.push_str(" RG\n")
-            push_point(mut s, x1 - nx * off, page_h - (y1 - ny * off))
-            s.push_str(" m ")
-            push_point(mut s, x2 - nx * off, page_h - (y2 - ny * off))
-            s.push_str(" l S\n")
+            push_stroke_seg(mut s, x1 - nx * off, page_h - (y1 - ny * off), x2 - nx * off, page_h - (y2 - ny * off))
         }
-        BorderStyle.Inset => {
-            push_rgb_triplet(mut s, darken_bevel_color(color))
-            s.push_str(" RG\n")
-            push_num(mut s, width)
-            s.push_str(" w\n[] 0 d\n")
-            push_point(mut s, x1, page_h - y1)
-            s.push_str(" m ")
-            push_point(mut s, x2, page_h - y2)
-            s.push_str(" l S\n")
-        }
-        BorderStyle.Outset => {
-            push_rgb_triplet(mut s, lighten_bevel_color(color))
-            s.push_str(" RG\n")
-            push_num(mut s, width)
-            s.push_str(" w\n[] 0 d\n")
-            push_point(mut s, x1, page_h - y1)
-            s.push_str(" m ")
-            push_point(mut s, x2, page_h - y2)
-            s.push_str(" l S\n")
+        BorderStyle.Inset | BorderStyle.Outset => {
+            let c = if style == BorderStyle.Inset { darken_bevel_color(color) } else { lighten_bevel_color(color) }
+            push_stroke_color_w(mut s, c, width)
+            s.push_str("[] 0 d\n")
+            push_stroke_seg(mut s, x1, page_h - y1, x2, page_h - y2)
         }
         BorderStyle.Dashed => {
-            push_rgb_triplet(mut s, color)
-            s.push_str(" RG\n")
-            push_num(mut s, width)
-            s.push_str(" w\n")
-            // Blink StrokeData per-side even-gap dash adjustment: dash = 3w, gap = (L - n*3w)/(n - 1)
+            push_stroke_color_w(mut s, color, width)
             let w_eff = if width > 0.5 { width } else { 0.5 }
             let dash = w_eff * 3.0
             let gap = w_eff * 2.0
             if len > w_eff * 6.0 {
                 let n = std.f64.floor((len + w_eff * 2.0) / (w_eff * 5.0) + 0.5)
-                if n >= 2.0 {
-                    gap = std.f64.max(w_eff, (len - n * dash) / (n - 1.0))
-                }
+                if n >= 2.0 { gap = std.f64.max(w_eff, (len - n * dash) / (n - 1.0)) }
             }
             s.push_str("0 J [")
             push_num(mut s, dash)
             s.push_byte(32u8)
             push_num(mut s, gap)
             s.push_str("] 0 d\n")
-            push_point(mut s, x1, page_h - y1)
-            s.push_str(" m ")
-            push_point(mut s, x2, page_h - y2)
-            s.push_str(" l S\n")
+            push_stroke_seg(mut s, x1, page_h - y1, x2, page_h - y2)
         }
         BorderStyle.Solid | BorderStyle.Dotted | BorderStyle.None => {
-            push_rgb_triplet(mut s, color)
-            s.push_str(" RG\n")
-            push_num(mut s, width)
-            s.push_str(" w\n")
+            push_stroke_color_w(mut s, color, width)
             push_border_dash(mut s, style, width)
-            push_point(mut s, x1, page_h - y1)
-            s.push_str(" m ")
-            push_point(mut s, x2, page_h - y2)
-            s.push_str(" l S\n")
+            push_stroke_seg(mut s, x1, page_h - y1, x2, page_h - y2)
         }
     }
     s.push_str("Q\n")
@@ -1715,9 +1564,7 @@ priv fn emit_text_decoration(
     if color.is_transparent() || width <= 0.0 {
         return
     }
-    let dx = x2 - x1
-    let dy = y2 - y1
-    if std.f64.abs(dx) <= 0.001 && std.f64.abs(dy) <= 0.001 {
+    if std.f64.abs(x2 - x1) <= 0.001 && std.f64.abs(y2 - y1) <= 0.001 {
         return
     }
     let start_x = std.f64.min(x1, x2)
@@ -1735,31 +1582,16 @@ priv fn emit_text_decoration(
     s.push_str(" RG\n")
 
     match style {
-        TextDecorationStyle.Solid => {
-            push_num(mut s, width)
-            s.push_str(" w\n[] 0 d\n")
-            push_point(mut s, x1, page_h - y1)
-            s.push_str(" m ")
-            push_point(mut s, x2, page_h - y2)
-            s.push_str(" l S\n")
-        }
-        TextDecorationStyle.Dashed => {
+        TextDecorationStyle.Solid | TextDecorationStyle.Dashed | TextDecorationStyle.Dotted => {
             push_num(mut s, width)
             s.push_str(" w\n")
-            push_border_dash(mut s, BorderStyle.Dashed, width)
-            push_point(mut s, x1, page_h - y1)
-            s.push_str(" m ")
-            push_point(mut s, x2, page_h - y2)
-            s.push_str(" l S\n")
-        }
-        TextDecorationStyle.Dotted => {
-            push_num(mut s, width)
-            s.push_str(" w\n")
-            push_border_dash(mut s, BorderStyle.Dotted, width)
-            push_point(mut s, x1, page_h - y1)
-            s.push_str(" m ")
-            push_point(mut s, x2, page_h - y2)
-            s.push_str(" l S\n")
+            let bs = match style {
+                TextDecorationStyle.Dashed => BorderStyle.Dashed
+                TextDecorationStyle.Dotted => BorderStyle.Dotted
+                _ => BorderStyle.Solid
+            }
+            push_border_dash(mut s, bs, width)
+            push_stroke_seg(mut s, x1, page_h - y1, x2, page_h - y2)
         }
         TextDecorationStyle.Double => {
             let stripe = std.f64.max(width * 0.65, 0.4)
@@ -1767,14 +1599,8 @@ priv fn emit_text_decoration(
             let half_sep = (stripe + gap) * 0.5
             push_num(mut s, stripe)
             s.push_str(" w\n[] 0 d\n")
-            push_point(mut s, x1, page_h - y1 + half_sep)
-            s.push_str(" m ")
-            push_point(mut s, x2, page_h - y2 + half_sep)
-            s.push_str(" l S\n")
-            push_point(mut s, x1, page_h - y1 - half_sep)
-            s.push_str(" m ")
-            push_point(mut s, x2, page_h - y2 - half_sep)
-            s.push_str(" l S\n")
+            push_stroke_seg(mut s, x1, page_h - y1 + half_sep, x2, page_h - y2 + half_sep)
+            push_stroke_seg(mut s, x1, page_h - y1 - half_sep, x2, page_h - y2 - half_sep)
         }
         TextDecorationStyle.Wavy => {
             let amp = std.f64.max(width * 1.35, 1.2)

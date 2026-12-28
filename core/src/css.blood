@@ -2139,8 +2139,10 @@ priv fn css_parse_margin_box(kind: MarginBoxKind, body: str) -> PageMarginBox {
         } else if d.property == "text-align" {
             text_align = match std.text.ascii_lower_str(d.value.trim()) {
                 "left" => TextAlign.Left
+                "start" => TextAlign.Start
                 "center" => TextAlign.Center
                 "right" => TextAlign.Right
+                "end" => TextAlign.End
                 "justify" => TextAlign.Justify
                 _ => text_align
             }
@@ -4644,7 +4646,8 @@ priv fn css_prop_is_inherited(prop: str) -> bool {
     }
 }
 
-priv fn css_copy_single_prop(mut dst: ComputedStyle, src: ComputedStyle, prop: str) -> bool {
+priv fn css_copy_single_prop(mut dst: ComputedStyle, parent: ComputedStyle, use_parent: bool, prop: str) -> bool {
+    let src = if use_parent { parent } else { ComputedStyle.default() }
     match prop {
         "display" => { dst.display = src.display; true }
         "position" => { dst.position = src.position; true }
@@ -4841,16 +4844,29 @@ priv fn css_parse_align_self_kw(s: str, cur: AlignSelf) -> AlignSelf {
     }
 }
 
+priv fn css_set_len(mut dst: Length, val: str, ctx: CssEvalCtx) {
+    if css_len(val, ctx) is .Some(l) { dst = l }
+}
+
+priv fn css_set_bdr_w(mut b: BorderSide, val: str, ctx: CssEvalCtx) {
+    if css_bdr_w(val, ctx) is .Some(w) { b.width = w }
+}
+
+priv fn css_set_bdr_s(mut b: BorderSide, v_lower: str) {
+    if css_parse_border_style_kw(v_lower) is .Some(st) { b.style = st }
+}
+
+priv fn css_set_bdr_c(mut b: BorderSide, val: str, cur: Color) {
+    if css_parse_color_with_current(val, cur) is .Some(c) { b.color = c }
+}
+
 priv fn css_apply_declaration(mut style: ComputedStyle, parent: ComputedStyle, prop: str, val: str, ctx: CssEvalCtx) {
     let v_lower = std.text.ascii_lower_str(val.trim())
     // CSS-wide cascade keywords: inherit / initial / unset (CSS Cascading 3 §7.3)
     if v_lower == "inherit" || v_lower == "initial" || v_lower == "unset" {
         let is_inh = v_lower == "inherit" || (v_lower == "unset" && css_prop_is_inherited(prop))
-        if is_inh {
-            if css_copy_single_prop(mut style, parent, prop) { return }
-        } else if prop != "flex" || v_lower == "unset" {
-            let def = ComputedStyle.default()
-            if css_copy_single_prop(mut style, def, prop) { return }
+        if is_inh || prop != "flex" || v_lower == "unset" {
+            if css_copy_single_prop(mut style, parent, is_inh, prop) { return }
         }
     }
 
@@ -4911,50 +4927,32 @@ priv fn css_apply_declaration(mut style: ComputedStyle, parent: ComputedStyle, p
         else if css_parse_i32(v_lower) is .Some(z) { style.z_index = z }
     } else if prop == "opacity" {
         if css_parse_f64(v_lower) is .Some(o) { style.opacity = std.f64.clamp(o, 0.0, 1.0) }
-    } else if prop == "top" {
-        if css_len(val, ctx) is .Some(l) { style.top = l }
-    } else if prop == "right" {
-        if css_len(val, ctx) is .Some(l) { style.right = l }
-    } else if prop == "bottom" {
-        if css_len(val, ctx) is .Some(l) { style.bottom = l }
-    } else if prop == "left" {
-        if css_len(val, ctx) is .Some(l) { style.left = l }
-    } else if prop == "width" {
-        if css_len(val, ctx) is .Some(l) { style.width = l }
-    } else if prop == "height" {
-        if css_len(val, ctx) is .Some(l) { style.height = l }
-    } else if prop == "min-width" {
-        if css_len(val, ctx) is .Some(l) { style.min_width = l }
-    } else if prop == "max-width" {
-        if css_len(val, ctx) is .Some(l) { style.max_width = l }
-    } else if prop == "min-height" {
-        if css_len(val, ctx) is .Some(l) { style.min_height = l }
-    } else if prop == "max-height" {
-        if css_len(val, ctx) is .Some(l) { style.max_height = l }
+    } else if prop == "top" { css_set_len(mut style.top, val, ctx)
+    } else if prop == "right" { css_set_len(mut style.right, val, ctx)
+    } else if prop == "bottom" { css_set_len(mut style.bottom, val, ctx)
+    } else if prop == "left" { css_set_len(mut style.left, val, ctx)
+    } else if prop == "width" { css_set_len(mut style.width, val, ctx)
+    } else if prop == "height" { css_set_len(mut style.height, val, ctx)
+    } else if prop == "min-width" { css_set_len(mut style.min_width, val, ctx)
+    } else if prop == "max-width" { css_set_len(mut style.max_width, val, ctx)
+    } else if prop == "min-height" { css_set_len(mut style.min_height, val, ctx)
+    } else if prop == "max-height" { css_set_len(mut style.max_height, val, ctx)
     } else if prop == "margin" {
         if css_parse_4_lengths(val, ctx) is .Some((t, r, b, l)) {
             style.margin_top = t; style.margin_right = r; style.margin_bottom = b; style.margin_left = l
         }
-    } else if prop == "margin-top" {
-        if css_len(val, ctx) is .Some(l) { style.margin_top = l }
-    } else if prop == "margin-right" {
-        if css_len(val, ctx) is .Some(l) { style.margin_right = l }
-    } else if prop == "margin-bottom" {
-        if css_len(val, ctx) is .Some(l) { style.margin_bottom = l }
-    } else if prop == "margin-left" {
-        if css_len(val, ctx) is .Some(l) { style.margin_left = l }
+    } else if prop == "margin-top" { css_set_len(mut style.margin_top, val, ctx)
+    } else if prop == "margin-right" { css_set_len(mut style.margin_right, val, ctx)
+    } else if prop == "margin-bottom" { css_set_len(mut style.margin_bottom, val, ctx)
+    } else if prop == "margin-left" { css_set_len(mut style.margin_left, val, ctx)
     } else if prop == "padding" {
         if css_parse_4_lengths(val, ctx) is .Some((t, r, b, l)) {
             style.padding_top = t; style.padding_right = r; style.padding_bottom = b; style.padding_left = l
         }
-    } else if prop == "padding-top" {
-        if css_len(val, ctx) is .Some(l) { style.padding_top = l }
-    } else if prop == "padding-right" {
-        if css_len(val, ctx) is .Some(l) { style.padding_right = l }
-    } else if prop == "padding-bottom" {
-        if css_len(val, ctx) is .Some(l) { style.padding_bottom = l }
-    } else if prop == "padding-left" {
-        if css_len(val, ctx) is .Some(l) { style.padding_left = l }
+    } else if prop == "padding-top" { css_set_len(mut style.padding_top, val, ctx)
+    } else if prop == "padding-right" { css_set_len(mut style.padding_right, val, ctx)
+    } else if prop == "padding-bottom" { css_set_len(mut style.padding_bottom, val, ctx)
+    } else if prop == "padding-left" { css_set_len(mut style.padding_left, val, ctx)
     } else if prop == "border" {
         let bs = css_bdr_short(val, style.color, ctx)
         style.border_top = bs; style.border_right = bs; style.border_bottom = bs; style.border_left = bs
@@ -4996,30 +4994,18 @@ priv fn css_apply_declaration(mut style: ComputedStyle, parent: ComputedStyle, p
             style.border_top.color = cs[i0]; style.border_right.color = cs[i1]
             style.border_bottom.color = cs[i2]; style.border_left.color = cs[i3]
         }
-    } else if prop == "border-top-width" {
-        if css_bdr_w(val, ctx) is .Some(w) { style.border_top.width = w }
-    } else if prop == "border-right-width" {
-        if css_bdr_w(val, ctx) is .Some(w) { style.border_right.width = w }
-    } else if prop == "border-bottom-width" {
-        if css_bdr_w(val, ctx) is .Some(w) { style.border_bottom.width = w }
-    } else if prop == "border-left-width" {
-        if css_bdr_w(val, ctx) is .Some(w) { style.border_left.width = w }
-    } else if prop == "border-top-style" {
-        if css_parse_border_style_kw(v_lower) is .Some(st) { style.border_top.style = st }
-    } else if prop == "border-right-style" {
-        if css_parse_border_style_kw(v_lower) is .Some(st) { style.border_right.style = st }
-    } else if prop == "border-bottom-style" {
-        if css_parse_border_style_kw(v_lower) is .Some(st) { style.border_bottom.style = st }
-    } else if prop == "border-left-style" {
-        if css_parse_border_style_kw(v_lower) is .Some(st) { style.border_left.style = st }
-    } else if prop == "border-top-color" {
-        if css_parse_color_with_current(val, style.color) is .Some(c) { style.border_top.color = c }
-    } else if prop == "border-right-color" {
-        if css_parse_color_with_current(val, style.color) is .Some(c) { style.border_right.color = c }
-    } else if prop == "border-bottom-color" {
-        if css_parse_color_with_current(val, style.color) is .Some(c) { style.border_bottom.color = c }
-    } else if prop == "border-left-color" {
-        if css_parse_color_with_current(val, style.color) is .Some(c) { style.border_left.color = c }
+    } else if prop == "border-top-width" { css_set_bdr_w(mut style.border_top, val, ctx)
+    } else if prop == "border-right-width" { css_set_bdr_w(mut style.border_right, val, ctx)
+    } else if prop == "border-bottom-width" { css_set_bdr_w(mut style.border_bottom, val, ctx)
+    } else if prop == "border-left-width" { css_set_bdr_w(mut style.border_left, val, ctx)
+    } else if prop == "border-top-style" { css_set_bdr_s(mut style.border_top, v_lower)
+    } else if prop == "border-right-style" { css_set_bdr_s(mut style.border_right, v_lower)
+    } else if prop == "border-bottom-style" { css_set_bdr_s(mut style.border_bottom, v_lower)
+    } else if prop == "border-left-style" { css_set_bdr_s(mut style.border_left, v_lower)
+    } else if prop == "border-top-color" { css_set_bdr_c(mut style.border_top, val, style.color)
+    } else if prop == "border-right-color" { css_set_bdr_c(mut style.border_right, val, style.color)
+    } else if prop == "border-bottom-color" { css_set_bdr_c(mut style.border_bottom, val, style.color)
+    } else if prop == "border-left-color" { css_set_bdr_c(mut style.border_left, val, style.color)
     } else if prop == "border-radius" {
         if css_parse_border_radius_val(val, ctx) is .Some(cr) { style.border_radius = cr }
     } else if prop == "border-top-left-radius" {
@@ -5107,9 +5093,11 @@ priv fn css_apply_declaration(mut style: ComputedStyle, parent: ComputedStyle, p
         else if css_pt(val, ctx) is .Some(v) { style.word_spacing = v }
     } else if prop == "text-align" {
         style.text_align = match v_lower {
-            "left" | "start" => TextAlign.Left
+            "left" => TextAlign.Left
+            "start" => TextAlign.Start
             "center" => TextAlign.Center
-            "right" | "end" => TextAlign.Right
+            "right" => TextAlign.Right
+            "end" => TextAlign.End
             "justify" => TextAlign.Justify
             "inherit" => parent.text_align
             _ => style.text_align
@@ -6121,7 +6109,8 @@ priv fn css_compute_single_element(
     mut before_styles: Map<u32, u32>,
     mut after_styles: Map<u32, u32>,
     mut node_props: Map<u32, Map<str, str>>,
-    mut sig_cache: Map<u64, Vec<CssStyleCacheEntry>>,
+    mut sig_cache: Map<u64, Vec<u32>>,
+    mut sig_entries: Vec<CssStyleCacheEntry>,
     mut main_ids: Vec<u32>,
     mut before_ids: Vec<u32>,
     mut after_ids: Vec<u32>,
@@ -6194,13 +6183,14 @@ priv fn css_compute_single_element(
         && !any_custom_prop && !is_html_elem
     let sig_h: u64 = if can_cache { css_sig_hash(parent_sid, cp_scope, main_ids.view_of()) } else { 0u64 }
     if can_cache {
-        if sig_cache.get_view(sig_h) is .Some(entries) {
-            for ei in 0..entries.len() {
-                if entries[ei].parent_sid == parent_sid
-                    && entries[ei].cp_scope == cp_scope
-                    && css_u32_slice_eq(entries[ei].rule_ids.view_of(), main_ids.view_of())
+        if sig_cache.get_view(sig_h) is .Some(eidxs) {
+            for ei in 0..eidxs.len() {
+                let eidx = eidxs[ei].to_u64()
+                if sig_entries[eidx].parent_sid == parent_sid
+                    && sig_entries[eidx].cp_scope == cp_scope
+                    && css_u32_slice_eq(sig_entries[eidx].rule_ids.view_of(), main_ids.view_of())
                 {
-                    node_style[idx] = entries[ei].style_id
+                    node_style[idx] = sig_entries[eidx].style_id
                     return false
                 }
             }
@@ -6259,6 +6249,7 @@ priv fn css_compute_single_element(
         if computed.font_size != rem_pt {
             rem_pt = computed.font_size
             sig_cache = Map.new()
+            sig_entries = []
         }
     }
 
@@ -6284,18 +6275,19 @@ priv fn css_compute_single_element(
     node_style[idx] = sid
 
     if can_cache {
-        let entry = CssStyleCacheEntry {
+        let eidx = sig_entries.len().to_u32()
+        sig_entries.push(CssStyleCacheEntry {
             parent_sid
             cp_scope
             rule_ids: main_ids.clone()
             style_id: sid
-        }
+        })
         if sig_cache.get_view(sig_h) is .Some(existing) {
             let updated = existing.to_owned()
-            updated.push(move entry)
+            updated.push(eidx)
             sig_cache.insert(sig_h, updated)
         } else {
-            sig_cache.insert(sig_h, [move entry])
+            sig_cache.insert(sig_h, [eidx])
         }
     }
 
@@ -6319,7 +6311,8 @@ pub struct CssStyleSession {
     pub before_styles: Map<u32, u32>
     pub after_styles: Map<u32, u32>
     node_props: Map<u32, Map<str, str>>
-    sig_cache: Map<u64, Vec<CssStyleCacheEntry>>
+    sig_cache: Map<u64, Vec<u32>>
+    sig_entries: Vec<CssStyleCacheEntry>
     rem_pt: f64
     viewport_w: f64
     viewport_h: f64
@@ -6342,6 +6335,7 @@ pub fn CssStyleSession.new(stylesheet: Stylesheet, viewport_w: f64, viewport_h: 
         after_styles: Map.new()
         node_props: Map.new()
         sig_cache: Map.new()
+        sig_entries: []
         rem_pt: 12.0
         viewport_w
         viewport_h
@@ -6429,6 +6423,7 @@ priv fn css_session_walk_subtree(
             mut s.after_styles,
             mut s.node_props,
             mut s.sig_cache,
+            mut s.sig_entries,
             mut s.main_ids,
             mut s.before_ids,
             mut s.after_ids,

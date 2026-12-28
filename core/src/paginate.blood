@@ -122,7 +122,8 @@ priv struct Paginator {
     abs_cb_y: f64
     abs_cb_orig_y: f64
     depth: u32
-    anchors: Map<str, AnchorPos>
+    anchor_ids: Map<str, u32>
+    anchors: Vec<AnchorPos>
     outlines: Vec<OutlineEntry>
     raw_links: Vec<RawLink>
     stream_active: bool
@@ -433,7 +434,8 @@ priv fn Paginator.new(
         abs_cb_y: orig_y
         abs_cb_orig_y: 0.0
         depth: 0u32
-        anchors: Map.new<str, AnchorPos>()
+        anchor_ids: Map.new<str, u32>()
+        anchors: []
         outlines: []
         raw_links: []
         stream_active: false
@@ -871,8 +873,10 @@ priv fn record_subtree_metadata_depth(mut p: Paginator, b: LayoutBox, page_index
     if b.extra_id != BOX_EXTRA_NONE {
         let eidx = b.extra_id.to_u64()
         if eidx < p.extras.len() {
-            if !p.extras[eidx].anchor_id.is_empty() && !p.anchors.contains(p.extras[eidx].anchor_id) {
-                p.anchors.insert(p.extras[eidx].anchor_id.clone(), AnchorPos { page_index, y: b.rect.y })
+            if !p.extras[eidx].anchor_id.is_empty() && !p.anchor_ids.contains(p.extras[eidx].anchor_id) {
+                let aid = p.anchors.len().to_u32()
+                p.anchors.push(AnchorPos { page_index, y: b.rect.y })
+                p.anchor_ids.insert(p.extras[eidx].anchor_id.clone(), aid)
             }
             let h_lvl = p.extras[eidx].heading_level
             if h_lvl >= 1u8 && h_lvl <= 6u8 && !p.extras[eidx].heading_text.is_empty() {
@@ -914,8 +918,10 @@ priv fn record_box_own_metadata(mut p: Paginator, b: LayoutBox, page_index: u32,
     if b.extra_id != BOX_EXTRA_NONE {
         let eidx = b.extra_id.to_u64()
         if eidx < p.extras.len() {
-            if !p.extras[eidx].anchor_id.is_empty() && !p.anchors.contains(p.extras[eidx].anchor_id) {
-                p.anchors.insert(p.extras[eidx].anchor_id.clone(), AnchorPos { page_index, y: y_pos })
+            if !p.extras[eidx].anchor_id.is_empty() && !p.anchor_ids.contains(p.extras[eidx].anchor_id) {
+                let aid = p.anchors.len().to_u32()
+                p.anchors.push(AnchorPos { page_index, y: y_pos })
+                p.anchor_ids.insert(p.extras[eidx].anchor_id.clone(), aid)
             }
             let h_lvl = p.extras[eidx].heading_level
             if h_lvl >= 1u8 && h_lvl <= 6u8 && !p.extras[eidx].heading_text.is_empty() {
@@ -2111,10 +2117,11 @@ priv fn place_table_emit_captions(
     }
 }
 
-priv fn resolve_raw_link_one(rl: RawLink, anchors: Map<str, AnchorPos>) -> Option<LinkAnnotation> {
+priv fn resolve_raw_link_one(rl: RawLink, anchor_ids: Map<str, u32>, anchors: [AnchorPos]) -> Option<LinkAnnotation> {
     if rl.href.starts_with("#") {
         let anchor_name = rl.href[1..rl.href.len()].clone()
-        if anchors.get_view(anchor_name) is .Some(pos) {
+        if anchor_ids.get_view(anchor_name) is .Some(aid) {
+            let pos = anchors[aid.to_u64()]
             return .Some(LinkAnnotation {
                 rect: rl.rect
                 target: LinkTarget.Internal { page_index: pos.page_index, y: pos.y }
@@ -4126,7 +4133,7 @@ priv fn paginate_into_builders_impl(
         let rl = p.raw_links[i]
         let pg_idx = rl.page_index.to_u64()
         if pg_idx < page_links.len() {
-            if resolve_raw_link_one(rl, p.anchors) is .Some(la) {
+            if resolve_raw_link_one(rl, p.anchor_ids, p.anchors.view_of()) is .Some(la) {
                 page_links[pg_idx].push(move la)
             }
         }
@@ -5033,7 +5040,7 @@ pub fn StreamingPaginatorSession.finish_trailer(
             for li in 0..sess.p.raw_links.len() {
                 let rl = sess.p.raw_links[li]
                 if rl.page_index == da.page_index {
-                    if resolve_raw_link_one(rl, sess.p.anchors) is .Some(la) {
+                    if resolve_raw_link_one(rl, sess.p.anchor_ids, sess.p.anchors.view_of()) is .Some(la) {
                         links.push(move la)
                     }
                 }
