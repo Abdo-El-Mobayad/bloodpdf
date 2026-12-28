@@ -6479,7 +6479,15 @@ priv fn layout_flex_box_impl(
         let max_main = 1.0e9
 
         if is_row {
-            let iw = measure_node_intrinsic(state, fonts, cid, 0u32)
+            // An <img> with no width of its own is as wide as its height and its natural
+            // proportions make it, which only laying the picture out can tell.
+            let iw = if state.dom.node_tag_is(cid, "img") && cs.width.is_auto() {
+                let img_w = layout_img_element(mut state, mut fonts, cid, cw, avail_h, "", .None).rect.w
+                    + std.f64.max(0.0, cm.left) + std.f64.max(0.0, cm.right)
+                IntrinsicWidths { min_w: img_w, max_w: img_w }
+            } else {
+                measure_node_intrinsic(state, fonts, cid, 0u32)
+            }
             let intrinsic_outer = std.f64.max(0.0, iw.max_w - std.f64.max(0.0, cm.left) - std.f64.max(0.0, cm.right))
             if cs.flex_basis.resolve_opt(cw) is .Some(fb_v) {
                 base_main = if cs.box_sizing == BoxSizing.BorderBox { std.f64.max(fb_v, h_ch) } else { fb_v + h_ch }
