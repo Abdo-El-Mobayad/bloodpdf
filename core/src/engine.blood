@@ -159,6 +159,7 @@ priv fn render_dom_impl(
     let page_count = paged.pages.len().to_u32()
 
     let font_resources = fonts.finalize_resources()
+    fonts.collect_missing_glyph_warnings(mut warnings)
     if register_option_fonts {
         fonts = FontRegistry.new()
     }
@@ -480,6 +481,7 @@ pub fn StreamingRenderer.finish_step_with_registries(
 
     // finish_stage == 2u8: finalize fonts, drop raw TTFs on CLI owned path, emit trailer + xref + %%EOF
     let font_resources = fonts.finalize_resources()
+    fonts.collect_missing_glyph_warnings(mut r.warnings)
     if r.register_option_fonts {
         fonts = FontRegistry.new()
     }

@@ -93,12 +93,34 @@ pub fn encode_utf8_codepoints(cps: Vec<u32>) -> str {
     out.into_str_lossy()
 }
 
-priv fn text_encode_range(cps: [u32], from: u64, to: u64) -> str {
-    let out = std.bytes.Bytes.with_capacity((to - from) * 2)
+pub fn text_strip_soft_hyphens(s: str) -> str {
+    if !s.contains("\u{00AD}") {
+        return s.clone()
+    }
+    let n = s.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        if i + 1 < n && s.byte(i) == 0xC2u8 && s.byte(i + 1) == 0xADu8 {
+            i += 2
+        } else {
+            out.push_byte(s.byte(i))
+            i += 1
+        }
+    }
+    out.into_str_lossy()
+}
+
+priv fn text_encode_range(cps: [u32], from: u64, to: u64, append_hyphen: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity((to - from) * 2 + 1)
     for i in from..to {
         let cp = cps[i]
+        if cp == 0x00ADu32 { continue }
         let valid = if cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF) { cp } else { 0xFFFDu32 }
         let _ = out.push_scalar(valid)
+    }
+    if append_hyphen {
+        out.push_byte(45u8)
     }
     out.into_str_lossy()
 }
@@ -1088,17 +1110,24 @@ priv fn text_measure_slice(
     font_size: f64,
     letter_spacing: f64,
     word_spacing: f64,
+    append_hyphen: bool,
 ) -> f64 {
     let w: f64 = 0.0
+    let prev_cp: u32 = 0
     for i in from..to {
         let cp = cps[i]
-        if i > from {
-            w += reg.measure_pair_adjust(font_id, cps[i - 1], cp, font_size, letter_spacing == 0.0)
+        if cp == 0x00ADu32 { continue }
+        if prev_cp != 0u32 {
+            w += reg.measure_pair_adjust(font_id, prev_cp, cp, font_size, letter_spacing == 0.0)
         }
         w += reg.measure_codepoint(font_id, cp, font_size) + letter_spacing
         if cp == 32u32 {
             w += word_spacing
         }
+        prev_cp = cp
+    }
+    if append_hyphen {
+        w += reg.measure_codepoint(font_id, 45u32, font_size) + letter_spacing
     }
     w
 }
@@ -1156,6 +1185,7 @@ priv fn text_emit_line(
     is_last: bool,
     hard_break: bool,
     preserve_ws: bool,
+    append_hyphen: bool,
     mut lines: Vec<WrappedLine>,
 ) {
     let s = from
@@ -1169,7 +1199,7 @@ priv fn text_emit_line(
         }
     }
     let w = text_measure_slice(
-        reg, font_id, cps, s, e, font_size, style.letter_spacing, style.word_spacing
+        reg, font_id, cps, s, e, font_size, style.letter_spacing, style.word_spacing, append_hyphen
     )
     let ws_extra = style.word_spacing
     if style.text_align == TextAlign.Justify && !is_last && !hard_break && avail_width > 0.0 {
@@ -1184,7 +1214,7 @@ priv fn text_emit_line(
         }
     }
     lines.push(WrappedLine {
-        text: text_encode_range(cps, s, e)
+        text: text_encode_range(cps, s, e, append_hyphen)
         width: w
         word_spacing: ws_extra
         is_last
@@ -1234,13 +1264,14 @@ priv fn text_wrap_paragraph(
     if !allow_wrap || max_width <= 0.0 {
         text_emit_line(
             reg, font_id, cps, start, end, font_size, max_width, style,
-            is_final_para, !is_final_para, preserve_ws, mut lines,
+            is_final_para, !is_final_para, preserve_ws, false, mut lines,
         )
         return
     }
 
     let pos = start
     let first_line = is_first_line_global
+    let hyphen_w: f64 = -1.0
 
     while pos < end {
         if !preserve_ws {
@@ -1256,54 +1287,64 @@ priv fn text_wrap_paragraph(
         let avail = if max_width > indent { max_width - indent } else { max_width }
         let line_start = pos
         let cur_w: f64 = 0.0
-        let last_break_pos: u64 = 0
-        let has_break = false
+        let last_break_pos = line_start
+        let last_break_is_shy = false
+        let broke_at_shy = false
+        let prev_cp: u32 = 0
         let i = pos
 
         while i < end {
             let cp = cps[i]
+            if cp == 0x00ADu32 {
+                if prev_cp != 0u32 && prev_cp != 32u32 && prev_cp != 45u32
+                    && i + 1 < end && cps[i + 1] != 32u32 && cps[i + 1] != 0x00ADu32
+                {
+                    if hyphen_w < 0.0 {
+                        hyphen_w = reg.measure_codepoint(font_id, 45u32, font_size) + style.letter_spacing
+                    }
+                    if cur_w + hyphen_w <= avail + 0.001 || last_break_pos == line_start {
+                        last_break_pos = i + 1
+                        last_break_is_shy = true
+                    }
+                }
+                i += 1
+                continue
+            }
             let step: f64 = reg.measure_codepoint(font_id, cp, font_size) + style.letter_spacing
             if cp == 32u32 {
                 step += style.word_spacing
             }
-            if i > line_start {
-                step += reg.measure_pair_adjust(font_id, cps[i - 1], cp, font_size, style.letter_spacing == 0.0)
+            if prev_cp != 0u32 {
+                step += reg.measure_pair_adjust(font_id, prev_cp, cp, font_size, style.letter_spacing == 0.0)
             }
 
-            if cur_w + step > avail + 0.001 && i > line_start {
+            if cur_w + step > avail + 0.001 && prev_cp != 0u32 {
                 if cp == 32u32 && !preserve_ws {
-                    // Trailing space overflowed: keep everything before this space on the current line
                     break
                 }
                 if style.word_break_all {
                     break
                 }
-                if has_break && last_break_pos > line_start {
+                if last_break_pos > line_start {
                     i = last_break_pos
+                    broke_at_shy = last_break_is_shy
                     break
                 }
-                // Token longer than line: break at current char (break-word fallback)
                 break
             }
 
             cur_w += step
+            prev_cp = cp
             i += 1
 
-            if cp == 32u32 {
-                last_break_pos = i
-                has_break = true
-            } else if i < end && !text_is_combining_mark(cps[i]) {
-                let nxt = cps[i]
-                if text_is_break_after(cp) {
-                    last_break_pos = i
-                    has_break = true
-                } else if (text_is_cjk_breakable(cp) || text_is_cjk_breakable(nxt))
+            if cp == 32u32 || (i < end && !text_is_combining_mark(cps[i]) && (
+                text_is_break_after(cp)
+                || ((text_is_cjk_breakable(cp) || text_is_cjk_breakable(cps[i]))
                     && !text_is_kinsoku_no_end(cp)
-                    && !text_is_kinsoku_no_start(nxt)
-                {
-                    last_break_pos = i
-                    has_break = true
-                }
+                    && !text_is_kinsoku_no_start(cps[i]))
+            )) {
+                last_break_pos = i
+                last_break_is_shy = false
             }
         }
 
@@ -1322,6 +1363,7 @@ priv fn text_wrap_paragraph(
             if tail >= end {
                 i = end
                 reached_end = true
+                broke_at_shy = false
             }
         }
 
@@ -1329,7 +1371,7 @@ priv fn text_wrap_paragraph(
         let line_hard_break = reached_end && !is_final_para
         text_emit_line(
             reg, font_id, cps, line_start, i, font_size, avail, style,
-            line_is_last, line_hard_break, preserve_ws, mut lines,
+            line_is_last, line_hard_break, preserve_ws, broke_at_shy, mut lines,
         )
 
         pos = i

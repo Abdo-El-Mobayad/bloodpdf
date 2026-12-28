@@ -1089,9 +1089,10 @@ priv fn measure_text_intrinsic(
         return IntrinsicWidths { min_w: max_line, max_w: max_line }
     }
 
-    // Normal / PreWrap / PreLine: min_w = widest single word, max_w = widest line
+    // Normal / PreWrap / PreLine: min_w = widest word or soft-hyphen segment + "-", max_w = widest line
     let max_line = 0.0
     let max_word = 0.0
+    let hyph_w: f64 = -1.0
     let lines = collapsed.split("\n")
     for li in 0..lines.len() {
         let line = lines[li]
@@ -1099,9 +1100,25 @@ priv fn measure_text_intrinsic(
         max_line = std.f64.max(max_line, lw)
         let words = line.split(" ")
         for wi in 0..words.len() {
-            if !words[wi].is_empty() {
-                let ww = measure_text_with_fallback(fonts, font_id, s, words[wi])
-                max_word = std.f64.max(max_word, ww)
+            let word = words[wi]
+            let wn = word.len()
+            if wn == 0u64 { continue }
+            let seg_s: u64 = 0
+            while seg_s < wn {
+                let seg_e = seg_s
+                while seg_e < wn && !(seg_e + 1u64 < wn && word.byte(seg_e) == 0xC2u8 && word.byte(seg_e + 1u64) == 0xADu8) {
+                    seg_e = seg_e + 1u64
+                }
+                if seg_e > seg_s {
+                    let add_h = if seg_e < wn {
+                        if hyph_w < 0.0 {
+                            hyph_w = fonts.measure_text(font_id, "-", s.font_size, s.letter_spacing)
+                        }
+                        hyph_w
+                    } else { 0.0 }
+                    max_word = std.f64.max(max_word, measure_text_with_fallback(fonts, font_id, s, word[seg_s..seg_e]) + add_h)
+                }
+                seg_s = seg_e + 2u64
             }
         }
     }
@@ -2410,6 +2427,7 @@ priv fn push_text_atoms_impl(
         }
         let start = i
         let emit_cjk_soft_break = false
+        let emit_soft_hyphen = false
         while i < n {
             let cb = text.byte(i)
             if cb == 32u8 || cb == 9u8 || (cb == 10u8 && preserve_nl) {
@@ -2424,6 +2442,10 @@ priv fn push_text_atoms_impl(
             }
             if cb >= 0x80u8 {
                 let (cp, step) = layout_utf8_next(text, i)
+                if cp == 0x00ADu32 {
+                    emit_soft_hyphen = true
+                    break
+                }
                 if text_is_cjk_breakable(cp) {
                     if i > start && !text_is_kinsoku_no_start(cp) {
                         // Break before this CJK character (unless previous was kinsoku-no-end)
@@ -2448,47 +2470,61 @@ priv fn push_text_atoms_impl(
             }
             i = i + 1u64
         }
-        let word = text[start..i].clone()
-        push_word_atom_fallback(
-            mut atoms,
-            fonts,
-            move word,
-            s,
-            style_id,
-            font_id,
-            props,
-            sp_sid,
-            ascent,
-            descent,
-            lh,
-            link_href,
-            span_chrome,
-            need_span_style,
-            pad_t,
-            pad_b,
-        )
-        if emit_cjk_soft_break {
+        if i > start {
+            let word = text[start..i].clone()
+            push_word_atom_fallback(
+                mut atoms,
+                fonts,
+                move word,
+                s,
+                style_id,
+                font_id,
+                props,
+                sp_sid,
+                ascent,
+                descent,
+                lh,
+                link_href,
+                span_chrome,
+                need_span_style,
+                pad_t,
+                pad_b,
+            )
+        }
+        if emit_soft_hyphen || emit_cjk_soft_break {
+            let hw = 0.0
+            let sb_fid = font_id
+            if emit_soft_hyphen {
+                while i + 1u64 < n && text.byte(i) == 0xC2u8 && text.byte(i + 1u64) == 0xADu8 {
+                    i = i + 2u64
+                }
+                sb_fid = fonts.resolve_for_codepoint_with_primary(font_id, s.font_family, s.font_weight, s.font_style, 45u32)
+                hw = fonts.measure_text(sb_fid, "-", s.font_size, s.letter_spacing)
+            }
             atoms.push(InlineAtom {
                 kind: InlineAtomKind.SoftBreak
                 props
-                span_style_id: STYLE_NONE
-                font_id: font_id
-                width: 0.0
+                span_style_id: if emit_soft_hyphen { sp_sid } else { STYLE_NONE }
+                font_id: sb_fid
+                width: hw
                 ascent
                 descent
                 line_height: lh
                 link_href: link_href.clone()
-                has_span_chrome: false
+                has_span_chrome: emit_soft_hyphen && span_chrome
                 span_pad_left: 0.0
                 span_pad_right: 0.0
-                span_pad_top: 0.0
-                span_pad_bottom: 0.0
+                span_pad_top: pad_t
+                span_pad_bottom: pad_b
             })
         }
     }
     if span_chrome && atoms.len() > start_atom_idx {
         atoms[start_atom_idx].span_pad_left = pad_l
         let last_a = atoms.len() - 1u64
+        if last_a > start_atom_idx && (atoms[last_a].kind is InlineAtomKind.SoftBreak) {
+            last_a = last_a - 1u64
+        }
         atoms[last_a].span_pad_right = pad_r
     }
 }
@@ -3033,6 +3069,7 @@ priv fn layout_inline_atoms_with_floats(
         let hard_brk_lh = 0.0
         let last_break_pos = line_start
         let last_break_src_pos = src_pos
+        let last_break_hyphen_idx: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
 
         while pending_rem.is_some() || src_pos < n {
             let from_rem = pending_rem.is_some()
@@ -3048,9 +3085,10 @@ priv fn layout_inline_atoms_with_floats(
                     break
                 }
                 if a.kind is InlineAtomKind.SoftBreak {
-                    if atoms.len() > line_start {
+                    if atoms.len() > line_start && (a.width == 0.0 || cur_w + a.width <= line_limit + 0.01 || last_break_pos == line_start) {
                         last_break_pos = atoms.len()
                         last_break_src_pos = src_pos + 1u64
+                        last_break_hyphen_idx = if a.width > 0.0 { src_pos } else { 0xFFFF_FFFF_FFFF_FFFFu64 }
                     }
                     src_pos = src_pos + 1u64
                     continue
@@ -3095,6 +3133,7 @@ priv fn layout_inline_atoms_with_floats(
             if can_wrap_here && break_allowed_before {
                 last_break_pos = cur_len
                 last_break_src_pos = src_pos
+                last_break_hyphen_idx = 0xFFFF_FFFF_FFFF_FFFFu64
             }
 
             // Account for boundary kerning when two adjacent Word atoms share a font (e.g. hyphen split)
@@ -3166,6 +3205,16 @@ priv fn layout_inline_atoms_with_floats(
                     }
                     src_pos = last_break_src_pos
                     pending_rem = .None
+                    if last_break_hyphen_idx != 0xFFFF_FFFF_FFFF_FFFFu64 {
+                        let ha = src_atoms[last_break_hyphen_idx].clone()
+                        ha.kind = InlineAtomKind.Word { text: "-" }
+                        let prev_i = atoms.len() - 1u64
+                        if atoms[prev_i].has_span_chrome && atoms[prev_i].span_style_id == ha.span_style_id {
+                            ha.span_pad_right = atoms[prev_i].span_pad_right
+                            atoms[prev_i].span_pad_right = 0.0
+                        }
+                        atoms.push(move ha)
+                    }
                     break
                 }
                 // Blink LineBreaker::HandleOverflow: no prior soft wrap opportunity on this line.

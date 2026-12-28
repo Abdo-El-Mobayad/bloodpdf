@@ -1624,6 +1624,14 @@ function buildMicroTests() {
     <h2>6. overflow-wrap: break-word (200+ char unbroken URL in 320px box)</h2>
     <div style="width:320px;border:1px solid #be123c;padding:8px;overflow-wrap:break-word;background:#fff1f2;font-size:9pt;line-height:1.4;">https://api.example.invalid/v2/webhooks/delivery/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6?sig=deadbeef</div>
   </div>
+  <div class="sec">
+    <h2>7. Soft Hyphen (&amp;shy; / U+00AD) — Unbroken, Narrow &amp; Multi-Break</h2>
+    <div style="display:flex;gap:14px;align-items:flex-start;font-size:10pt;line-height:1.4;">
+      <div style="border:1px solid #cbd5e1;padding:4px 8px;background:#f8fafc;">Unbroken: soft&shy;hyphen</div>
+      <div style="width:48px;border:1px solid #be123c;padding:4px 6px;background:#fff1f2;">soft&shy;hyphen</div>
+      <div style="width:72px;border:1px solid #1d4ed8;padding:4px 6px;background:#eff6ff;">su&shy;per&shy;ca&shy;li&shy;fra&shy;gi&shy;lis&shy;tic</div>
+    </div>
+  </div>
 </body></html>`,
     },
 

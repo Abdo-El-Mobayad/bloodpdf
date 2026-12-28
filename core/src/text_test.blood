@@ -793,3 +793,62 @@ test "uax9 bidi weak neutral and paired bracket conformance" {
     let ar_yr = reorder_rtl_visual("نص · INV-2026 (٢٠٢٦).")
     assert ar_yr.starts_with(".(٢٠٢٦) INV-2026 · ")
 }
+
+test "gh6 soft hyphen stripping and chrome css text l3 line breaking" {
+    assert text_strip_soft_hyphens("plain text") == "plain text"
+    assert text_strip_soft_hyphens("soft\u{00AD}hyphen") == "softhyphen"
+    assert text_strip_soft_hyphens("su\u{00AD}per\u{00AD}ca\u{00AD}li") == "supercali"
+
+    let reg = FontRegistry.new()
+    let st = ComputedStyle.default()
+    st.font_size = 10.0
+
+    // Courier (id 8) 10pt = 6pt per glyph
+    // 1. Word fits on line -> strip U+00AD, emit NO hyphen
+    let fit = wrap_text(reg, 8, "soft\u{00AD}hyphen", 10.0, 100.0, st)
+    assert fit.len() == 1
+    assert fit[0].text == "softhyphen"
+    assert std.f64.abs(fit[0].width - 60.0) < 0.01
+
+    // 2. white-space: nowrap -> strip U+00AD, emit NO hyphen
+    let st_nw = ComputedStyle.default()
+    st_nw.white_space = WhiteSpace.Nowrap
+    let nw = wrap_text(reg, 8, "soft\u{00AD}hyphen", 10.0, 20.0, st_nw)
+    assert nw.len() == 1
+    assert nw[0].text == "softhyphen"
+
+    // 3. Multi-&shy; word chooses rightmost fitting break & emits '-' ONLY at actual break points
+    let multi = wrap_text(reg, 8, "su\u{00AD}per\u{00AD}ca\u{00AD}li\u{00AD}fra\u{00AD}gi\u{00AD}lis\u{00AD}tic", 10.0, 50.0, st)
+    assert multi.len() == 3
+    assert multi[0].text == "superca-"
+    assert std.f64.abs(multi[0].width - 48.0) < 0.01
+    assert multi[1].text == "lifragi-"
+    assert std.f64.abs(multi[1].width - 48.0) < 0.01
+    assert multi[2].text == "listic"
+    assert std.f64.abs(multi[2].width - 36.0) < 0.01
+
+    // 4. Preceded by another word: fits "hi su-" (36pt <= 48pt), "hi super-" (54pt) overflows
+    let prec = wrap_text(reg, 8, "hi su\u{00AD}per\u{00AD}man", 10.0, 48.0, st)
+    assert prec.len() == 2
+    assert prec[0].text == "hi su-"
+    assert prec[1].text == "perman"
+
+    // 5. Preceded by another word where even first syllable + '-' overflows -> breaks at space without hyphen
+    let sp = wrap_text(reg, 8, "hello su\u{00AD}per", 10.0, 42.0, st)
+    assert sp.len() == 2
+    assert sp[0].text == "hello"
+    assert sp[1].text == "super"
+
+    // 6. Line start where first &shy; prefix + '-' overflows (18+6=24 > 20) -> breaks at first &shy;
+    let over1 = wrap_text(reg, 8, "abc\u{00AD}def", 10.0, 20.0, st)
+    assert over1.len() == 2
+    assert over1[0].text == "abc-"
+    assert over1[1].text == "def"
+
+    // 7. Line start where break-word breaks BEFORE reaching first &shy;
+    let bw = wrap_text(reg, 8, "abcde\u{00AD}fg", 10.0, 20.0, st)
+    assert bw.len() == 3
+    assert bw[0].text == "abc"
+    assert bw[1].text == "de-"
+    assert bw[2].text == "fg"
+}

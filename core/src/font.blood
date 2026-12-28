@@ -348,7 +348,7 @@ pub fn std14_glyph_width(font: Standard14Font, cp: u32) -> u16 {
     if cp == 9 { // tab -> 4 spaces
         return std14_glyph_width(font, 32) * 4
     }
-    if cp < 32 {
+    if cp < 32 || cp == 0x00ADu32 {
         return 0
     }
     match font {
@@ -2388,12 +2388,18 @@ pub fn subset_truetype(ttf: ParsedTrueType, used_codepoints: Vec<u32>) -> Subset
 // PDF /ToUnicode CMap Generator (100-entry chunks, UTF-16BE Surrogates)
 // ============================================================================
 
+priv fn font_push_hex_u32(mut out: std.bytes.Bytes, v: u32) {
+    let sh: u32 = if v > 0xFFFFFu32 { 20u32 } else if v > 0xFFFFu32 { 16u32 } else { 12u32 }
+    while true {
+        let d = ((v >> sh) & 0xFu32).to_u8()
+        out.push_byte(if d < 10u8 { 48u8 + d } else { 55u8 + d })
+        if sh == 0u32 { break }
+        sh -= 4u32
+    }
+}
+
 priv fn font_push_hex4(mut out: std.bytes.Bytes, v: u16) {
-    let hex = "0123456789ABCDEF"
-    out.push_byte(hex.byte(((v >> 12) & 0xFu16).to_u64()))
-    out.push_byte(hex.byte(((v >> 8) & 0xFu16).to_u64()))
-    out.push_byte(hex.byte(((v >> 4) & 0xFu16).to_u64()))
-    out.push_byte(hex.byte((v & 0xFu16).to_u64()))
+    font_push_hex_u32(mut out, v.to_u32())
 }
 
 pub fn build_to_unicode_cmap(entries: [GlyphUnicodeEntry]) -> str {
@@ -2513,6 +2519,38 @@ priv struct RegisteredTtf {
 pub struct FontRegistry {
     priv std14_used: Vec<bool>
     priv ttfs: Vec<RegisteredTtf>
+    priv missing_cps: Vec<u32>
+}
+
+pub fn is_default_ignorable_cp(cp: u32) -> bool {
+    cp <= 0x20u32
+        || (cp >= 0x7Fu32 && cp <= 0x9Fu32)
+        || cp == 0x00ADu32 || cp == 0x034Fu32 || cp == 0x061Cu32 || cp == 0xFEFFu32
+        || (cp >= 0x200Bu32 && cp <= 0x200Fu32)
+        || (cp >= 0x202Au32 && cp <= 0x202Eu32)
+        || (cp >= 0x2060u32 && cp <= 0x2069u32)
+        || (cp >= 0xFE00u32 && cp <= 0xFE0Fu32)
+}
+
+pub fn FontRegistry.record_missing_cp(mut reg: FontRegistry, cp: u32) {
+    if is_default_ignorable_cp(cp) || reg.missing_cps.len() >= 64 {
+        return
+    }
+    for i in 0..reg.missing_cps.len() {
+        if reg.missing_cps[i] == cp {
+            return
+        }
+    }
+    reg.missing_cps.push(cp)
+}
+
+pub fn FontRegistry.collect_missing_glyph_warnings(reg: FontRegistry, mut warnings: Vec<str>) {
+    for i in 0..reg.missing_cps.len() {
+        let out = std.bytes.Bytes.with_capacity(22)
+        out.push_str("no glyph for U+")
+        font_push_hex_u32(mut out, reg.missing_cps[i])
+        warnings.push(out.into_str_lossy())
+    }
 }
 
 priv fn font_lower_ascii(s: str) -> str {
@@ -2589,6 +2627,7 @@ pub fn FontRegistry.new() -> FontRegistry {
     FontRegistry {
         std14_used: Vec.filled<bool>(14, false)
         ttfs: []
+        missing_cps: []
     }
 }
 
@@ -2655,6 +2694,7 @@ pub fn FontRegistry.reset_render_state(mut reg: FontRegistry) {
     for i in 0u64..14u64 {
         reg.std14_used[i] = false
     }
+    reg.missing_cps.truncate(0)
     let keep_len = reg.ttfs.len()
     while keep_len > 0 && reg.ttfs[keep_len - 1].is_font_face {
         keep_len -= 1
@@ -2729,14 +2769,21 @@ priv fn font_weight_diff(a: u16, b: u16) -> u32 {
     if a >= b { (a - b).to_u32() } else { (b - a).to_u32() }
 }
 
-priv fn font_find_best_ttf_matching(
+priv fn font_generic_kind(fam: str) -> u8 {
+    if fam == "monospace" || fam == "ui-monospace" { 1u8 }
+    else if fam == "serif" || fam == "ui-serif" { 2u8 }
+    else if fam == "sans-serif" || fam == "system-ui" || fam == "-apple-system"
+        || fam == "blinkmacsystemfont" || fam == "ui-sans-serif" { 3u8 }
+    else { 0u8 }
+}
+
+priv fn font_find_best_ttf(
     ttfs: [RegisteredTtf],
     target_family: str,
-    want_generic_mono: bool,
-    want_generic_serif: bool,
-    want_generic_sans: bool,
+    kind: u8,
     weight: u16,
     style: FontStyle,
+    cp: u32,
 ) -> Option<u32> {
     let best_id: Option<u32> = .None
     let best_score: u32 = 1_000_000
@@ -2744,16 +2791,16 @@ priv fn font_find_best_ttf_matching(
         let entry = ttfs[i]
         let matched = if !target_family.is_empty() {
             entry.family_lower == target_family
-        } else if want_generic_mono {
+        } else if kind == 1u8 {
             entry.is_mono
-        } else if want_generic_serif {
+        } else if kind == 2u8 {
             entry.is_serif
-        } else if want_generic_sans {
+        } else if kind == 3u8 {
             !entry.is_mono && !entry.is_serif
         } else {
             true
         }
-        if matched {
+        if matched && (cp == 0u32 || ttf_cmap_lookup(entry.ttf, cp) != 0) {
             let score = font_style_score(style, entry.style) * 100 + font_weight_diff(weight, entry.weight)
             if score < best_score {
                 best_score = score
@@ -2801,44 +2848,31 @@ pub fn FontRegistry.resolve(reg: FontRegistry, families: Vec<str>, weight: u16, 
         if fam.is_empty() {
             continue
         }
-        if fam == "monospace" || fam == "ui-monospace" {
-            if font_find_best_ttf_matching(tv, "", true, false, false, weight, style) is .Some(id) {
+        let gk = font_generic_kind(fam)
+        if gk != 0u8 {
+            if font_find_best_ttf(tv, "", gk, weight, style, 0u32) is .Some(id) {
                 return id
             }
-            return font_resolve_std14("monospace", weight, style)
-        }
-        if fam == "serif" || fam == "ui-serif" {
-            if font_find_best_ttf_matching(tv, "", false, true, false, weight, style) is .Some(id) {
-                return id
+            if gk == 2u8 {
+                if font_find_best_ttf(tv, "", 3u8, weight, style, 0u32) is .Some(id) {
+                    return id
+                }
             }
-            if font_find_best_ttf_matching(tv, "", false, false, true, weight, style) is .Some(id) {
-                return id
-            }
-            return font_resolve_std14("serif", weight, style)
-        }
-        if fam == "sans-serif" || fam == "system-ui" || fam == "-apple-system"
-            || fam == "blinkmacsystemfont" || fam == "ui-sans-serif"
-        {
-            if font_find_best_ttf_matching(tv, "", false, false, true, weight, style) is .Some(id) {
-                return id
-            }
-            return font_resolve_std14("sans-serif", weight, style)
+            return font_resolve_std14(fam, weight, style)
         }
         // Exact family match against registered TTFs
-        if font_find_best_ttf_matching(tv, fam, false, false, false, weight, style) is .Some(id) {
+        if font_find_best_ttf(tv, fam, 0u8, weight, style, 0u32) is .Some(id) {
             return id
         }
         // Check if this is an explicit Standard 14 family name
         if fam == "helvetica" || fam == "times" || fam == "times-roman" || fam == "times new roman"
             || fam == "courier" || fam == "courier new" || fam == "symbol" || fam == "zapfdingbats"
         {
-            // If a matching TTF is registered for sans/mono/serif, prefer TTF for UTF-8 safety
-            if font_is_mono_name(fam) {
-                if font_find_best_ttf_matching(tv, "", true, false, false, weight, style) is .Some(id) {
-                    return id
-                }
-            } else if !font_is_serif_name(fam) && fam != "symbol" && fam != "zapfdingbats" {
-                if font_find_best_ttf_matching(tv, "", false, false, true, weight, style) is .Some(id) {
+            let fb_gk: u8 = if font_is_mono_name(fam) { 1u8 }
+                else if !font_is_serif_name(fam) && fam != "symbol" && fam != "zapfdingbats" { 3u8 }
+                else { 0u8 }
+            if fb_gk != 0u8 {
+                if font_find_best_ttf(tv, "", fb_gk, weight, style, 0u32) is .Some(id) {
                     return id
                 }
             }
@@ -2847,10 +2881,10 @@ pub fn FontRegistry.resolve(reg: FontRegistry, families: Vec<str>, weight: u16, 
     }
 
     // 2. Fallback: if any sans-serif TTF (or any TTF at all) is registered, prefer it for full UTF-8
-    if font_find_best_ttf_matching(tv, "", false, false, true, weight, style) is .Some(id) {
+    if font_find_best_ttf(tv, "", 3u8, weight, style, 0u32) is .Some(id) {
         return id
     }
-    if font_find_best_ttf_matching(tv, "", false, false, false, weight, style) is .Some(id) {
+    if font_find_best_ttf(tv, "", 0u8, weight, style, 0u32) is .Some(id) {
         return id
     }
 
@@ -2873,48 +2907,12 @@ pub fn FontRegistry.has_glyph(reg: FontRegistry, font_id: u32, cp: u32) -> bool 
     std14_unicode_to_winansi(cp).is_some()
 }
 
-priv fn font_find_best_ttf_for_cp(
-    ttfs: [RegisteredTtf],
-    target_family: str,
-    want_generic_mono: bool,
-    want_generic_serif: bool,
-    want_generic_sans: bool,
-    weight: u16,
-    style: FontStyle,
-    cp: u32,
-) -> Option<u32> {
-    let best_id: Option<u32> = .None
-    let best_score: u32 = 1_000_000
-    for i in 0..ttfs.len() {
-        let entry = ttfs[i]
-        let matched = if !target_family.is_empty() {
-            entry.family_lower == target_family
-        } else if want_generic_mono {
-            entry.is_mono
-        } else if want_generic_serif {
-            entry.is_serif
-        } else if want_generic_sans {
-            !entry.is_mono && !entry.is_serif
-        } else {
-            true
-        }
-        if matched && ttf_cmap_lookup(entry.ttf, cp) != 0 {
-            let score = font_style_score(style, entry.style) * 100 + font_weight_diff(weight, entry.weight)
-            if score < best_score {
-                best_score = score
-                best_id = .Some(entry.id)
-            }
-        }
-    }
-    best_id
-}
-
 pub fn FontRegistry.text_all_in_font(reg: FontRegistry, font_id: u32, text: str) -> bool {
     let n = text.len()
     let pos: u64 = 0
     while pos < n {
         let (cp, next_pos) = font_next_utf8_cp(text, pos)
-        if cp >= 32 && cp != 0x200C && cp != 0x200D && !reg.has_glyph(font_id, cp) {
+        if cp >= 32 && cp != 0x00ADu32 && cp != 0x200C && cp != 0x200D && !reg.has_glyph(font_id, cp) {
             return false
         }
         pos = next_pos
@@ -2930,7 +2928,7 @@ pub fn FontRegistry.resolve_for_codepoint_with_primary(
     style: FontStyle,
     cp: u32,
 ) -> u32 {
-    if cp < 32 || cp == 0x200C || cp == 0x200D || reg.has_glyph(primary, cp) {
+    if cp < 32 || cp == 0x00ADu32 || cp == 0x200C || cp == 0x200D || reg.has_glyph(primary, cp) {
         return primary
     }
 
@@ -2941,29 +2939,15 @@ pub fn FontRegistry.resolve_for_codepoint_with_primary(
         if fam.is_empty() {
             continue
         }
-        if fam == "monospace" || fam == "ui-monospace" {
-            if font_find_best_ttf_for_cp(tv, "", true, false, false, weight, style, cp) is .Some(id) {
-                return id
-            }
-        } else if fam == "serif" || fam == "ui-serif" {
-            if font_find_best_ttf_for_cp(tv, "", false, true, false, weight, style, cp) is .Some(id) {
-                return id
-            }
-        } else if fam == "sans-serif" || fam == "system-ui" || fam == "-apple-system"
-            || fam == "blinkmacsystemfont" || fam == "ui-sans-serif"
-        {
-            if font_find_best_ttf_for_cp(tv, "", false, false, true, weight, style, cp) is .Some(id) {
-                return id
-            }
-        } else {
-            if font_find_best_ttf_for_cp(tv, fam, false, false, false, weight, style, cp) is .Some(id) {
-                return id
-            }
+        let gk = font_generic_kind(fam)
+        let target = if gk == 0u8 { fam } else { "" }
+        if font_find_best_ttf(tv, target, gk, weight, style, cp) is .Some(id) {
+            return id
         }
     }
 
     // Last-resort fallback across any registered TTF that contains `cp`
-    if font_find_best_ttf_for_cp(tv, "", false, false, false, weight, style, cp) is .Some(id) {
+    if font_find_best_ttf(tv, "", 0u8, weight, style, cp) is .Some(id) {
         return id
     }
     primary
@@ -3084,6 +3068,9 @@ pub fn FontRegistry.ch_pt(reg: FontRegistry, font_id: u32, font_size: f64) -> f6
 }
 
 pub fn FontRegistry.measure_codepoint(reg: FontRegistry, font_id: u32, cp: u32, font_size: f64) -> f64 {
+    if cp == 0x00ADu32 {
+        return 0.0
+    }
     if font_id >= 14 {
         let idx = (font_id - 14).to_u64()
         if idx < reg.ttfs.len() {
@@ -4078,7 +4065,7 @@ priv fn ttf_glyph_bbox_x_center_1000(ttf: ParsedTrueType, orig_gid: u16) -> Opti
 // Shape complex text (Arabic/Persian/Hebrew RTL + Devanagari dev2 + Thai + GPOS marks/abvm/blwm)
 // into visual-order ShapedGlyphItems while preserving logical UTF-8 text outside.
 pub fn font_shape_complex_ttf(ttf: ParsedTrueType, text: str, allow_liga: bool) -> Vec<ShapedGlyphItem> {
-    let cps = decode_utf8_codepoints(text)
+    let cps = decode_utf8_codepoints(text_strip_soft_hyphens(text))
     let out: Vec<ShapedGlyphItem> = Vec.with_capacity<ShapedGlyphItem>(cps.len())
     if cps.is_empty() {
         return out
@@ -4526,6 +4513,10 @@ pub fn FontRegistry.measure_text(
         let has_prev = false
         while pos < n {
             let (cp1, next_pos) = font_next_utf8_cp(text, pos)
+            if cp1 == 0x00ADu32 {
+                pos = next_pos
+                continue
+            }
             let g1 = ttf_cmap_lookup(reg.ttfs[idx].ttf, cp1)
             let cur_gid = g1
             let advance_pos = next_pos
@@ -4556,6 +4547,10 @@ pub fn FontRegistry.measure_text(
     let pos: u64 = 0
     while pos < n {
         let (cp, next_pos) = font_next_utf8_cp(text, pos)
+        if cp == 0x00ADu32 {
+            pos = next_pos
+            continue
+        }
         total += (std14_glyph_width(s14, cp).to_f64() / 1000.0) * font_size + letter_spacing
         pos = next_pos
     }
@@ -4631,11 +4626,6 @@ priv fn font_assign_subset_orig_gid(mut entry: RegisteredTtf, orig_gid: u16, cp:
     new_gid
 }
 
-priv fn font_assign_subset_gid(mut entry: RegisteredTtf, cp: u32) -> u16 {
-    let orig_gid = ttf_cmap_lookup(entry.ttf, cp)
-    font_assign_subset_orig_gid(mut entry, orig_gid, cp)
-}
-
 // Deduplicated wrapper delegating to single-source-of-truth shape_run_into (saves Wasm codegen!)
 pub fn FontRegistry.shape_run(
     mut reg: FontRegistry,
@@ -4693,6 +4683,9 @@ pub fn FontRegistry.shape_run_into(
                 reg.ttfs[idx].ttf, items.view_of(), eff_font_size, letter_spacing, word_spacing
             )
             for ii in 0..items.len() {
+                if items[ii].orig_gid == 0u16 {
+                    reg.record_missing_cp(items[ii].to_uni_cp)
+                }
                 let ng = font_assign_subset_orig_gid(mut reg.ttfs[idx], items[ii].orig_gid, items[ii].to_uni_cp)
                 pool.push_gid(ng)
                 if items[ii].y_off_1000 != 0.0 {
@@ -4725,6 +4718,10 @@ pub fn FontRegistry.shape_run_into(
             let glyph_count: u64 = 0
             while pos < n {
                 let (cp, next_pos) = font_next_utf8_cp(text, pos)
+                if cp == 0x00ADu32 {
+                    pos = next_pos
+                    continue
+                }
                 let g1 = ttf_cmap_lookup(reg.ttfs[idx].ttf, cp)
                 let cur_orig_gid = g1
                 let to_uni_cp = cp
@@ -4741,6 +4738,9 @@ pub fn FontRegistry.shape_run_into(
                         is_liga = true
                         substituted_liga = true
                     }
+                }
+                if cur_orig_gid == 0u16 {
+                    reg.record_missing_cp(cp)
                 }
                 if has_prev {
                     let k1000 = ttf_kerning_1000(reg.ttfs[idx].ttf, prev_orig_gid, cur_orig_gid)
@@ -4795,10 +4795,18 @@ pub fn FontRegistry.shape_run_into(
         let sid = if font_id < 14 { font_id } else { 0u32 }
         reg.std14_used[sid.to_u64()] = true
         let s14 = std14_by_id(sid)
+        let check_missing = !reg.ttfs.is_empty() && sid < 12
         let n = text.len()
         let pos: u64 = 0
         while pos < n {
             let (cp, next_pos) = font_next_utf8_cp(text, pos)
+            if cp == 0x00ADu32 {
+                pos = next_pos
+                continue
+            }
+            if check_missing && cp >= 0x80u32 && std14_unicode_to_winansi(cp).is_none() {
+                reg.record_missing_cp(cp)
+            }
             width += (std14_glyph_width(s14, cp).to_f64() / 1000.0) * font_size + letter_spacing
             if cp == 32u32 {
                 width += word_spacing
@@ -4826,7 +4834,7 @@ pub fn FontRegistry.shape_run_into(
         run_style_idx
     })
     if pool.retain_all_text || font_id < 14 || actual_text {
-        pool.record_text_span(run_idx, text)
+        pool.record_text_span(run_idx, text_strip_soft_hyphens(text))
     }
     if has_y_off {
         pool.record_mark_y_offsets(run_idx, mark_y_tmp.view_of())

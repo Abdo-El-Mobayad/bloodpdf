@@ -1460,6 +1460,161 @@ async function main() {
     }
   });
 
+  // --------------------------------------------------------------------------
+  // 9. GH #5 (Missing Glyph Warnings) & GH #6 (&shy; Soft Hyphen)
+  // --------------------------------------------------------------------------
+  await test('GH #5: missing glyph warnings deduped for unmapped codepoints & 0 warnings for ignorables/covered text', async () => {
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular });
+
+      // 1. Repeated missing glyph ★ (U+2605) -> warning emitted ONCE (deduped)
+      const missingRes = engine.renderDetailed(
+        `<p style="font-family: 'IBM Plex Sans'">missing: ★ ★ ★</p>`,
+        { pageSize: 'A4' }
+      );
+      assertValidPdf(missingRes.pdf, 'GH #5 missing glyph');
+      const starWarnings = missingRes.warnings.filter((w) => w.includes('no glyph for U+2605'));
+      assert.equal(
+        starWarnings.length,
+        1,
+        `expected exactly 1 deduped "no glyph for U+2605" warning, got: ${JSON.stringify(missingRes.warnings)}`
+      );
+
+      // 2. Default-ignorable characters -> 0 warnings
+      const ignorableRes = engine.renderDetailed(
+        `<p style="font-family: 'IBM Plex Sans'">a\u00ADb\u200Bc\u200Cd\u200De\u2060f\uFEFFg</p>`,
+        { pageSize: 'A4' }
+      );
+      assertValidPdf(ignorableRes.pdf, 'GH #5 default-ignorable chars');
+      assert.equal(
+        ignorableRes.warnings.length,
+        0,
+        `expected 0 warnings for default-ignorable characters, got: ${JSON.stringify(ignorableRes.warnings)}`
+      );
+
+      // 3. Normal Turkish/ASCII with registered IBM Plex Sans -> 0 warnings
+      const normalRes = engine.renderDetailed(
+        `<p style="font-family: 'IBM Plex Sans'">İstanbul — ğüşiöçĞÜŞİÖÇ · Hello World 123</p>`,
+        { pageSize: 'A4' }
+      );
+      assertValidPdf(normalRes.pdf, 'GH #5 normal Turkish/ASCII');
+      assert.equal(
+        normalRes.warnings.length,
+        0,
+        `expected 0 warnings for covered Turkish/ASCII, got: ${JSON.stringify(normalRes.warnings)}`
+      );
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  await test('GH #6: &shy; soft hyphen — unbroken strip, narrow 2-line break & multi-&shy; word', async () => {
+    /**
+     * Extract text strings grouped by PDF text block (BT ... ET) from a Std14 content stream.
+     * Joins parenthesized PDF string literals within each BT..ET block (handling kerning TJ arrays).
+     */
+    const extractTextLines = (pdf) => {
+      const streams = extractPageContentStreams(pdf);
+      const lines = [];
+      for (const s of streams) {
+        const blocks = s.match(/BT[\s\S]*?ET/g) || [];
+        for (const blk of blocks) {
+          let lineText = '';
+          let i = 0;
+          while (i < blk.length) {
+            if (blk[i] === '(') {
+              i++;
+              let depth = 1;
+              while (i < blk.length && depth > 0) {
+                if (blk[i] === '\\' && i + 1 < blk.length) {
+                  lineText += blk[i + 1];
+                  i += 2;
+                } else if (blk[i] === '(') {
+                  depth++;
+                  lineText += '(';
+                  i++;
+                } else if (blk[i] === ')') {
+                  depth--;
+                  if (depth > 0) lineText += ')';
+                  i++;
+                } else {
+                  lineText += blk[i];
+                  i++;
+                }
+              }
+            } else {
+              i++;
+            }
+          }
+          if (lineText.length > 0) lines.push(lineText);
+        }
+      }
+      return lines;
+    };
+
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      // 1. Unbroken <p>soft&shy;hyphen</p> -> "softhyphen" and NO "soft-hyphen"
+      const unbrokenRes = engine.renderDetailed('<p>soft&shy;hyphen</p>', { pageSize: 'A4' });
+      assertValidPdf(unbrokenRes.pdf, 'GH #6 unbroken &shy;');
+      const unbrokenLines = extractTextLines(unbrokenRes.pdf);
+      assert.ok(
+        unbrokenLines.some((l) => l.includes('softhyphen')),
+        `expected unbroken PDF text to contain "softhyphen", got: ${JSON.stringify(unbrokenLines)}`
+      );
+      assert.ok(
+        !unbrokenLines.some((l) => l.includes('soft-hyphen') || l.includes('soft-')),
+        `unbroken PDF text must NOT contain hyphenated "soft-hyphen", got: ${JSON.stringify(unbrokenLines)}`
+      );
+
+      // 2. Narrow box <div style="width: 48px">soft&shy;hyphen</div> -> 2 lines: "soft-" and "hyphen"
+      const narrowRes = engine.renderDetailed(
+        '<div style="width: 48px; font-size: 12pt;">soft&shy;hyphen</div>',
+        { pageSize: 'A4' }
+      );
+      assertValidPdf(narrowRes.pdf, 'GH #6 narrow &shy;');
+      const narrowLines = extractTextLines(narrowRes.pdf);
+      assert.equal(
+        narrowLines.length,
+        2,
+        `expected narrow box to break into 2 lines, got: ${JSON.stringify(narrowLines)}`
+      );
+      assert.equal(narrowLines[0], 'soft-', `expected line 1 === "soft-", got ${JSON.stringify(narrowLines[0])}`);
+      assert.equal(narrowLines[1], 'hyphen', `expected line 2 === "hyphen", got ${JSON.stringify(narrowLines[1])}`);
+
+      // 3. Multi-&shy; word in narrow box -> visible "-" appears ONLY at actual line break(s), never mid-line
+      const multiRes = engine.renderDetailed(
+        '<div style="width: 68px; font-size: 12pt;">su&shy;per&shy;ca&shy;li&shy;fra&shy;gi&shy;lis&shy;tic</div>',
+        { pageSize: 'A4' }
+      );
+      assertValidPdf(multiRes.pdf, 'GH #6 multi-&shy;');
+      const multiLines = extractTextLines(multiRes.pdf);
+      assert.ok(
+        multiLines.length >= 2,
+        `expected multi-&shy; word to break into >= 2 lines, got: ${JSON.stringify(multiLines)}`
+      );
+      for (let i = 0; i < multiLines.length; i++) {
+        const line = multiLines[i];
+        const isLast = i === multiLines.length - 1;
+        if (isLast) {
+          assert.ok(!line.includes('-'), `final line must not contain "-", got: ${JSON.stringify(line)}`);
+        } else {
+          assert.ok(line.endsWith('-'), `broken line ${i + 1} must end with "-", got: ${JSON.stringify(line)}`);
+          assert.ok(
+            !line.slice(0, -1).includes('-'),
+            `broken line ${i + 1} must not have mid-line "-", got: ${JSON.stringify(line)}`
+          );
+        }
+      }
+      // Joining all lines after stripping trailing break hyphens must reconstruct the full word cleanly
+      const reconstructed = multiLines.map((l, idx) => (idx < multiLines.length - 1 ? l.slice(0, -1) : l)).join('');
+      assert.equal(reconstructed, 'supercalifragilistic');
+    } finally {
+      engine.dispose();
+    }
+  });
+
   console.log(`\nbloodpdf SDK tests PASSED (${passed}/${passed})`);
 }
 

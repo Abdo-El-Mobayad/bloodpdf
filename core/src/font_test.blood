@@ -1732,3 +1732,118 @@ test "devanagari i-matra reorder armenian to-unicode and space fallback" {
     assert dev[0].to_uni_cp == 0x093Fu32 // ि before ह!
     assert dev[1].to_uni_cp == 0x0939u32
 }
+
+test "gh5 missing glyph warnings deduplication ignorable and std14 gating" {
+    assert is_default_ignorable_cp(0x0000u32)
+    assert is_default_ignorable_cp(0x0020u32)
+    assert is_default_ignorable_cp(0x007Fu32)
+    assert is_default_ignorable_cp(0x00ADu32)
+    assert is_default_ignorable_cp(0x034Fu32)
+    assert is_default_ignorable_cp(0x061Cu32)
+    assert is_default_ignorable_cp(0x200Bu32)
+    assert is_default_ignorable_cp(0x200Du32)
+    assert is_default_ignorable_cp(0x202Eu32)
+    assert is_default_ignorable_cp(0x2060u32)
+    assert is_default_ignorable_cp(0xFE0Fu32)
+    assert is_default_ignorable_cp(0xFEFFu32)
+    assert !is_default_ignorable_cp(0x0041u32)
+    assert !is_default_ignorable_cp(0x2605u32)
+    assert !is_default_ignorable_cp(0x1F680u32)
+
+    // 1. No custom TTFs registered -> Std14 emits ZERO warnings even for non-WinAnsi chars
+    let reg = FontRegistry.new()
+    let _ = reg.shape_run(0, "Hello ★ 🚀", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    let w0: Vec<str> = []
+    reg.collect_missing_glyph_warnings(mut w0)
+    assert w0.is_empty()
+
+    // 2. Register a custom TTF -> missing glyphs in TTF simple & complex paths warn once each
+    let fid = try {
+        reg.register_ttf_owned(FontInput {
+            family: "SynthWarn", weight: 400, style: FontStyle.Normal, data: font_test_build_synthetic_ttf()
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+
+    // Present glyphs + default-ignorable codepoints emit ZERO warnings
+    let _ = reg.shape_run(fid, "AV\u{00AD}\u{200B}\u{FEFF}", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    let w1: Vec<str> = []
+    reg.collect_missing_glyph_warnings(mut w1)
+    assert w1.is_empty()
+
+    // Missing BMP + SMP glyphs (with duplicates) -> deduplicated uppercase hex min-4 digits
+    let _ = reg.shape_run(fid, "A★V🚀★", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    let w2: Vec<str> = []
+    reg.collect_missing_glyph_warnings(mut w2)
+    assert w2.len() == 2
+    assert w2[0] == "no glyph for U+2605"
+    assert w2[1] == "no glyph for U+1F680"
+
+    // Complex shaping path also records missing glyphs (e.g. Arabic/Devanagari + missing char)
+    reg.reset_render_state()
+    let w_cleared: Vec<str> = []
+    reg.collect_missing_glyph_warnings(mut w_cleared)
+    assert w_cleared.is_empty()
+
+    let _ = reg.shape_run(fid, "हि★", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    let w_cplx: Vec<str> = []
+    reg.collect_missing_glyph_warnings(mut w_cplx)
+    assert w_cplx.len() == 3
+    assert w_cplx[0] == "no glyph for U+093F"
+    assert w_cplx[1] == "no glyph for U+0939"
+    assert w_cplx[2] == "no glyph for U+2605"
+
+    // 3. Std14 fallback WITH custom TTFs registered: warns ONLY for non-WinAnsi >= 0x80 on sid < 12
+    reg.reset_render_state()
+    let _ = reg.shape_run(0, "Café € ★", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    let _ = reg.shape_run(12, "★", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0) // Symbol excluded
+    let w_std: Vec<str> = []
+    reg.collect_missing_glyph_warnings(mut w_std)
+    assert w_std.len() == 1
+    assert w_std[0] == "no glyph for U+2605"
+
+    // 4. Cap at 64 unique codepoints
+    reg.reset_render_state()
+    for i in 0u32..80u32 {
+        reg.record_missing_cp(0x2600u32 + i)
+    }
+    let w_cap: Vec<str> = []
+    reg.collect_missing_glyph_warnings(mut w_cap)
+    assert w_cap.len() == 64
+}
+
+test "gh6 soft hyphen zero width zero glyph across std14 simple and complex ttf" {
+    assert std14_glyph_width(Standard14Font.Helvetica, 0x00ADu32) == 0u16
+
+    let reg = FontRegistry.new()
+    assert reg.measure_codepoint(0, 0x00ADu32, 12.0) == 0.0
+    assert std.f64.abs(reg.measure_text(0, "soft\u{00AD}hyphen", 12.0, 1.5) - reg.measure_text(0, "softhyphen", 12.0, 1.5)) < 0.001
+
+    let std_run = reg.shape_run(0, "soft\u{00AD}hyphen", 12.0, Color.black(), 0.0, 0.0, 1.5, 0.0)
+    assert std_run.text == "softhyphen"
+    assert std.f64.abs(std_run.width - reg.measure_text(0, "softhyphen", 12.0, 1.5)) < 0.001
+
+    let fid = try {
+        reg.register_ttf_owned(FontInput {
+            family: "SynthShy", weight: 400, style: FontStyle.Normal, data: font_test_build_synthetic_ttf()
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+
+    assert reg.measure_codepoint(fid, 0x00ADu32, 12.0) == 0.0
+    assert std.f64.abs(reg.measure_text(fid, "A\u{00AD}V", 12.0, 2.0) - reg.measure_text(fid, "AV", 12.0, 2.0)) < 0.001
+    let ttf_run = reg.shape_run(fid, "A\u{00AD}V", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert ttf_run.gids.len() == 2
+    assert ttf_run.text == "AV"
+
+    // Complex Arabic TTF path strips U+00AD completely with 0 glyphs and identical width
+    let ar_fid = try {
+        reg.register_ttf_owned(FontInput {
+            family: "ArabicShy", weight: 400, style: FontStyle.Normal, data: font_test_build_arabic_ot_ttf()
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+    assert std.f64.abs(reg.measure_text(ar_fid, "بَّ\u{00AD}لَا", 10.0, 0.0) - reg.measure_text(ar_fid, "بَّلَا", 10.0, 0.0)) < 0.01
+    let ar_run = reg.shape_run(ar_fid, "بَّ\u{00AD}لَا", 10.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert ar_run.gids.len() == 5
+    let w_shy: Vec<str> = []
+    reg.collect_missing_glyph_warnings(mut w_shy)
+    assert w_shy.is_empty()
+}

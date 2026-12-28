@@ -2164,6 +2164,116 @@ test "layout css grid column-only definite item stays in DOM order per Grid 8.5"
     assert lt_approx(d.rect.w, 130.0, 0.2)
 }
 
+test "layout gh6 soft hyphen unbroken narrow broken multi-shy mixed-span and intrinsic sizing" {
+    let html = """
+    <html><head><style>
+      body { margin: 0; font-family: Helvetica, sans-serif; font-size: 10pt; }
+      #wide { width: 200pt; }
+      #wide-span { width: 200pt; }
+      #narrow { width: 32pt; }
+      #narrow-span { width: 32pt; }
+      #multi { width: 46pt; }
+      #edge { width: 200pt; }
+      #fit-shy { display: inline-block; }
+      #fit-plain { display: inline-block; }
+      #min-box { width: 0pt; }
+    </style></head><body>
+      <p id="wide">soft&shy;hyphen</p>
+      <p id="wide-span">soft&shy;<b>hyphen</b></p>
+      <div id="narrow">soft&shy;hyphen</div>
+      <div id="narrow-span">soft&shy;<b>hyphen</b></div>
+      <div id="multi">su&shy;per&shy;ca&shy;li&shy;fra&shy;gi&shy;lis&shy;tic</div>
+      <p id="edge">&shy;soft&shy;<br>end&shy;</p>
+      <div><span id="fit-shy">soft&shy;hyphen</span></div>
+      <div><span id="fit-plain">softhyphen</span></div>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 600.0)
+
+    // 1. Unbroken single-line fast-leaf: strips U+00AD, no visible hyphen
+    let wide_txt: Vec<str> = []
+    lt_collect_texts(lt_must_id(lo, "wide"), lo, mut wide_txt)
+    assert wide_txt.len() == 1u64
+    assert wide_txt[0] == "softhyphen"
+
+    // 2. Unbroken mixed inline span: single line, flush with 0 gap, no visible hyphen
+    let ws_box = lt_must_id(lo, "wide-span")
+    assert ws_box.children.len() == 1u64
+    let ws_runs = lt_runs(ws_box.children[0], lo)
+    assert ws_runs.len() == 2u64
+    assert ws_runs[0].text == "soft"
+    assert ws_runs[1].text == "hyphen"
+    assert lt_approx(ws_runs[1].x, ws_runs[0].x + ws_runs[0].width, 0.2)
+
+    // 3. Narrow box breaks at &shy; and appends visible "-" on line 1 without overflowing
+    let nb = lt_must_id(lo, "narrow")
+    assert nb.children.len() == 2u64
+    let nr0 = lt_runs(nb.children[0], lo)
+    let nr1 = lt_runs(nb.children[1], lo)
+    assert nr0.len() == 1u64 && nr0[0].text == "soft-"
+    assert nr0[0].width <= 32.05
+    assert nr1.len() == 1u64 && nr1[0].text == "hyphen"
+
+    // 4. Narrow mixed inline span breaks cleanly at &shy; between spans
+    let nsb = lt_must_id(lo, "narrow-span")
+    assert nsb.children.len() == 2u64
+    let nsr0 = lt_runs(nsb.children[0], lo)
+    let nsr1 = lt_runs(nsb.children[1], lo)
+    assert nsr0.len() == 1u64 && nsr0[0].text == "soft-"
+    assert nsr1.len() == 1u64 && nsr1[0].text == "hyphen"
+
+    // 5. Multi-&shy; word: hyphen ONLY at actual line breaks, never mid-line, no overflow
+    let mb = lt_must_id(lo, "multi")
+    assert mb.children.len() >= 2u64
+    let joined = ""
+    for li in 0..mb.children.len() {
+        let lrs = lt_runs(mb.children[li], lo)
+        assert lrs.len() == 1u64
+        let t = lrs[0].text
+        assert lrs[0].width <= 46.05
+        let is_last = li + 1u64 == mb.children.len()
+        if is_last {
+            assert t.byte(t.len() - 1u64) != 45u8
+            joined.push(t)
+        } else {
+            assert t.byte(t.len() - 1u64) == 45u8
+            let body = t[0..t.len() - 1u64]
+            for bi in 0..body.len() {
+                assert body.byte(bi) != 45u8
+            }
+            joined.push(body)
+        }
+    }
+    assert joined == "supercalifragilistic"
+
+    // 6. Leading, trailing, and pre-<br> soft hyphens emit zero spurious hyphens
+    let eb = lt_must_id(lo, "edge")
+    assert eb.children.len() == 2u64
+    let er0 = lt_runs(eb.children[0], lo)
+    let er1 = lt_runs(eb.children[1], lo)
+    assert er0.len() == 1u64 && er0[0].text == "soft"
+    assert er1.len() == 1u64 && er1[0].text == "end"
+
+    // 7. Intrinsic max-content width matches stripped "softhyphen" identically
+    let fit_shy = lt_must_id(lo, "fit-shy")
+    let fit_plain = lt_must_id(lo, "fit-plain")
+    assert lt_approx(fit_shy.rect.w, fit_plain.rect.w, 0.05)
+
+    // 8. Intrinsic min-content width breaks at U+00AD (smaller than unbroken max-content)
+    let fonts = FontRegistry.new()
+    let s = ComputedStyle.default()
+    s.font_size = 10.0
+    let iw = measure_text_intrinsic(fonts, "soft\u{00AD}hyphen", s)
+    let iw_plain = measure_text_intrinsic(fonts, "softhyphen", s)
+    assert lt_approx(iw.max_w, iw_plain.max_w, 0.01)
+    assert iw.min_w > 0.0
+    assert iw.min_w < iw.max_w - 5.0
+    let fid = fonts.resolve(s.font_family, s.font_weight, s.font_style)
+    let soft_hyph_w = fonts.measure_text(fid, "soft-", 10.0, 0.0)
+    let hyph_w = fonts.measure_text(fid, "hyphen", 10.0, 0.0)
+    assert lt_approx(iw.min_w, std.f64.max(soft_hyph_w, hyph_w), 0.05)
+}
+
 
 
 
