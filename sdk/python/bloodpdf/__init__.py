@@ -26,7 +26,7 @@ __all__ = [
     "resolve_page_size",
 ]
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 PAGE_SIZES: dict[str, tuple[float, float]] = {
     "A4": (595.28, 841.89),
@@ -47,6 +47,8 @@ _REQUIRED_EXPORTS = (
     "bloodpdf_reset",
     "bloodpdf_clear_fonts",
     "bloodpdf_register_font",
+    "bloodpdf_register_image",
+    "bloodpdf_clear_images",
     "bloodpdf_render",
     "bloodpdf_output_len",
     "bloodpdf_copy_output",
@@ -439,6 +441,53 @@ class Engine:
             rc = int(self._funcs["bloodpdf_clear_fonts"](self._store, self._handle))
             if rc < 0:
                 raise BloodPdfError(f"bloodpdf_clear_fonts failed ({rc})", code=rc)
+
+    def register_image(
+        self,
+        name: str,
+        data: bytes | bytearray | memoryview | str | os.PathLike[str],
+    ) -> int:
+        """Persistently register & pre-encode an image (PNG/JPEG/BMP/GIF) on this engine handle."""
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Image registration requires a non-empty image name")
+        if isinstance(data, (str, os.PathLike)):
+            img_bytes = Path(data).read_bytes()
+        else:
+            img_bytes = bytes(data)
+        if not img_bytes:
+            raise BloodPdfError(f'Image "{name}" has empty data')
+
+        name_bytes = name.strip().encode("utf-8")
+        with self._lock:
+            self._ensure_open()
+            name_ptr, name_len = self._write_bytes(name_bytes)
+            data_ptr, data_len = self._write_bytes(img_bytes)
+            try:
+                rc = int(
+                    self._funcs["bloodpdf_register_image"](
+                        self._store,
+                        self._handle,
+                        name_ptr,
+                        name_len,
+                        data_ptr,
+                        data_len,
+                    )
+                )
+                if rc < 0:
+                    msg = self._read_error(self._handle)
+                    raise BloodPdfError(msg or f"bloodpdf_register_image failed ({rc})", code=rc)
+                return rc
+            finally:
+                self._free_slice(data_ptr, data_len)
+                self._free_slice(name_ptr, name_len)
+
+    def clear_images(self) -> None:
+        """Clear all registered named images and cached decoded image streams from this engine."""
+        with self._lock:
+            self._ensure_open()
+            rc = int(self._funcs["bloodpdf_clear_images"](self._store, self._handle))
+            if rc < 0:
+                raise BloodPdfError(f"bloodpdf_clear_images failed ({rc})", code=rc)
 
     def reset(self) -> None:
         """Reset this engine instance (clears registered fonts, cached output, and diagnostics)."""

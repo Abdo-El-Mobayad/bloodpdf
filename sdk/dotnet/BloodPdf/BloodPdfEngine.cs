@@ -27,6 +27,8 @@ public sealed class BloodPdfEngine : IDisposable
     private readonly Func<long, int> _reset;
     private readonly Func<long, int> _clearFonts;
     private readonly Function _registerFont;
+    private readonly Function _registerImage;
+    private readonly Func<long, int> _clearImages;
     private readonly Function _render;
     private readonly Func<long, int> _outputLen;
     private readonly Func<long, int, int, int> _copyOutput;
@@ -111,6 +113,8 @@ public sealed class BloodPdfEngine : IDisposable
             _reset = RequireFunc<long, int>("bloodpdf_reset");
             _clearFonts = RequireFunc<long, int>("bloodpdf_clear_fonts");
             _registerFont = RequireFunction("bloodpdf_register_font");
+            _registerImage = RequireFunction("bloodpdf_register_image");
+            _clearImages = RequireFunc<long, int>("bloodpdf_clear_images");
             _render = RequireFunction("bloodpdf_render");
             _outputLen = RequireFunc<long, int>("bloodpdf_output_len");
             _copyOutput = RequireFunc<long, int, int, int>("bloodpdf_copy_output");
@@ -209,6 +213,72 @@ public sealed class BloodPdfEngine : IDisposable
             var rc = _clearFonts(_handle);
             if (rc < 0)
                 throw new BloodPdfException($"bloodpdf_clear_fonts failed ({rc})", rc);
+        }
+    }
+
+    /// <summary>
+    /// Persistently registers and pre-encodes an image (PNG/JPEG/BMP/GIF) on this engine instance.
+    /// Reference it from HTML via <c>&lt;img src="name"&gt;</c> or <c>&lt;img src="bloodpdf://name"&gt;</c>.
+    /// </summary>
+    public int RegisterImage(string name, byte[] imageData)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            throw new ArgumentException("Image registration requires a non-empty name.", nameof(name));
+        if (imageData is null)
+            throw new ArgumentNullException(nameof(imageData));
+        if (imageData.Length == 0)
+            throw new BloodPdfException($"Image \"{name}\" has empty data.");
+
+        var nameBytes = Encoding.UTF8.GetBytes(name.Trim());
+
+        lock (_gate)
+        {
+            EnsureNotDisposed();
+
+            var nameSlice = WriteBytes(nameBytes);
+            var dataSlice = WriteBytes(imageData);
+            try
+            {
+                var rc = Convert.ToInt32(_registerImage.Invoke(
+                    _handle,
+                    nameSlice.Ptr,
+                    nameSlice.Len,
+                    dataSlice.Ptr,
+                    dataSlice.Len));
+
+                if (rc < 0)
+                {
+                    var message = ReadError(_handle);
+                    throw new BloodPdfException(
+                        string.IsNullOrEmpty(message) ? $"bloodpdf_register_image failed ({rc})" : message,
+                        rc);
+                }
+
+                return rc;
+            }
+            catch (WasmtimeException ex)
+            {
+                throw new BloodPdfException("Wasm runtime error during RegisterImage.", -1, null, ex);
+            }
+            finally
+            {
+                FreeSlice(dataSlice);
+                FreeSlice(nameSlice);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Clears all registered named images and cached decoded image streams from this engine instance.
+    /// </summary>
+    public void ClearImages()
+    {
+        lock (_gate)
+        {
+            EnsureNotDisposed();
+            var rc = _clearImages(_handle);
+            if (rc < 0)
+                throw new BloodPdfException($"bloodpdf_clear_images failed ({rc})", rc);
         }
     }
 

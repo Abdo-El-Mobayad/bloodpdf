@@ -2,7 +2,7 @@
 
 [![Live Studio](https://img.shields.io/badge/Live%20Studio-ilyasakin.dev%2Fbloodpdf-e5192e?style=for-the-badge)](https://ilyasakin.dev/bloodpdf/)
 [![Mirror](https://img.shields.io/badge/Live%20Studio-bloodpdf.bloodpkgs.org-991b1b?style=for-the-badge)](https://bloodpdf.bloodpkgs.org/)
-[![Chrome 159 Parity](https://img.shields.io/badge/Chrome%20159%20Parity-0.9989%20SSIM-2563eb?style=for-the-badge)](#chrome-159-11-visual-parity)
+[![Chrome 159 Parity](https://img.shields.io/badge/Chrome%20159%20Parity-0.9983%20SSIM-2563eb?style=for-the-badge)](#chrome-159-11-visual-parity)
 [![Wasm Imports](https://img.shields.io/badge/Wasm%20Host%20Imports-0-10b981?style=for-the-badge)](#security-model-caps---ssrf-impossible)
 [![License: MIT](https://img.shields.io/badge/License-MIT-0f172a?style=for-the-badge)](LICENSE)
 
@@ -13,9 +13,9 @@
 
 > **Try it live in your browser:** **[ilyasakin.dev/bloodpdf](https://ilyasakin.dev/bloodpdf/)** · **[bloodpdf.bloodpkgs.org](https://bloodpdf.bloodpkgs.org/)** — Interactive zero-dependency HTML/CSS-to-PDF studio powered by `bloodpdf.wasm` (0 Wasm host imports) with live editing, **13 global production presets** (enterprise SaaS invoice, multi-page financial report, media lab, product catalog, telemetry sheet, resume, technical spec, boarding pass, multilingual UTF-8, Arabic/Persian RTL invoice, 14-script World Scripts specimen, and 50/100-page stress tests), and instant PDF 1.7 preview.
 
-# bloodpdf v1.0.0
+# bloodpdf v1.1.0
 
-A **pure-Blood (`caps: []`) HTML5 + CSS3 Paged Media to PDF 1.7 rendering engine** with **zero `unsafe` blocks**, **zero C dependencies**, and **zero WebAssembly host imports** — achieving **`0.9989 SSIM` (Mean MAE `0.09`) Chrome 159 1:1 visual parity across 28 verification cases** while replacing 400 MB+ Headless Chrome / Puppeteer containers with a single deterministic, **SSRF-impossible** sub-megabyte binary:
+A **pure-Blood (`caps: []`) HTML5 + CSS3 Paged Media to PDF 1.7 rendering engine** with **zero `unsafe` blocks**, **zero C dependencies**, and **zero WebAssembly host imports** — achieving **`0.9983 SSIM` (Mean MAE `0.11`) Chrome 159 1:1 visual parity across 29 verification cases (including Arabic/Persian RTL `0.9971` and 14 world scripts `0.9920`)** and **`O(1)` streaming memory (`6.4 MiB` peak RSS at 1,001 pages / `4.3 MiB` in Wasm)** while replacing 400 MB+ Headless Chrome / Puppeteer containers with a single deterministic, **SSRF-impossible** sub-megabyte binary:
 
 - **Native CLI (`bloodpdf`)** — single static binary (`bloodpdf input.html -o out.pdf`, `--stdin`, `--css`, `--font`, `--page-size`, `--landscape`, `--margin`, `--json`)
 - **Zero-Import WebAssembly (`bloodpdf.wasm`)** — runs identically in **Cloudflare Workers**, **Browsers**, **Node.js 20+**, **Deno**, and **Bun** with `WebAssembly.Module.imports(mod).length === 0`
@@ -26,9 +26,9 @@ A **pure-Blood (`caps: []`) HTML5 + CSS3 Paged Media to PDF 1.7 rendering engine
 
 ## Chrome 159 1:1 Visual Parity
 
-`bloodpdf` is verified pixel-by-pixel against **Headless Chrome 159 (Blink + SkPDF)** across **28 real-world and conformance test cases** (invoices, multi-page financial reports, Flexbox, CSS Grid, repeating `<thead>` tables, multicol, inline SVG, RGBA PNG/JPEG media, UTF-8 typography, and adversarial layouts):
+`bloodpdf` is verified pixel-by-pixel against **Headless Chrome 159 (Blink + SkPDF)** across **29 real-world and conformance test cases** (invoices, multi-page financial reports, Flexbox, CSS Grid, repeating `<thead>` tables, multicol, inline SVG, RGBA PNG/JPEG/BMP/GIF media, Arabic/Persian RTL, 14 world scripts, HarfBuzz/Blink i18n edge cases, and adversarial layouts):
 
-- **Mean SSIM:** **`0.9989`** (Mean MAE: **`0.09`** / 255)
+- **Mean SSIM:** **`0.9983`** (Mean MAE: **`0.11`** / 255 across all 29 cases; `preset-rtl-arabic` **`0.9971`**, `micro-i18n-edgecases` **`0.9962`**, `preset-world-scripts` **`0.9920`**)
 - **Page Count Accuracy:** **100% exact match** against Chrome 159
 - **Cross-Runtime Determinism:** **100% byte-for-byte identical SHA-256** across Native CLI, Browser/Node Wasm, Python SDK, and .NET SDK
 
