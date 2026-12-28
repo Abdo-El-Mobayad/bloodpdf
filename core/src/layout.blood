@@ -5569,6 +5569,7 @@ priv struct BlockFrame {
     pending_prevent_top_collapse: bool
     pending_float_extra_x: f64
     pending_float_min_y: f64
+    escaped_floats: Vec<FloatExclusion>
 }
 
 priv fn is_plain_block_element(state: LayoutState, node_id: u32) -> bool {
@@ -5584,6 +5585,15 @@ priv fn is_plain_block_element(state: LayoutState, node_id: u32) -> bool {
         && disp != Display.Grid
         && disp != Display.InlineGrid
         && disp != Display.Table
+}
+
+priv fn only_floats_inside(state: LayoutState, b: LayoutBox) -> bool {
+    for i in 0..b.children.len() {
+        if state.styled.pool.styles[b.children[i].style_id.to_u64()].float == FloatKind.None {
+            return false
+        }
+    }
+    true
 }
 
 priv fn finish_block_child(
@@ -5622,7 +5632,7 @@ priv fn finish_block_child(
         && last_e.padding.bottom == 0.0
         && last_e.border.top == 0.0
         && last_e.border.bottom == 0.0
-        && f.children_boxes[last_idx].children.is_empty()
+        && only_floats_inside(state, f.children_boxes[last_idx])
         && f.children_boxes[last_idx].run_len == 0u16
         && cs_disp == Display.Block
         && cs.overflow == Overflow.Visible
@@ -5633,7 +5643,16 @@ priv fn finish_block_child(
         let self_m = collapse_margins(mt, mb)
         let child_x = f.setup.content_x + float_extra_x + ml
         let dx = child_x - f.children_boxes[last_idx].rect.x
-        let dy = f.cursor_y - f.children_boxes[last_idx].rect.y
+        let gap = if f.children_boxes[last_idx].children.is_empty() {
+            0.0
+        } else if f.has_prev_block {
+            collapse_margins(f.prev_margin_bottom, self_m)
+        } else if prevent_top_collapse {
+            self_m
+        } else {
+            0.0
+        }
+        let dy = f.cursor_y + gap - f.children_boxes[last_idx].rect.y
         shift_box_tree(mut state, mut f.children_boxes[last_idx], dx, dy)
         apply_relative_offset(mut state, mut f.children_boxes[last_idx], f.setup.flow_w, f.setup.child_avail_h)
         if f.has_prev_block {
@@ -5815,6 +5834,7 @@ priv fn push_block_frame_or_leaf(
         pending_prevent_top_collapse: false
         pending_float_extra_x: 0.0
         pending_float_min_y: 0.0
+        escaped_floats: []
     })
 }
 
@@ -5954,6 +5974,23 @@ priv fn layout_block_push_into(
             let pfx = frames[top].pending_float_extra_x
             let pfy = frames[top].pending_float_min_y
             finish_block_child(mut state, mut fonts, mut frames[top], pcid, pdisp, pprev, pfx, pfy)
+            // A float inside a plain block keeps pushing text aside below that block, so the
+            // block hands it to its parent, moved from the block's own origin to the parent's.
+            if !frames[top].escaped_floats.is_empty() {
+                let escaped = std.mem.take(mut frames[top].escaped_floats)
+                if !frames[top].children_boxes.is_empty() {
+                    let li = frames[top].children_boxes.len() - 1u64
+                    let ox = frames[top].children_boxes[li].rect.x
+                    let oy = frames[top].children_boxes[li].rect.y
+                    for ei in 0..escaped.len() {
+                        let ef = escaped[ei]
+                        frames[top].active_floats.push(FloatExclusion {
+                            side: ef.side
+                            rect: Rect { x: ef.rect.x + ox, y: ef.rect.y + oy, w: ef.rect.w, h: ef.rect.h }
+                        })
+                    }
+                }
+            }
         }
 
         let pushed_subframe = false
@@ -6214,6 +6251,13 @@ priv fn layout_block_push_into(
             if frame.setup.establishes_bfc && frame.active_floats.len() > frame.owned_float_start {
                 for fi in frame.owned_float_start..frame.active_floats.len() {
                     frame.cursor_y = std.f64.max(frame.cursor_y, frame.active_floats[fi].rect.y + frame.active_floats[fi].rect.h)
+                }
+            }
+
+            if !frame.setup.establishes_bfc && !frames.is_empty() {
+                let pi = frames.len() - 1u64
+                for fi in frame.owned_float_start..frame.active_floats.len() {
+                    frames[pi].escaped_floats.push(frame.active_floats[fi])
                 }
             }
 
