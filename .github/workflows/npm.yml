@@ -1,0 +1,109 @@
+name: Publish npm (Trusted Publishing)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'GitHub release tag to build and publish to npm'
+        required: true
+        default: 'v1.0.0'
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  BLOOD_VERSION: v0.0.25
+
+jobs:
+  publish-npm:
+    name: Build, Verify & Publish bloodpdf to npm
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.release_tag }}
+
+      - name: Setup Node.js (npm Trusted Publishing OIDC)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
+        run: |
+          npm install -g npm@latest
+          npm --version
+
+      - name: Install native & Wasm linker toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang gcc curl ca-certificates gnupg lsb-release binaryen
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+          CODENAME="$(lsb_release -cs)"
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lld-22
+          wasm-ld-22 --version
+          wasm-opt --version
+
+      - name: Install SHA-256 verified Blood toolchain
+        run: |
+          set -euo pipefail
+          VER="${BLOOD_VERSION#v}"
+          ARCHIVE="$RUNNER_TEMP/blood-${VER}-linux-x86_64.tar.gz"
+          EXPECTED="0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
+          curl -fsSL --proto '=https' --proto-redir '=https' --output "$ARCHIVE" \
+            "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/blood-${VER}-linux-x86_64.tar.gz"
+          ACTUAL="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "Blood archive checksum mismatch: got $ACTUAL expected $EXPECTED" >&2
+            exit 1
+          fi
+          mkdir -p "$HOME/.blood"
+          tar -xzf "$ARCHIVE" -C "$HOME/.blood"
+          rm -f "$ARCHIVE"
+          BLOOD_BIN="$(find "$HOME/.blood" -maxdepth 3 -type f -name blood -perm -u+x | head -n 1)"
+          test -n "$BLOOD_BIN"
+          dirname "$BLOOD_BIN" >> "$GITHUB_PATH"
+          "$BLOOD_BIN" --version
+
+      - name: Check, test, lint, and build release Wasm
+        run: |
+          blood check
+          blood test
+          blood lint
+          ./scripts/build.sh --release --wasm-only
+
+      - name: Verify 0 host imports, < 1,000,000 B raw size, and npm provenance metadata
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const wasmPath = "sdk/js/bloodpdf.wasm";
+            const bytes = fs.readFileSync(wasmPath);
+            if (bytes.byteLength >= 1_000_000) {
+              console.error(`FAIL: ${wasmPath} is ${bytes.byteLength} B (>= 1,000,000 B)`);
+              process.exit(1);
+            }
+            const mod = new WebAssembly.Module(bytes);
+            const imports = WebAssembly.Module.imports(mod);
+            if (imports.length !== 0) {
+              console.error("FAIL: non-zero Wasm host imports:", imports);
+              process.exit(1);
+            }
+            const pkg = JSON.parse(fs.readFileSync("sdk/js/package.json", "utf8"));
+            if (!pkg.repository || pkg.repository.url !== "https://github.com/ilyasakin/bloodpdf.git") {
+              console.error("FAIL: sdk/js/package.json repository.url mismatch:", pkg.repository);
+              process.exit(1);
+            }
+            console.log(`OK: ${wasmPath} (${bytes.byteLength} B, 0 imports, repository verified)`);
+          '
+
+      - name: Run JS/TS SDK test suite
+        run: node sdk/js/test.mjs
+
+      - name: Publish to npm via OIDC Trusted Publishing with Sigstore provenance
+        working-directory: sdk/js
+        run: npm publish --provenance --access public

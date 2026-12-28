@@ -122,6 +122,14 @@ priv fn img_ascii_lower_str(s: str) -> str {
 // ============================================================================
 
 pub fn decode_data_uri(id: u32, uri: str) -> DataUriPayload fails { PdfError } {
+    decode_data_uri_impl(id, uri, false)?
+}
+
+pub fn decode_data_uri_fast(id: u32, uri: str) -> DataUriPayload fails { PdfError } {
+    decode_data_uri_impl(id, uri, true)?
+}
+
+priv fn decode_data_uri_impl(id: u32, uri: str, allow_passthrough: bool) -> DataUriPayload fails { PdfError } {
     let trimmed = uri.trim()
     if trimmed.len() < 5 {
         fail PdfError { message: "invalid data URI: too short" }
@@ -146,16 +154,13 @@ pub fn decode_data_uri(id: u32, uri: str) -> DataUriPayload fails { PdfError } {
     let meta_raw = img_ascii_lower_str(trimmed[5..comma_idx])
     let payload_str = trimmed[comma_idx + 1..trimmed.len()]
 
-    // Parse MIME type and check for ;base64 parameter
     let is_base64 = false
     let mime = "text/plain"
     let parts = meta_raw.split(";")
     for pi in 0..parts.len() {
         let part = parts[pi].trim()
         if pi == 0 {
-            if part.len() > 0 {
-                mime = part
-            }
+            if part.len() > 0 { mime = part }
         } else if part == "base64" {
             is_base64 = true
         }
@@ -168,42 +173,56 @@ pub fn decode_data_uri(id: u32, uri: str) -> DataUriPayload fails { PdfError } {
     }
 
     if mime == "image/png" {
-        let img = decode_png(id, raw_bytes.view_of())?
-        return DataUriPayload.Image { image: img }
+        return DataUriPayload.Image { image: decode_png_impl(id, raw_bytes.view_of(), allow_passthrough)? }
     }
     if mime == "image/jpeg" || mime == "image/jpg" {
-        let img = decode_jpeg(id, raw_bytes.view_of())?
-        return DataUriPayload.Image { image: img }
+        return DataUriPayload.Image { image: decode_jpeg(id, raw_bytes.view_of())? }
+    }
+    if mime == "image/bmp" || mime == "image/x-ms-bmp" {
+        return DataUriPayload.Image { image: decode_bmp(id, raw_bytes.view_of())? }
+    }
+    if mime == "image/gif" {
+        return DataUriPayload.Image { image: decode_gif(id, raw_bytes.view_of())? }
     }
     if mime == "image/svg+xml" || mime == "image/svg" {
-        let svg_text = std.text.from_utf8_lossy(raw_bytes.view_of())
-        return DataUriPayload.Svg { source: svg_text }
+        return DataUriPayload.Svg { source: std.text.from_utf8_lossy(raw_bytes.view_of()) }
     }
-    if mime == "font/ttf"
-        || mime == "font/truetype"
-        || mime == "font/sfnt"
-        || mime == "font/opentype"
-        || mime == "application/x-font-ttf"
-        || mime == "application/x-font-truetype"
-        || mime == "application/font-sfnt"
-        || mime == "application/octet-stream"
+    if mime == "font/ttf" || mime == "font/truetype" || mime == "font/sfnt" || mime == "font/opentype"
+        || mime == "application/x-font-ttf" || mime == "application/x-font-truetype"
+        || mime == "application/font-sfnt" || mime == "application/octet-stream"
     {
         return DataUriPayload.Font { bytes: raw_bytes }
     }
 
     // Fallback magic-byte sniffing if MIME was omitted or generic
-    if raw_bytes.len() >= 8
-        && raw_bytes[0] == 137 && raw_bytes[1] == 80 && raw_bytes[2] == 78 && raw_bytes[3] == 71
-    {
-        let img = decode_png(id, raw_bytes.view_of())?
-        return DataUriPayload.Image { image: img }
-    }
-    if raw_bytes.len() >= 3 && raw_bytes[0] == 0xFF && raw_bytes[1] == 0xD8 {
-        let img = decode_jpeg(id, raw_bytes.view_of())?
-        return DataUriPayload.Image { image: img }
+    if img_sniff_is_raster(raw_bytes.view_of()) {
+        return DataUriPayload.Image { image: decode_image_bytes(id, raw_bytes.view_of(), allow_passthrough)? }
     }
 
     DataUriPayload.Raw { mime, bytes: raw_bytes }
+}
+
+priv fn img_sniff_is_raster(b: [u8]) -> bool {
+    (b.len() >= 8 && b[0] == 137 && b[1] == 80 && b[2] == 78 && b[3] == 71)
+        || (b.len() >= 3 && b[0] == 0xFF && b[1] == 0xD8)
+        || (b.len() >= 54 && b[0] == 66 && b[1] == 77)
+        || (b.len() >= 14 && b[0] == 71 && b[1] == 73 && b[2] == 70 && b[3] == 56)
+}
+
+pub fn decode_image_bytes(id: u32, bytes: [u8], allow_passthrough: bool) -> DecodedImage fails { PdfError } {
+    if bytes.len() >= 8 && bytes[0] == 137 && bytes[1] == 80 && bytes[2] == 78 && bytes[3] == 71 {
+        return decode_png_impl(id, bytes, allow_passthrough)?
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        return decode_jpeg(id, bytes)?
+    }
+    if bytes.len() >= 54 && bytes[0] == 66 && bytes[1] == 77 {
+        return decode_bmp(id, bytes)?
+    }
+    if bytes.len() >= 14 && bytes[0] == 71 && bytes[1] == 73 && bytes[2] == 70 && bytes[3] == 56 {
+        return decode_gif(id, bytes)?
+    }
+    fail PdfError { message: "unsupported image format" }
 }
 
 pub fn decode_image_data_uri(id: u32, uri: str) -> DecodedImage fails { PdfError } {
@@ -521,6 +540,14 @@ priv fn img_build_gama_to_srgb_lut(gama_val: u32) -> Vec<u8> {
 }
 
 pub fn decode_png(id: u32, bytes: [u8]) -> DecodedImage fails { PdfError } {
+    decode_png_impl(id, bytes, false)?
+}
+
+pub fn decode_png_fast(id: u32, bytes: [u8]) -> DecodedImage fails { PdfError } {
+    decode_png_impl(id, bytes, true)?
+}
+
+priv fn decode_png_impl(id: u32, bytes: [u8], allow_passthrough: bool) -> DecodedImage fails { PdfError } {
     if bytes.len() < 33 {
         fail PdfError { message: "PNG data too short" }
     }
@@ -620,6 +647,36 @@ pub fn decode_png(id: u32, bytes: [u8]) -> DecodedImage fails { PdfError } {
     }
 
     let idat_vec = idat.into_vec()
+    let need_gama = gama_val >= 1000 && gama_val <= 1000000 && !has_srgb && !has_iccp
+    // Zero-inflate / zero-deflate PDF /Predictor 15 raw IDAT pass-through for non-interlaced
+    // RGB (2, 8-bit), Grayscale (0, 1/2/4/8-bit), and Indexed (3, 1/2/4/8-bit) PNGs without tRNS/gAMA!
+    if allow_passthrough && interlace == 0 && trns.is_empty() && !need_gama
+        && idat_vec.len() >= 6
+        && (idat_vec[0] & 0x0Fu8) == 8u8 && (idat_vec[0] >> 4) <= 7u8
+        && (((idat_vec[0].to_u16() << 8) | idat_vec[1].to_u16()) % 31u16) == 0u16
+    {
+        let ok_rgb = color_type == 2 && bit_depth == 8
+        let ok_gray = color_type == 0 && bit_depth <= 8
+        let ok_idx = color_type == 3 && bit_depth <= 8 && palette.len() >= 3 && palette.len() <= 768 && (palette.len() % 3) == 0
+        if ok_rgb || ok_gray || ok_idx {
+            return DecodedImage {
+                id
+                format: ImageFormat.Png
+                width
+                height
+                bits_per_component: bit_depth
+                color_space: if ok_rgb { ImageColorSpace.DeviceRGB } else { ImageColorSpace.DeviceGray }
+                data: move idat_vec
+                alpha: []
+                data_is_flate: true
+                alpha_is_flate: false
+                png_predictor: 15u8
+                png_colors: if ok_rgb { 3u8 } else { 1u8 }
+                palette: if ok_idx { move palette } else { [] }
+            }
+        }
+    }
+
     let raw = zlib_decompress(idat_vec.view_of())?
     let channels = png_channels(color_type)?
     let bits_per_pixel = channels * bit_depth.to_u64()
@@ -913,4 +970,449 @@ pub fn decode_jpeg(id: u32, bytes: [u8]) -> DecodedImage fails { PdfError } {
     }
 
     fail PdfError { message: "JPEG missing SOF frame header" }
+}
+
+// ============================================================================
+// Compact Pure-Blood BMP Decoder (24/32-bit uncompressed, top-down/bottom-up)
+// ============================================================================
+
+priv fn img_u16_le(b: [u8], off: u64) -> u16 {
+    b[off].to_u16() | (b[off + 1].to_u16() << 8)
+}
+
+priv fn img_u32_le(b: [u8], off: u64) -> u32 {
+    b[off].to_u32() | (b[off + 1].to_u32() << 8) | (b[off + 2].to_u32() << 16) | (b[off + 3].to_u32() << 24)
+}
+
+pub fn decode_bmp(id: u32, bytes: [u8]) -> DecodedImage fails { PdfError } {
+    if bytes.len() < 54 || bytes[0] != 66 || bytes[1] != 77 {
+        fail PdfError { message: "invalid BMP header" }
+    }
+    let data_off = img_u32_le(bytes, 10).to_u64()
+    let dib_size = img_u32_le(bytes, 14)
+    let w_raw = img_u32_le(bytes, 18)
+    let h_raw = img_u32_le(bytes, 22)
+    let bpp = img_u16_le(bytes, 28)
+    let comp = img_u32_le(bytes, 30)
+    if dib_size < 40 || (bpp != 24 && bpp != 32) || (comp != 0 && !(comp == 3 && bpp == 32)) {
+        fail PdfError { message: "unsupported BMP format" }
+    }
+    let top_down = (h_raw & 0x80000000u32) != 0
+    let width = w_raw
+    let height: u32 = if top_down { (h_raw ^ 0xFFFFFFFFu32) + 1u32 } else { h_raw }
+    if width == 0 || height == 0 || width > IMG_MAX_DIM || height > IMG_MAX_DIM
+        || width.to_u64() * height.to_u64() > IMG_MAX_PIXELS
+    {
+        fail PdfError { message: "invalid BMP dimensions" }
+    }
+    let w64 = width.to_u64()
+    let h64 = height.to_u64()
+    let ch = (bpp / 8).to_u64()
+    let stride = ((w64 * ch + 3) / 4) * 4
+    if data_off + stride * h64 > bytes.len() {
+        fail PdfError { message: "BMP pixel data truncated" }
+    }
+    let rgb = Vec.filled<u8>(w64 * h64 * 3, 0)
+    let alpha: Vec<u8> = if bpp == 32 { Vec.filled<u8>(w64 * h64, 255) } else { [] }
+    let has_trans = false
+    for y in 0..h64 {
+        let src_row = if top_down { y } else { h64 - 1 - y }
+        let ro = data_off + src_row * stride
+        for x in 0..w64 {
+            let so = ro + x * ch
+            let p = y * w64 + x
+            rgb[p * 3] = bytes[so + 2]
+            rgb[p * 3 + 1] = bytes[so + 1]
+            rgb[p * 3 + 2] = bytes[so]
+            if bpp == 32 {
+                let a = bytes[so + 3]
+                alpha[p] = a
+                if a != 255 { has_trans = true }
+            }
+        }
+    }
+    DecodedImage {
+        id
+        format: ImageFormat.Png
+        width
+        height
+        bits_per_component: 8
+        color_space: ImageColorSpace.DeviceRGB
+        data: rgb
+        alpha: if has_trans { alpha } else { [] }
+    }
+}
+
+// ============================================================================
+// Compact Pure-Blood Static GIF Decoder (GIF87a/89a + LZW + Transparency)
+// ============================================================================
+
+pub fn decode_gif(id: u32, bytes: [u8]) -> DecodedImage fails { PdfError } {
+    if bytes.len() < 14 || bytes[0] != 71 || bytes[1] != 73 || bytes[2] != 70 || bytes[3] != 56 {
+        fail PdfError { message: "invalid GIF header" }
+    }
+    let packed = bytes[10]
+    let pos: u64 = 13
+    let gct_off: u64 = 0
+    let gct_sz: u64 = 0
+    if (packed & 0x80u8) != 0 {
+        gct_sz = (1u64 << ((packed & 7u8).to_u64() + 1)) * 3
+        if pos + gct_sz > bytes.len() { fail PdfError { message: "truncated GIF global palette" } }
+        gct_off = pos
+        pos += gct_sz
+    }
+
+    let has_trans = false
+    let trans_idx: u8 = 0
+    while pos < bytes.len() {
+        let blk = bytes[pos]
+        pos += 1
+        if blk == 0x3B { break } // Trailer
+        if blk == 0x21 { // Extension
+            if pos >= bytes.len() { break }
+            let ext = bytes[pos]; pos += 1
+            if ext == 0xF9 && pos + 5 <= bytes.len() && bytes[pos] >= 4 {
+                has_trans = (bytes[pos + 1] & 1u8) != 0
+                trans_idx = bytes[pos + 4]
+            }
+            while pos < bytes.len() {
+                let sz = bytes[pos].to_u64(); pos += 1
+                if sz == 0 { break }
+                pos += sz
+            }
+            continue
+        }
+        if blk != 0x2C { continue } // Wait for Image Descriptor
+        if pos + 9 > bytes.len() { fail PdfError { message: "truncated GIF image descriptor" } }
+        let width = img_u16_le(bytes, pos + 4).to_u32()
+        let height = img_u16_le(bytes, pos + 6).to_u32()
+        let ip = bytes[pos + 8]
+        pos += 9
+        if width == 0 || height == 0 || width > IMG_MAX_DIM || height > IMG_MAX_DIM
+            || width.to_u64() * height.to_u64() > IMG_MAX_PIXELS
+        {
+            fail PdfError { message: "invalid GIF dimensions" }
+        }
+        let ct_off = gct_off
+        let ct_sz = gct_sz
+        if (ip & 0x80u8) != 0 {
+            ct_sz = (1u64 << ((ip & 7u8).to_u64() + 1)) * 3
+            if pos + ct_sz > bytes.len() { fail PdfError { message: "truncated GIF local palette" } }
+            ct_off = pos
+            pos += ct_sz
+        }
+        if ct_sz < 3 || pos >= bytes.len() { fail PdfError { message: "GIF missing color table or LZW data" } }
+        let min_cs = bytes[pos].to_u32(); pos += 1
+        if min_cs < 2 || min_cs > 8 { fail PdfError { message: "invalid GIF LZW code size" } }
+
+        // Gather LZW sub-blocks
+        let lzw = std.bytes.Bytes.new()
+        while pos < bytes.len() {
+            let sz = bytes[pos].to_u64(); pos += 1
+            if sz == 0 { break }
+            if pos + sz > bytes.len() { fail PdfError { message: "truncated GIF LZW sub-block" } }
+            lzw.push_bytes(bytes[pos..pos + sz])
+            pos += sz
+        }
+        let lzw_b = lzw.into_vec()
+        let w64 = width.to_u64()
+        let h64 = height.to_u64()
+        let total = w64 * h64
+        let idx_out = Vec.filled<u8>(total, 0)
+
+        // Compact 4096-entry GIF LZW decoder
+        let clear = 1u32 << min_cs
+        let eoi = clear + 1
+        let code_sz = min_cs + 1
+        let next_code = eoi + 1
+        let prefix = Vec.filled<u16>(4096, 0)
+        let suffix = Vec.filled<u8>(4096, 0)
+        let stack = Vec.filled<u8>(4096, 0)
+        for k in 0u64..clear.to_u64() { suffix[k] = k.to_u8() }
+
+        let bit_buf: u32 = 0
+        let bit_cnt: u32 = 0
+        let lpos: u64 = 0
+        let out_p: u64 = 0
+        let prev_code: u32 = 0xFFFFu32
+        let first_ch: u8 = 0
+
+        while out_p < total {
+            while bit_cnt < code_sz && lpos < lzw_b.len() {
+                bit_buf = bit_buf | (lzw_b[lpos].to_u32() << bit_cnt)
+                bit_cnt += 8
+                lpos += 1
+            }
+            if bit_cnt < code_sz { break }
+            let code = bit_buf & ((1u32 << code_sz) - 1u32)
+            bit_buf = bit_buf >> code_sz
+            bit_cnt -= code_sz
+
+            if code == clear {
+                code_sz = min_cs + 1
+                next_code = eoi + 1
+                prev_code = 0xFFFFu32
+                continue
+            }
+            if code == eoi { break }
+
+            let sp: u64 = 0
+            let cur = code
+            if cur >= next_code {
+                if cur != next_code || prev_code == 0xFFFFu32 { break }
+                stack[sp] = first_ch; sp += 1
+                cur = prev_code
+            }
+            while cur >= clear && sp < 4095 {
+                stack[sp] = suffix[cur.to_u64()]; sp += 1
+                cur = prefix[cur.to_u64()].to_u32()
+            }
+            first_ch = suffix[cur.to_u64()]
+            stack[sp] = first_ch; sp += 1
+            while sp > 0 && out_p < total {
+                sp -= 1
+                idx_out[out_p] = stack[sp]
+                out_p += 1
+            }
+            if prev_code != 0xFFFFu32 && next_code < 4096 {
+                prefix[next_code.to_u64()] = prev_code.to_u16()
+                suffix[next_code.to_u64()] = first_ch
+                next_code += 1
+                if next_code == (1u32 << code_sz) && code_sz < 12 { code_sz += 1 }
+            }
+            prev_code = code
+        }
+
+        let interlaced = (ip & 0x40u8) != 0
+        let rgb = Vec.filled<u8>(total * 3, 0)
+        let alpha: Vec<u8> = if has_trans { Vec.filled<u8>(total, 255) } else { [] }
+        let any_trans = false
+        let src_y: u64 = 0
+        let passes: u64 = if interlaced { 4 } else { 1 }
+        let p_starts: [u64; 4] = [0, 4, 2, 1]
+        let p_steps: [u64; 4] = [8, 8, 4, 2]
+        for pass in 0..passes {
+            let dy = if interlaced { p_starts[pass] } else { 0 }
+            let step = if interlaced { p_steps[pass] } else { 1 }
+            while dy < h64 && src_y < h64 {
+                for x in 0..w64 {
+                    let ci = idx_out[src_y * w64 + x]
+                    let dst = dy * w64 + x
+                    let po = ct_off + ci.to_u64() * 3
+                    if po + 2 < ct_off + ct_sz {
+                        rgb[dst * 3] = bytes[po]
+                        rgb[dst * 3 + 1] = bytes[po + 1]
+                        rgb[dst * 3 + 2] = bytes[po + 2]
+                    }
+                    if has_trans && ci == trans_idx {
+                        alpha[dst] = 0
+                        any_trans = true
+                    }
+                }
+                dy += step
+                src_y += 1
+            }
+        }
+        return DecodedImage {
+            id
+            format: ImageFormat.Png
+            width
+            height
+            bits_per_component: 8
+            color_space: ImageColorSpace.DeviceRGB
+            data: rgb
+            alpha: if any_trans { alpha } else { [] }
+        }
+    }
+    fail PdfError { message: "GIF contains no image frame" }
+}
+
+// ============================================================================
+// Persistent Bounded Engine ImageCache (Zero New Map Monomorphizations!)
+// ============================================================================
+
+@overflow(wrap)
+priv fn img_fnv1a_bytes(b: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037u64
+    for i in 0..b.len() {
+        h = (h ^ b[i].to_u64()) * 1099511628211u64
+    }
+    h
+}
+
+@overflow(wrap)
+priv fn img_fnv1a_str(s: str) -> u64 {
+    let h: u64 = 14695981039346656037u64
+    for i in 0..s.len() {
+        h = (h ^ s.byte(i).to_u64()) * 1099511628211u64
+    }
+    h
+}
+
+priv fn img_clone_with_id(src: DecodedImage, id: u32) -> DecodedImage {
+    DecodedImage {
+        id
+        format: src.format
+        width: src.width
+        height: src.height
+        bits_per_component: src.bits_per_component
+        color_space: src.color_space
+        data: src.data.clone()
+        alpha: src.alpha.clone()
+        invert_cmyk: src.invert_cmyk
+        data_is_flate: src.data_is_flate
+        alpha_is_flate: src.alpha_is_flate
+        png_predictor: src.png_predictor
+        png_colors: src.png_colors
+        palette: src.palette.clone()
+    }
+}
+
+priv fn img_preencode_for_cache(mut img: DecodedImage) {
+    if img.format == ImageFormat.Jpeg {
+        return
+    }
+    if !img.data_is_flate {
+        img.data = zlib_compress_fast(img.data.view_of())
+        img.data_is_flate = true
+    }
+    if !img.alpha.is_empty() && !img.alpha_is_flate {
+        img.alpha = zlib_compress_fast(img.alpha.view_of())
+        img.alpha_is_flate = true
+    }
+}
+
+pub fn ImageCache.new() -> ImageCache {
+    ImageCache {
+        named: []
+        cached: []
+        cached_bytes: 0u64
+        max_entries: 32u64
+        max_bytes: 4194304u64 // 4 MiB bounded cache
+    }
+}
+
+pub fn ImageCache.clear_named(mut c: ImageCache) {
+    c.named = []
+}
+
+pub fn ImageCache.clear_all(mut c: ImageCache) {
+    c.named = []
+    c.cached = []
+    c.cached_bytes = 0u64
+}
+
+pub fn ImageCache.named_count(c: ImageCache) -> u64 {
+    c.named.len()
+}
+
+pub fn ImageCache.cached_count(c: ImageCache) -> u64 {
+    c.cached.len()
+}
+
+pub fn ImageCache.register_named(mut c: ImageCache, name: str, move bytes: Vec<u8>) -> i32 {
+    let trimmed = name.trim()
+    if trimmed.is_empty() || bytes.is_empty() {
+        return -1
+    }
+    let bv = bytes.view_of()
+    let img = try {
+        decode_image_bytes(0, bv, true)?
+    } catch {
+        PdfError { .. } => return -1
+    }
+    img_preencode_for_cache(mut img)
+    let h = img_fnv1a_bytes(bv)
+    let rl = bytes.len()
+    for i in 0..c.named.len() {
+        if c.named[i].name == trimmed {
+            c.named[i] = NamedImageEntry { name: trimmed.clone(), hash: h, raw_len: rl, image: move img }
+            return c.named.len().to_i32()
+        }
+    }
+    c.named.push(NamedImageEntry { name: trimmed.clone(), hash: h, raw_len: rl, image: move img })
+    c.named.len().to_i32()
+}
+
+pub fn ImageCache.lookup_named(c: ImageCache, src: str, id: u32) -> Option<DecodedImage> {
+    let t = src.trim()
+    let has_pfx = t.starts_with("bloodpdf://")
+    let key: view str = if has_pfx { t[11..t.len()] } else { t[0..t.len()] }
+    for i in 0..c.named.len() {
+        if c.named[i].name == key {
+            return .Some(img_clone_with_id(c.named[i].image, id))
+        }
+    }
+    .None
+}
+
+priv fn img_cache_lookup_hash(c: ImageCache, h: u64, raw_len: u64, id: u32) -> Option<DecodedImage> {
+    for i in 0..c.cached.len() {
+        if c.cached[i].hash == h && c.cached[i].raw_len == raw_len {
+            return .Some(img_clone_with_id(c.cached[i].image, id))
+        }
+    }
+    for i in 0..c.named.len() {
+        if c.named[i].hash == h && c.named[i].raw_len == raw_len {
+            return .Some(img_clone_with_id(c.named[i].image, id))
+        }
+    }
+    .None
+}
+
+priv fn img_cache_store(mut c: ImageCache, h: u64, raw_len: u64, move img: DecodedImage) {
+    let cost = img.data.len() + img.alpha.len() + img.palette.len()
+    if cost > c.max_bytes { return }
+    for i in 0..c.cached.len() {
+        if c.cached[i].hash == h && c.cached[i].raw_len == raw_len { return }
+    }
+    // FIFO eviction keeping memory strictly bounded
+    let drop_n: u64 = 0
+    while drop_n < c.cached.len()
+        && ((c.cached.len() - drop_n) >= c.max_entries || (c.cached_bytes + cost) > c.max_bytes)
+    {
+        c.cached_bytes -= c.cached[drop_n].byte_cost
+        drop_n += 1
+    }
+    if drop_n > 0 {
+        let kept: Vec<CachedImageEntry> = Vec.with_capacity<CachedImageEntry>(c.cached.len() - drop_n + 1)
+        for i in drop_n..c.cached.len() {
+            kept.push(CachedImageEntry {
+                hash: c.cached[i].hash
+                raw_len: c.cached[i].raw_len
+                byte_cost: c.cached[i].byte_cost
+                image: img_clone_with_id(c.cached[i].image, 0)
+            })
+        }
+        c.cached = move kept
+    }
+    c.cached_bytes += cost
+    c.cached.push(CachedImageEntry { hash: h, raw_len, byte_cost: cost, image: move img })
+}
+
+pub fn ImageCache.resolve_src(mut c: ImageCache, assigned_id: u32, src: str) -> Option<DataUriPayload> fails { PdfError } {
+    if c.lookup_named(src, assigned_id) is .Some(img) {
+        return .Some(DataUriPayload.Image { image: img })
+    }
+    let trimmed = src.trim()
+    if trimmed.len() < 5 { return .None }
+    if img_ascii_lower_str(trimmed[0..5]) != "data:" { return .None }
+
+    let uri_h = img_fnv1a_str(trimmed)
+    let uri_len = trimmed.len()
+    if img_cache_lookup_hash(c, uri_h, uri_len, assigned_id) is .Some(hit) {
+        return .Some(DataUriPayload.Image { image: hit })
+    }
+
+    let payload = decode_data_uri_fast(assigned_id, trimmed)?
+    match move payload {
+        DataUriPayload.Image { image } => {
+            let img = image
+            img_preencode_for_cache(mut img)
+            let cached_copy = img_clone_with_id(img, 0)
+            img_cache_store(mut c, uri_h, uri_len, move cached_copy)
+            .Some(DataUriPayload.Image { image: img })
+        }
+        other => .Some(other)
+    }
 }

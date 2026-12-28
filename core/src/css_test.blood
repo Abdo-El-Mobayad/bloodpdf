@@ -329,10 +329,11 @@ test "css3 at-page margin boxes font-face and grid flex shorthands" {
 }
 
 test "css3 nested var fallbacks cycle guard and shorthands" {
-    let props: Map<str, str> = Map.new()
-    props.insert("--primary", "var(--brand, #e11d48)")
-    props.insert("--cycle-a", "var(--cycle-b)")
-    props.insert("--cycle-b", "var(--cycle-a)")
+    let props: Vec<str> = [
+        "--primary", "var(--brand, #e11d48)",
+        "--cycle-a", "var(--cycle-b)",
+        "--cycle-b", "var(--cycle-a)",
+    ]
 
     assert resolve_var_refs("var(--primary)", props) == "#e11d48"
     assert resolve_var_refs("var(--missing, var(--also-missing, 10px))", props) == "10px"
@@ -690,13 +691,14 @@ test "css3 inheritance vs non inherited properties and explicit inherit" {
 }
 
 test "css3 custom properties inheritance nested fallbacks and cyclic termination" {
-    let props: Map<str, str> = Map.new()
-    props.insert("--x", "var(--y)")
-    props.insert("--y", "var(--z)")
-    props.insert("--z", "var(--x)")
-    props.insert("--self", "var(--self)")
-    props.insert("--chain", "var(--leaf)")
-    props.insert("--leaf", "#10b981")
+    let props: Vec<str> = [
+        "--x", "var(--y)",
+        "--y", "var(--z)",
+        "--z", "var(--x)",
+        "--self", "var(--self)",
+        "--chain", "var(--leaf)",
+        "--leaf", "#10b981",
+    ]
 
     assert resolve_var_refs("var(--chain)", props) == "#10b981"
     assert resolve_var_refs("var(--nope, var(--still-nope, #dc2626))", props) == "#dc2626"
@@ -1122,9 +1124,10 @@ test "css3 units ex ch lh rlh and math functions min max clamp" {
 }
 
 test "css3 var forward references uppercase VAR and visited-set cycle fallback" {
-    let props: Map<str, str> = Map.new()
-    props.insert("--a", "var(--b)")
-    props.insert("--b", "var(--a)")
+    let props: Vec<str> = [
+        "--a", "var(--b)",
+        "--b", "var(--a)",
+    ]
     assert resolve_var_refs("var(--a, #2563eb)", props) == "#2563eb"
     assert resolve_var_refs("var(--a)", props) == ""
 
@@ -1848,4 +1851,22 @@ test "css style session incremental tbody batching matches full compute_styles n
         }
     }
     assert checked_rows == 260u32
+}
+
+test "css logical properties resolve physically by direction ltr vs rtl" {
+    let html = """
+        <div id="ltr" style="padding-inline-start: 12pt; margin-inline-end: 6pt; border-inline-start: 3pt solid #c8102e;"></div>
+        <div id="rtl" dir="rtl" style="padding-inline-start: 12pt; margin-inline-end: 6pt; border-inline-start: 3pt solid #c8102e; margin-inline: 4pt 8pt;"></div>
+    """
+    let dom = parse_html(html)
+    let st = compute_styles(dom, parse_stylesheet(""), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let sl = st.style_of(css_find_id(dom, "ltr"))
+    assert css_test_approx(sl.padding_left.resolve(0.0), 12.0) && css_test_approx(sl.padding_right.resolve(0.0), 0.0)
+    assert css_test_approx(sl.margin_right.resolve(0.0), 6.0)
+    assert css_test_approx(sl.border_left.width, 3.0) && css_test_approx(sl.border_right.width, 0.0)
+
+    let sr = st.style_of(css_find_id(dom, "rtl"))
+    assert css_test_approx(sr.padding_right.resolve(0.0), 12.0) && css_test_approx(sr.padding_left.resolve(0.0), 0.0)
+    assert css_test_approx(sr.border_right.width, 3.0) && css_test_approx(sr.border_left.width, 0.0)
+    assert css_test_approx(sr.margin_right.resolve(0.0), 4.0) && css_test_approx(sr.margin_left.resolve(0.0), 8.0)
 }

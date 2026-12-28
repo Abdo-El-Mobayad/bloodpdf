@@ -113,6 +113,7 @@ priv fn render_dom_impl(
     move dom: DomTree,
     move options: RenderOptions,
     mut fonts: FontRegistry,
+    mut ext_images: ImageCache,
     register_option_fonts: bool,
 ) -> RenderResult {
     let warnings: Vec<str> = []
@@ -123,10 +124,11 @@ priv fn render_dom_impl(
     sheet.rules = []
     let meta = build_doc_meta(dom, options)
 
-    let layout_out = layout_document_with_pages(
+    let layout_out = layout_document_with_pages_and_cache(
         move dom,
         move styled,
         mut fonts,
+        mut ext_images,
         content_w,
         content_h,
         viewport_w,
@@ -250,6 +252,7 @@ priv fn sr_process_batch(
     base_elem_index: u32,
     mark: HtmlBatchMark,
     mut fonts: FontRegistry,
+    mut ext_images: ImageCache,
 ) -> () {
     if !r.active {
         let dom = r.parser.take_dom_for_batch()
@@ -269,10 +272,11 @@ priv fn sr_process_batch(
             before_styles: std.mem.replace(mut css.before_styles, Map.new<u32, u32>())
             after_styles: std.mem.replace(mut css.after_styles, Map.new<u32, u32>())
         }
-        let layout_out = layout_document_with_pages_streaming(
+        let layout_out = layout_document_with_pages_streaming_and_cache(
             move dom,
             move styled,
             mut fonts,
+            mut ext_images,
             content_w,
             content_h,
             viewport_w,
@@ -352,10 +356,11 @@ priv fn sr_process_batch(
     r.last_mark = mark
 }
 
-pub fn StreamingRenderer.push_html_chunk_with_fonts(
+pub fn StreamingRenderer.push_html_chunk_with_registries(
     mut r: StreamingRenderer,
     chunk: [u8],
     mut fonts: FontRegistry,
+    mut ext_images: ImageCache,
 ) -> () {
     if chunk.is_empty() || r.finish_stage != 0u8 {
         return
@@ -366,11 +371,20 @@ pub fn StreamingRenderer.push_html_chunk_with_fonts(
             HtmlFeedStep.NeedMore | HtmlFeedStep.Done => break
             HtmlFeedStep.BatchReady { container_id, batch_node_start, base_elem_index, is_table_rows, mark } => {
                 if is_table_rows {
-                    sr_process_batch(mut r, container_id, batch_node_start, base_elem_index, mark, mut fonts)
+                    sr_process_batch(mut r, container_id, batch_node_start, base_elem_index, mark, mut fonts, mut ext_images)
                 }
             }
         }
     }
+}
+
+pub fn StreamingRenderer.push_html_chunk_with_fonts(
+    mut r: StreamingRenderer,
+    chunk: [u8],
+    mut fonts: FontRegistry,
+) -> () {
+    let tmp_imgs = ImageCache.new()
+    r.push_html_chunk_with_registries(chunk, mut fonts, mut tmp_imgs)
 }
 
 pub fn StreamingRenderer.push_html_chunk(mut r: StreamingRenderer, chunk: [u8]) -> () {
@@ -380,7 +394,11 @@ pub fn StreamingRenderer.push_html_chunk(mut r: StreamingRenderer, chunk: [u8]) 
 }
 
 // Advances finalization in bounded <= 64 KiB output chunks. Returns `true` while more steps remain.
-pub fn StreamingRenderer.finish_step_with_fonts(mut r: StreamingRenderer, mut fonts: FontRegistry) -> bool {
+pub fn StreamingRenderer.finish_step_with_registries(
+    mut r: StreamingRenderer,
+    mut fonts: FontRegistry,
+    mut ext_images: ImageCache,
+) -> bool {
     if r.finish_stage >= 3u8 {
         return false
     }
@@ -391,7 +409,7 @@ pub fn StreamingRenderer.finish_step_with_fonts(mut r: StreamingRenderer, mut fo
                 HtmlFeedStep.NeedMore => break
                 HtmlFeedStep.BatchReady { container_id, batch_node_start, base_elem_index, is_table_rows, mark } => {
                     if is_table_rows {
-                        sr_process_batch(mut r, container_id, batch_node_start, base_elem_index, mark, mut fonts)
+                        sr_process_batch(mut r, container_id, batch_node_start, base_elem_index, mark, mut fonts, mut ext_images)
                     }
                 }
             }
@@ -399,7 +417,7 @@ pub fn StreamingRenderer.finish_step_with_fonts(mut r: StreamingRenderer, mut fo
         if !r.active {
             let dom = r.parser.finish_dom()
             let opts = std.mem.replace(mut r.options, RenderOptions.default())
-            let res = render_dom_impl(move dom, move opts, mut fonts, r.register_option_fonts)
+            let res = render_dom_impl(move dom, move opts, mut fonts, mut ext_images, r.register_option_fonts)
             r.fallback_bytes = move res.pdf_bytes
             r.fallback_page_count = res.page_count
             for w in move res.warnings {
@@ -474,6 +492,11 @@ pub fn StreamingRenderer.finish_step_with_fonts(mut r: StreamingRenderer, mut fo
     false
 }
 
+pub fn StreamingRenderer.finish_step_with_fonts(mut r: StreamingRenderer, mut fonts: FontRegistry) -> bool {
+    let tmp_imgs = ImageCache.new()
+    r.finish_step_with_registries(mut fonts, mut tmp_imgs)
+}
+
 pub fn StreamingRenderer.finish_step(mut r: StreamingRenderer) -> bool {
     let fonts = std.mem.replace(mut r.fonts, FontRegistry.new())
     let more = r.finish_step_with_fonts(mut fonts)
@@ -530,6 +553,7 @@ priv fn render_html_impl(
     move html: str,
     move options: RenderOptions,
     mut fonts: FontRegistry,
+    mut ext_images: ImageCache,
     register_option_fonts: bool,
 ) -> RenderResult {
     // Unified streaming pipeline: guarantees 100% bit-for-bit CLI === Wasm SHA-256
@@ -545,7 +569,7 @@ priv fn render_html_impl(
         }
         let sub: view str = html[pos..end]
         let chunk = std.bytes.of_str(sub)
-        r.push_html_chunk_with_fonts(chunk.view_of(), mut fonts)
+        r.push_html_chunk_with_registries(chunk.view_of(), mut fonts, mut ext_images)
         if r.output_len() > 0u64 {
             let c = r.take_output_chunk()
             out.push_bytes(c.view_of())
@@ -553,7 +577,7 @@ priv fn render_html_impl(
         pos = end
     }
     html = ""
-    while r.finish_step_with_fonts(mut fonts) {
+    while r.finish_step_with_registries(mut fonts, mut ext_images) {
         if r.output_len() > 0u64 {
             let c = r.take_output_chunk()
             out.push_bytes(c.view_of())
@@ -577,22 +601,34 @@ priv fn render_html_impl(
     }
 }
 
+pub fn render_html_to_pdf_with_registries(
+    move html: str,
+    move options: RenderOptions,
+    mut fonts: FontRegistry,
+    mut images: ImageCache,
+) -> RenderResult {
+    render_html_impl(move html, move options, mut fonts, mut images, false)
+}
+
 pub fn render_html_to_pdf_with_registry(
     move html: str,
     move options: RenderOptions,
     mut fonts: FontRegistry,
 ) -> RenderResult {
-    render_html_impl(move html, move options, mut fonts, false)
+    let tmp_imgs = ImageCache.new()
+    render_html_impl(move html, move options, mut fonts, mut tmp_imgs, false)
 }
 
 pub fn render_html_to_pdf_owned(move html: str, move options: RenderOptions) -> RenderResult {
     let fonts = FontRegistry.new()
-    render_html_impl(move html, move options, mut fonts, true)
+    let tmp_imgs = ImageCache.new()
+    render_html_impl(move html, move options, mut fonts, mut tmp_imgs, true)
 }
 
 pub fn render_html_to_pdf(html: str, options: RenderOptions) -> RenderResult {
     let fonts = FontRegistry.new()
-    render_html_impl(html.clone(), options.clone(), mut fonts, true)
+    let tmp_imgs = ImageCache.new()
+    render_html_impl(html.clone(), options.clone(), mut fonts, mut tmp_imgs, true)
 }
 
 pub fn render_html_to_pdf_default(html: str) -> RenderResult {

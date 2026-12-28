@@ -479,6 +479,7 @@ priv const HASH_MASK: u32 = 8191
 priv const WINDOW_SIZE: u64 = 32768
 priv const WINDOW_MASK: u64 = 32767
 priv const MAX_CHAIN: u32 = 16
+priv const FAST_CHAIN: u32 = 2
 priv const NO_POS_U16: u16 = 0xFFFFu16
 priv const DEFLATE_CHUNK_MAX: u64 = 64000
 
@@ -536,6 +537,7 @@ priv fn deflate_stored_into(src: [u8], mut out: Vec<u8>) -> () {
 priv fn deflate_block_u16(
     chunk: [u8],
     is_final: bool,
+    max_chain: u32,
     mut w: LsbBitWriter,
     mut scratch: DeflateScratch,
     mut out: Vec<u8>,
@@ -568,7 +570,8 @@ priv fn deflate_block_u16(
             let cur = cand
             let steps: u32 = 0
 
-            while cur != NO_POS_U16 && steps < MAX_CHAIN {
+            let good_len: u32 = if max_chain <= FAST_CHAIN { 32u32 } else { 128u32 }
+            while cur != NO_POS_U16 && steps < max_chain {
                 let cur_u64 = cur.to_u64()
                 if pos <= cur_u64 || pos - cur_u64 >= WINDOW_SIZE {
                     break
@@ -585,7 +588,7 @@ priv fn deflate_block_u16(
                     if mlen > best_len {
                         best_len = mlen
                         best_dist = (pos - cur_u64).to_u32()
-                        if best_len >= 128 || best_len == max_len {
+                        if best_len >= good_len || best_len == max_len {
                             break
                         }
                     }
@@ -603,13 +606,16 @@ priv fn deflate_block_u16(
             encode_length_buf(mut w, mut out, best_len)
             encode_distance_buf(mut w, mut out, best_dist)
             let adv = best_len.to_u64()
-            let k: u64 = 1
-            while k < adv && pos + k + 3 <= n {
-                let p = pos + k
-                let hk = lz_hash3(chunk[p], chunk[p + 1], chunk[p + 2])
-                scratch.prev[p & WINDOW_MASK] = scratch.head[hk]
-                scratch.head[hk] = p.to_u16()
-                k += 1
+            // Fast level-1 mode skips intermediate hash inserts on long matches (huge speedup on RGBA/SMask!)
+            if max_chain > FAST_CHAIN || adv <= 16u64 {
+                let k: u64 = 1
+                while k < adv && pos + k + 3 <= n {
+                    let p = pos + k
+                    let hk = lz_hash3(chunk[p], chunk[p + 1], chunk[p + 2])
+                    scratch.prev[p & WINDOW_MASK] = scratch.head[hk]
+                    scratch.head[hk] = p.to_u16()
+                    k += 1
+                }
             }
             pos += adv
         } else {
@@ -635,7 +641,7 @@ priv fn deflate_block_u16(
     }
 }
 
-priv fn deflate_raw_into(src: [u8], mut scratch: DeflateScratch, mut out: Vec<u8>) -> () {
+priv fn deflate_raw_into(src: [u8], max_chain: u32, mut scratch: DeflateScratch, mut out: Vec<u8>) -> () {
     let n = src.len()
     if n == 0 {
         // Minimal empty fixed-Huffman block: BFINAL=1, BTYPE=01, EOB(256)=0000000 -> 0x03, 0x00
@@ -653,7 +659,7 @@ priv fn deflate_raw_into(src: [u8], mut scratch: DeflateScratch, mut out: Vec<u8
     let base: u64 = 0
     while base < n {
         let end = if base + DEFLATE_CHUNK_MAX < n { base + DEFLATE_CHUNK_MAX } else { n }
-        deflate_block_u16(src[base..end], end >= n, mut w, mut scratch, mut out)
+        deflate_block_u16(src[base..end], end >= n, max_chain, mut w, mut scratch, mut out)
         base = end
     }
     lsb_flush_buf(mut w, mut out)
@@ -670,17 +676,17 @@ priv fn deflate_raw_into(src: [u8], mut scratch: DeflateScratch, mut out: Vec<u8
 pub fn deflate_raw(src: [u8]) -> Vec<u8> {
     let scratch = DeflateScratch.new()
     let out: Vec<u8> = Vec.with_capacity<u8>(src.len() / 2 + 32)
-    deflate_raw_into(src, mut scratch, mut out)
+    deflate_raw_into(src, MAX_CHAIN, mut scratch, mut out)
     out
 }
 
-pub fn zlib_compress_with_scratch(src: [u8], mut scratch: DeflateScratch) -> Vec<u8> {
+priv fn zlib_compress_chain_with_scratch(src: [u8], max_chain: u32, mut scratch: DeflateScratch) -> Vec<u8> {
     scratch.work.truncate(0u64)
-    // Zlib header: CMF = 0x78 (Deflate, 32K window), FLG = 0x9C (default level, valid FCHECK)
+    // Zlib header: CMF = 0x78 (Deflate, 32K window), FLG = 0x9C (default) or 0x01 (fastest, valid FCHECK)
     scratch.work.push(0x78u8)
-    scratch.work.push(0x9Cu8)
+    scratch.work.push(if max_chain <= FAST_CHAIN { 0x01u8 } else { 0x9Cu8 })
     let work_buf = std.mem.take(mut scratch.work)
-    deflate_raw_into(src, mut scratch, mut work_buf)
+    deflate_raw_into(src, max_chain, mut scratch, mut work_buf)
     let checksum = adler32(src)
     work_buf.push(((checksum >> 24) & 0xFF).to_u8())
     work_buf.push(((checksum >> 16) & 0xFF).to_u8())
@@ -693,6 +699,19 @@ pub fn zlib_compress_with_scratch(src: [u8], mut scratch: DeflateScratch) -> Vec
     }
     scratch.work = move work_buf
     out
+}
+
+pub fn zlib_compress_with_scratch(src: [u8], mut scratch: DeflateScratch) -> Vec<u8> {
+    zlib_compress_chain_with_scratch(src, MAX_CHAIN, mut scratch)
+}
+
+pub fn zlib_compress_fast_with_scratch(src: [u8], mut scratch: DeflateScratch) -> Vec<u8> {
+    zlib_compress_chain_with_scratch(src, FAST_CHAIN, mut scratch)
+}
+
+pub fn zlib_compress_fast(src: [u8]) -> Vec<u8> {
+    let scratch = DeflateScratch.new()
+    zlib_compress_chain_with_scratch(src, FAST_CHAIN, mut scratch)
 }
 
 @derive(Copy)
@@ -721,7 +740,7 @@ pub fn zlib_compress_open(src: [u8], mut scratch: DeflateScratch) -> (Vec<u8>, P
         let base: u64 = 0
         while base < n {
             let end = if base + DEFLATE_CHUNK_MAX < n { base + DEFLATE_CHUNK_MAX } else { n }
-            deflate_block_u16(src[base..end], false, mut w, mut scratch, mut work_buf)
+            deflate_block_u16(src[base..end], false, MAX_CHAIN, mut w, mut scratch, mut work_buf)
             base = end
         }
     } else if n > 0u64 {

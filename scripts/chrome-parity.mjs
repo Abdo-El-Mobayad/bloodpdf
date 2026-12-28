@@ -6,7 +6,7 @@
  * Zero external npm dependencies — uses only Node.js built-ins (native WebSocket,
  * fetch, zlib, child_process), local Headless Chrome via CDP, and `pdftoppm`.
  *
- * Corpus (4 groups, 30 cases):
+ * Corpus (4 groups, 31 cases):
  *   1. All 13 `web/presets.js` presets (invoice, report, showcase, catalog,
  *      telemetry, resume, spec, ticket, multilingual, stress50, stress100,
  *      rtl-arabic, world-scripts)
@@ -15,7 +15,7 @@
  *   3. The 3 rich QA reports (report-a-annual-all-elements, report-b-image-catalog,
  *      report-c-telemetry-lab) loaded from BLOODPDF_RICH_QA_DIR when present, with
  *      self-contained programmatic JPEG + RGBA PNG fallbacks for CI
- *   4. 10 targeted CSS 1:1 parity micro-tests embedded in this script
+ *   4. 11 targeted CSS & I18n 1:1 parity micro-tests embedded in this script
  *
  * Usage:
  *   node scripts/chrome-parity.mjs [options]
@@ -2077,6 +2077,197 @@ function buildMicroTests() {
   </div>
 </body></html>`,
     },
+
+    // 11. HarfBuzz + Blink I18n Edge Cases (Arabic/Persian/Urdu, Devanagari dev2, Thai, Hebrew, Blink RTL & Logical Props)
+    {
+      id: 'micro-i18n-edgecases',
+      group: 'micro',
+      name: 'HarfBuzz + Blink I18n Edge Cases (AR/FA/UR, Dev2, Thai, Hebrew, RTL Layout)',
+      html: `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>micro-i18n-edgecases</title><style>
+  @page { size: A4; margin: 11mm; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: "IBM Plex Sans", "Noto Sans Arabic", "Noto Sans Devanagari", "Noto Sans Thai", "Noto Sans Hebrew", sans-serif;
+    font-size: 8.5pt;
+    line-height: 1.38;
+    color: #0f172a;
+    margin: 0;
+  }
+  .hdr {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    border-bottom: 2px solid #0f172a;
+    padding-bottom: 4px;
+    margin-bottom: 8px;
+  }
+  .hdr h1 { margin: 0; font-size: 11.5pt; }
+  .hdr .tag { font-family: "IBM Plex Mono", monospace; font-size: 7.5pt; color: #be123c; font-weight: 700; }
+  .sec { margin-bottom: 8px; }
+  .sec h2 {
+    margin: 0 0 4px 0;
+    font-size: 8.5pt;
+    color: #1e293b;
+    background: #f1f5f9;
+    border-left: 3px solid #be123c;
+    padding: 2px 6px;
+  }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .box {
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    padding: 4px 7px;
+    background: #ffffff;
+  }
+  .lbl {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 6.8pt;
+    color: #64748b;
+    display: block;
+    margin-bottom: 1px;
+  }
+  .ar { font-family: "Noto Sans Arabic", "IBM Plex Sans", sans-serif; font-size: 9.5pt; line-height: 1.45; }
+  .ar-fb { font-family: "IBM Plex Sans", "Noto Sans Arabic", sans-serif; font-size: 9.5pt; line-height: 1.45; }
+  .dev { font-family: "Noto Sans Devanagari", "IBM Plex Sans", sans-serif; font-size: 9.5pt; line-height: 1.45; }
+  .dev-fb { font-family: "IBM Plex Sans", "Noto Sans Devanagari", sans-serif; font-size: 9.5pt; line-height: 1.45; }
+  .th { font-family: "Noto Sans Thai", "IBM Plex Sans", sans-serif; font-size: 9.5pt; line-height: 1.5; }
+  .he { font-family: "Noto Sans Hebrew", "IBM Plex Sans", sans-serif; font-size: 9.5pt; line-height: 1.45; }
+  .strip { padding: 2px 6px; margin-bottom: 3px; border: 1px solid #cbd5e1; background: #f8fafc; }
+  .rtl-flex {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    padding: 4px;
+    margin-bottom: 4px;
+  }
+  .fitem { background: #1e293b; color: #ffffff; padding: 3px 7px; border-radius: 3px; font-size: 7.8pt; font-weight: 700; }
+  .fitem.a { background: #be123c; }
+  .fitem.b { background: #1d4ed8; }
+  .rtl-grid {
+    display: grid;
+    grid-template-columns: 62px 1fr 1fr;
+    gap: 5px;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    padding: 4px;
+    margin-bottom: 4px;
+  }
+  .gcell { background: #e2e8f0; padding: 3px 6px; font-size: 7.8pt; border-radius: 2px; }
+  .rtl-tbl { width: 100%; border-collapse: collapse; font-size: 7.8pt; margin-bottom: 4px; }
+  .rtl-tbl th { background: #0f172a; color: #ffffff; padding: 3px 5px; border: 1px solid #0f172a; text-align: start; }
+  .rtl-tbl td { padding: 3px 5px; border: 1px solid #cbd5e1; }
+  .logical-demo {
+    background: #fef2f2;
+    border-top: 1px solid #cbd5e1;
+    border-bottom: 1px solid #cbd5e1;
+    border-inline-start: 4px solid #be123c;
+    border-inline-end: 2px dashed #1d4ed8;
+    padding-top: 3px;
+    padding-bottom: 3px;
+    padding-inline-start: 14px;
+    padding-inline-end: 5px;
+    margin-inline-start: 16px;
+    margin-inline-end: 4px;
+    font-size: 7.8pt;
+  }
+</style></head><body>
+  <div class="hdr">
+    <h1>HarfBuzz + Blink Real-World I18n Edge Cases</h1>
+    <span class="tag">AR/FA/UR • DEV2 • THAI • HEBREW • RTL LAYOUT</span>
+  </div>
+
+  <div class="sec">
+    <h2>1. Arabic / Persian / Urdu — Joining_Type, ZWNJ/ZWJ/Tatweel, GSUB/GPOS, UAX #9 W2/W7 &amp; N0</h2>
+    <div class="grid2">
+      <div class="box" dir="rtl">
+        <span class="lbl" dir="ltr">Primary Noto Arabic: Joining, ZWNJ (می‌خواهم / ل‌ا), ZWJ, Tatweel</span>
+        <div class="ar">بـبـب · ادذرزو · مـرحـبا · می‌خواهم · ل&#x200C;ا vs لا · ب&#x200D; &#x200D;ب&#x200D; &#x200D;ب</div>
+        <span class="lbl" dir="ltr">Persian &amp; Urdu Letters (پ چ ژ گ ک ی ے ه ہ) + Lam-Alef + Shadda Order</span>
+        <div class="ar">پژوهش، چگونگی، گفت&#x200C;وگو، کتاب&#x200C;های، ہمدردی، بچے · لا لأ لإ لآ بلا الله</div>
+        <div class="ar">تشكيل: الش&#x0651;&#x064E;مْسُ (S+F) · الش&#x064E;&#x0651;مْسُ (F+S) · الش&#x0650;&#x0651;د&#x0651;&#x064E;ةُ (K+S)</div>
+      </div>
+      <div class="box" dir="rtl">
+        <span class="lbl" dir="ltr">Fallback IBM→Noto (ZWNJ/ZWJ sticky) + UAX #9 W2/W7, N0 &amp; Mixed URL/Email</span>
+        <div class="ar-fb">فارسی: می‌خواهم (ل&#x200C;ا / ب&#x200D;) · (العربية [2026]) «اقتباس»</div>
+        <div class="ar-fb">تاريخ 2026-12-28 · مبلغ $1,250.50 · نسبة 100% · أرقام ١٢٣٤ ۱۲۳۴</div>
+        <div class="ar-fb">الموقع https://bloodpdf.dev/v1?a=1&amp;b=2 البريد dev@bloodpdf.dev</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="sec">
+    <h2>2. Devanagari (dev2) — Multi-Consonant i-Matra, Repha, Conjuncts, abvm/blwm/dist &amp; ZWJ/ZWNJ Halant</h2>
+    <div class="grid2">
+      <div class="box">
+        <span class="lbl">i-Matra Conjunct Reorder + Repha + Nukta/Rakar/Conjuncts</span>
+        <div class="dev">स्थिति · हिन्दी · प्रिंट · स्त्रि · निश्चित · दृष्टि</div>
+        <div class="dev">धर्म · सूर्य · कार्य · अर्पण · कार्तिक · पूर्णं · क़लम · राष्ट्र · द्वारा · विद्या</div>
+      </div>
+      <div class="box">
+        <span class="lbl">Primary vs Fallback (IBM→Deva) ZWJ / ZWNJ Halant &amp; Eyelash Ra</span>
+        <div class="dev">Primary: क्ष (lig) · क्&#x200D;ष (ZWJ half) · क्&#x200C;ष (ZWNJ halant) · र्&#x200D;य vs र्य</div>
+        <div class="dev-fb">Fallback: क्ष · क्&#x200D;ष · क्&#x200C;ष · स्थिति · प्रिंट · सूर्य</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="sec">
+    <h2>3. Thai (SARA AM + Tone/Above-Vowel GPOS) &amp; 4. Hebrew (Dagesh + Shin/Sin + Niqqud + BiDi R)</h2>
+    <div class="grid2">
+      <div class="box">
+        <span class="lbl">Thai: SARA AM (U+0E33) Decomp + Tone &amp; Above-Vowel mark/mkmk</span>
+        <div class="th">น้ำ · ทำ · คำ · ก่ำ · จำนำ · ต่ำ · ช้ำ · ผู้ใหญ่ · พื้นดิน · นี้ · พี่ · กิ๊บ · ปุ๋ย · ญิ๋ง</div>
+      </div>
+      <div class="box" dir="rtl">
+        <span class="lbl" dir="ltr">Hebrew: Dagesh + Shin/Sin Dot + Niqqud + BiDi R Number Rule (W2/W4/W5)</span>
+        <div class="he">שָׁלוֹם · בְּרֵאשִׁית · שְׂמֹאל · הַמֶּלֶךְ · תִּשְׁעָה · מִשְׁפָּט</div>
+        <div class="he">תאריך 2026-12-28 · מחיר ₪1,250.50 · (100%) [עברית]</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="sec">
+    <h2>5. Chromium / Blink Layout &amp; Metrics — Strut, Space Width, RTL Flex/Grid/Table &amp; Logical Properties</h2>
+    <div class="grid2">
+      <div class="box">
+        <span class="lbl">Primary vs Fallback Strut (line-height: normal vs 1.4) &amp; Space Width</span>
+        <div class="strip" style="font-family:'IBM Plex Sans','Noto Sans Arabic',sans-serif;font-size:9pt;line-height:normal;">LH normal (IBM→AR): Latin مرحبا بالعالم 2026</div>
+        <div class="strip" style="font-family:'Noto Sans Arabic','IBM Plex Sans',sans-serif;font-size:9pt;line-height:normal;">LH normal (AR→IBM): Latin مرحبا بالعالم 2026</div>
+        <div class="strip" style="font-family:'IBM Plex Sans','Noto Sans Arabic',sans-serif;font-size:9pt;line-height:1.4;">LH 1.4 (IBM→AR): A B C مرحبا بك يا صديقي</div>
+        <div class="strip" style="font-family:'IBM Plex Sans','Noto Sans Thai',sans-serif;font-size:9pt;line-height:normal;">LH normal (IBM→TH): Text น้ำ พื้นดิน ผู้ใหญ่</div>
+        <span class="lbl" style="margin-top:4px;">CSS Logical Properties (border/padding/margin-inline-start &amp; -end)</span>
+        <div dir="ltr" class="logical-demo">LTR logical: start=4px crimson left, pad-s=14px, margin-s=16px</div>
+        <div dir="rtl" class="logical-demo" style="margin-top:3px;">RTL logical: start=4px crimson right, pad-s=14px, margin-s=16px</div>
+      </div>
+      <div class="box">
+        <span class="lbl">dir="rtl" Flexbox, CSS Grid &amp; HTML Table</span>
+        <div class="rtl-flex" dir="rtl">
+          <div class="fitem a">1 أولاً</div>
+          <div class="fitem b">2 ثانياً</div>
+          <div class="fitem">3 ثالثاً</div>
+        </div>
+        <div class="rtl-grid" dir="rtl">
+          <div class="gcell" style="background:#dbeafe;">62px أ</div>
+          <div class="gcell">1fr ب</div>
+          <div class="gcell" style="background:#ffe4e6;">1fr ج</div>
+          <div class="gcell" style="grid-column:1 / 3;background:#dcfce7;">span 2 د</div>
+          <div class="gcell">هـ</div>
+        </div>
+        <table class="rtl-tbl" dir="rtl">
+          <thead><tr><th style="width:45%;">البند</th><th style="width:25%;">الكمية</th><th style="width:30%;">المبلغ</th></tr></thead>
+          <tbody>
+            <tr><td>خدمة معالجة الخطوط</td><td>2</td><td>$400.00</td></tr>
+            <tr><td colspan="2" style="background:#f1f5f9;font-weight:700;">الإجمالي (colspan=2)</td><td style="font-weight:700;">$400.00</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</body></html>`,
+    },
   ];
 }
 
@@ -2173,7 +2364,7 @@ async function buildCorpus() {
     });
   }
 
-  // Group 4: 10 targeted CSS 1:1 parity micro-tests
+  // Group 4: 11 targeted CSS & I18n 1:1 parity micro-tests
   for (const m of buildMicroTests()) {
     cases.push({
       ...m,

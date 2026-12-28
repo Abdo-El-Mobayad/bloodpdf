@@ -1155,9 +1155,26 @@ pub fn parse_length_value(raw: str, em_pt: f64, rem_pt: f64, vw_pt: f64, vh_pt: 
 // CSS Custom Properties (`var(--name, fallback)`)
 // ============================================================================
 
-priv fn css_resolve_var_lookup(name: str, custom_props: Map<str, str>) -> Option<str> {
-    if custom_props.get_view(name) is .Some(v) {
-        return .Some(v.to_owned())
+priv fn css_kv_set(mut kv: Vec<str>, move k: str, move v: str) {
+    let i: u64 = 0
+    while i + 1 < kv.len() {
+        if kv[i] == k {
+            kv[i + 1] = move v
+            return
+        }
+        i += 2
+    }
+    kv.push(move k)
+    kv.push(move v)
+}
+
+priv fn css_kv_get(kv: [str], name: str) -> Option<str> {
+    let i: u64 = 0
+    while i + 1 < kv.len() {
+        if kv[i] == name {
+            return .Some(kv[i + 1].clone())
+        }
+        i += 2
     }
     .None
 }
@@ -1183,150 +1200,75 @@ priv fn css_has_var_call(raw: str) -> bool {
     false
 }
 
-priv fn css_resolve_var_visited(raw: str, custom_props: Map<str, str>, visited: Vec<str>, depth: u32) -> Option<str> {
-    if depth >= 32 {
-        return .None
-    }
-    if !css_has_var_call(raw) {
-        return .Some(raw.clone())
-    }
-    let n = raw.len()
-    let out = std.bytes.Bytes.with_capacity(n)
-    let i: u64 = 0
-    while i < n {
-        if i + 4 <= n && std.text.eq_ignore_ascii_case(css_slice(raw, i, i + 4), "var(") {
-            let start = i + 4
-            let j = start
-            let paren: i32 = 1
-            let in_quote: u8 = 0
-            while j < n && paren > 0 {
-                let c = raw.byte(j)
-                if in_quote != 0 {
-                    if c == '\\' && j + 1 < n {
-                        j += 2
-                        continue
-                    }
-                    if c == in_quote {
-                        in_quote = 0
-                    }
-                    j += 1
-                    continue
-                }
-                if c == '"' || c == '\'' {
-                    in_quote = c
-                } else if c == '(' {
-                    paren += 1
-                } else if c == ')' {
-                    paren -= 1
-                    if paren == 0 {
-                        break
-                    }
-                }
-                j += 1
-            }
-            if paren == 0 {
-                let inner = css_slice(raw, start, j)
-                let comma_pos: Option<u64> = .None
-                let k: u64 = 0
-                let p2: i32 = 0
-                let q2: u8 = 0
-                while k < inner.len() {
-                    let c = inner.byte(k)
-                    if q2 != 0 {
-                        if c == '\\' && k + 1 < inner.len() {
-                            k += 2
-                            continue
-                        }
-                        if c == q2 { q2 = 0 }
-                        k += 1
-                        continue
-                    }
-                    if c == '"' || c == '\'' {
-                        q2 = c
-                    } else if c == '(' {
-                        p2 += 1
-                    } else if c == ')' && p2 > 0 {
-                        p2 -= 1
-                    } else if c == ',' && p2 == 0 {
-                        comma_pos = .Some(k)
-                        break
-                    }
-                    k += 1
-                }
-                let var_name = match comma_pos {
-                    .Some(cp) => css_slice(inner, 0, cp).trim()
-                    .None => inner.trim()
-                }
-                let fallback = match comma_pos {
-                    .Some(cp) => css_slice(inner, cp + 1, inner.len()).trim()
-                    .None => ""
-                }
-                // Cycle detection via visited set (CSS Custom Properties Level 1 §3)
-                if visited.contains(var_name.clone()) {
-                    if !fallback.is_empty() {
-                        if css_resolve_var_visited(fallback, custom_props, visited, depth + 1) is .Some(fb) {
-                            out.push_str(fb)
-                            i = j + 1
-                            continue
-                        }
-                    }
-                    return .None
-                }
-                let resolved_opt: Option<str> = if css_resolve_var_lookup(var_name, custom_props) is .Some(found) {
-                    let next_vis = visited.clone()
-                    next_vis.push(var_name.clone())
-                    css_resolve_var_visited(found, custom_props, next_vis, depth + 1)
-                } else {
-                    .None
-                }
-                if resolved_opt is .Some(val) {
-                    out.push_str(val)
-                } else if !fallback.is_empty() {
-                    if css_resolve_var_visited(fallback, custom_props, visited, depth + 1) is .Some(fb) {
-                        out.push_str(fb)
-                    } else {
-                        return .None
-                    }
-                } else {
-                    return .None
-                }
-                i = j + 1
-                continue
-            }
-        }
-        out.push_byte(raw.byte(i))
-        i += 1
-    }
-    .Some(std.text.from_utf8_lossy(out.view_of()))
+priv struct CssNodePropStore {
+    idx: Map<u32, u32>
+    starts: Vec<u32>
+    lens: Vec<u32>
+    kv: Vec<str>
 }
 
-pub fn resolve_var_refs(raw: str, custom_props: Map<str, str>) -> str {
-    let empty_vis: Vec<str> = []
-    match css_resolve_var_visited(raw, custom_props, empty_vis, 0) {
-        .Some(v) => v
-        .None => ""
+priv fn CssNodePropStore.new() -> CssNodePropStore {
+    CssNodePropStore { idx: Map.new(), starts: [], lens: [], kv: [] }
+}
+
+priv fn CssNodePropStore.set(mut st: CssNodePropStore, node_id: u32, pairs: [str]) {
+    let plen = pairs.len().to_u32()
+    if st.idx.lookup(node_id) is .Some(slot) {
+        let su = slot.to_u64()
+        if st.lens[su] == plen {
+            let base = st.starts[su].to_u64()
+            for i in 0..pairs.len() {
+                st.kv[base + i] = pairs[i].clone()
+            }
+            return
+        }
+        st.starts[su] = st.kv.len().to_u32()
+        st.lens[su] = plen
+        for i in 0..pairs.len() {
+            st.kv.push(pairs[i].clone())
+        }
+    } else {
+        let slot = st.starts.len().to_u32()
+        st.starts.push(st.kv.len().to_u32())
+        st.lens.push(plen)
+        for i in 0..pairs.len() {
+            st.kv.push(pairs[i].clone())
+        }
+        st.idx.insert(node_id, slot)
     }
+}
+
+priv fn CssNodePropStore.get_own(st: CssNodePropStore, node_id: u32, name: str) -> Option<str> {
+    if st.idx.lookup(node_id) is .Some(slot) {
+        let su = slot.to_u64()
+        let i = st.starts[su].to_u64()
+        let end = i + st.lens[su].to_u64()
+        while i + 1 < end {
+            if st.kv[i] == name {
+                return .Some(st.kv[i + 1].clone())
+            }
+            i += 2
+        }
+    }
+    .None
 }
 
 // Fast ancestor-chain var() resolution without cloning custom_props per DOM node
-priv fn css_lookup_var_in_chain(tree: DomTree, node_id: u32, node_props: Map<u32, Map<str, str>>, name: str) -> Option<str> {
-    if node_props.is_empty() {
+priv fn css_lookup_var_in_chain(nodes: [DomNode], node_id: u32, node_props: CssNodePropStore, name: str) -> Option<str> {
+    if node_props.starts.is_empty() {
         return .None
     }
     let cur = node_id
     while cur != DOM_NONE {
-        if node_props.get_view(cur) is .Some(m) {
-            if m.get_view(name) is .Some(v) {
-                let s = v.to_owned()
-                if s == "__css_invalid_var__" {
-                    return .None
-                }
-                return .Some(s)
+        if node_props.get_own(cur, name) is .Some(s) {
+            if s == "__css_invalid_var__" {
+                return .None
             }
+            return .Some(s)
         }
         let idx = cur.to_u64()
-        if idx < tree.nodes.len() {
-            cur = tree.nodes[idx].parent
+        if idx < nodes.len() {
+            cur = nodes[idx].parent
         } else {
             cur = DOM_NONE
         }
@@ -1334,11 +1276,12 @@ priv fn css_lookup_var_in_chain(tree: DomTree, node_id: u32, node_props: Map<u32
     .None
 }
 
-priv fn css_resolve_var_chain_visited(
+priv fn css_resolve_var_core(
     raw: str,
-    tree: DomTree,
+    flat_kv: [str],
+    nodes: [DomNode],
     node_id: u32,
-    node_props: Map<u32, Map<str, str>>,
+    node_props: CssNodePropStore,
     visited: Vec<str>,
     depth: u32,
 ) -> Option<str> {
@@ -1415,9 +1358,10 @@ priv fn css_resolve_var_chain_visited(
                     .Some(cp) => css_slice(inner, cp + 1, inner.len()).trim()
                     .None => ""
                 }
+                // Cycle detection via visited set (CSS Custom Properties Level 1 §3)
                 if visited.contains(var_name.clone()) {
                     if !fallback.is_empty() {
-                        if css_resolve_var_chain_visited(fallback, tree, node_id, node_props, visited, depth + 1) is .Some(fb) {
+                        if css_resolve_var_core(fallback, flat_kv, nodes, node_id, node_props, visited, depth + 1) is .Some(fb) {
                             out.push_str(fb)
                             i = j + 1
                             continue
@@ -1425,17 +1369,22 @@ priv fn css_resolve_var_chain_visited(
                     }
                     return .None
                 }
-                let resolved_opt: Option<str> = if css_lookup_var_in_chain(tree, node_id, node_props, var_name) is .Some(found) {
+                let found_opt: Option<str> = if node_id == DOM_NONE {
+                    css_kv_get(flat_kv, var_name)
+                } else {
+                    css_lookup_var_in_chain(nodes, node_id, node_props, var_name)
+                }
+                let resolved_opt: Option<str> = if found_opt is .Some(found) {
                     let next_vis = visited.clone()
                     next_vis.push(var_name.clone())
-                    css_resolve_var_chain_visited(found, tree, node_id, node_props, next_vis, depth + 1)
+                    css_resolve_var_core(found, flat_kv, nodes, node_id, node_props, next_vis, depth + 1)
                 } else {
                     .None
                 }
                 if resolved_opt is .Some(val) {
                     out.push_str(val)
                 } else if !fallback.is_empty() {
-                    if css_resolve_var_chain_visited(fallback, tree, node_id, node_props, visited, depth + 1) is .Some(fb) {
+                    if css_resolve_var_core(fallback, flat_kv, nodes, node_id, node_props, visited, depth + 1) is .Some(fb) {
                         out.push_str(fb)
                     } else {
                         return .None
@@ -1453,12 +1402,23 @@ priv fn css_resolve_var_chain_visited(
     .Some(std.text.from_utf8_lossy(out.view_of()))
 }
 
-priv fn css_resolve_var_chain_depth(raw: str, tree: DomTree, node_id: u32, node_props: Map<u32, Map<str, str>>, _depth: u32) -> str {
+pub fn resolve_var_refs(raw: str, custom_props: [str]) -> str {
+    let empty_vis: Vec<str> = []
+    let empty_nodes: Vec<DomNode> = []
+    let empty_store = CssNodePropStore.new()
+    match css_resolve_var_core(raw, custom_props, empty_nodes, DOM_NONE, empty_store, empty_vis, 0) {
+        .Some(v) => v
+        .None => ""
+    }
+}
+
+priv fn css_resolve_var_chain_depth(raw: str, tree: DomTree, node_id: u32, node_props: CssNodePropStore, _depth: u32) -> str {
     if !css_has_var_call(raw) {
         return raw.clone()
     }
     let empty_vis: Vec<str> = []
-    match css_resolve_var_chain_visited(raw, tree, node_id, node_props, empty_vis, 0) {
+    let empty_kv: Vec<str> = []
+    match css_resolve_var_core(raw, empty_kv, tree.nodes, node_id, node_props, empty_vis, 0) {
         .Some(v) => v
         .None => ""
     }
@@ -2201,7 +2161,7 @@ priv fn css_parse_margin_box(kind: MarginBoxKind, body: str) -> PageMarginBox {
     }
 }
 
-priv fn css_parse_page_rule(prelude: str, body: str, root_props: Map<str, str>) -> PageRule {
+priv fn css_parse_page_rule(prelude: str, body: str, root_props: [str]) -> PageRule {
     let trimmed_pre = prelude.trim()
     let pl = std.text.ascii_lower_str(trimmed_pre)
     let selector = if pl.contains(":first") { PageSelector.First }
@@ -2707,7 +2667,7 @@ priv fn css_parse_block_into(
                 let lid = css_get_or_register_layer(mut layer_map, mut next_layer, prelude)
                 css_parse_block_into(body, lid, vw_pt, vh_pt, depth + 1, mut rules, mut page_rules, mut font_faces, mut next_order, mut layer_map, mut next_layer)
             } else if at_name == "@page" {
-                let root_props = css_collect_root_custom_props(Stylesheet { rules: rules.clone(), page_rules: [], font_faces: [] })
+                let root_props = css_collect_root_custom_props(rules)
                 page_rules.push(css_parse_page_rule(prelude, body, root_props))
             } else if at_name == "@font-face" {
                 if css_parse_font_face(body) is .Some(ff) {
@@ -4860,7 +4820,52 @@ priv fn css_set_bdr_c(mut b: BorderSide, val: str, cur: Color) {
     if css_parse_color_with_current(val, cur) is .Some(c) { b.color = c }
 }
 
-priv fn css_apply_declaration(mut style: ComputedStyle, parent: ComputedStyle, prop: str, val: str, ctx: CssEvalCtx) {
+priv fn css_resolve_logical_prop(prop: str, is_rtl: bool) -> str {
+    match prop {
+        "margin-inline-start" => if is_rtl { "margin-right" } else { "margin-left" }
+        "margin-inline-end" => if is_rtl { "margin-left" } else { "margin-right" }
+        "margin-block-start" => "margin-top"
+        "margin-block-end" => "margin-bottom"
+        "padding-inline-start" => if is_rtl { "padding-right" } else { "padding-left" }
+        "padding-inline-end" => if is_rtl { "padding-left" } else { "padding-right" }
+        "padding-block-start" => "padding-top"
+        "padding-block-end" => "padding-bottom"
+        "border-inline-start" => if is_rtl { "border-right" } else { "border-left" }
+        "border-inline-end" => if is_rtl { "border-left" } else { "border-right" }
+        "border-inline-start-width" => if is_rtl { "border-right-width" } else { "border-left-width" }
+        "border-inline-end-width" => if is_rtl { "border-left-width" } else { "border-right-width" }
+        "border-inline-start-style" => if is_rtl { "border-right-style" } else { "border-left-style" }
+        "border-inline-end-style" => if is_rtl { "border-left-style" } else { "border-right-style" }
+        "border-inline-start-color" => if is_rtl { "border-right-color" } else { "border-left-color" }
+        "border-inline-end-color" => if is_rtl { "border-left-color" } else { "border-right-color" }
+        "border-block-start" => "border-top"
+        "border-block-end" => "border-bottom"
+        "border-block-start-width" => "border-top-width"
+        "border-block-end-width" => "border-bottom-width"
+        "border-block-start-style" => "border-top-style"
+        "border-block-end-style" => "border-bottom-style"
+        "border-block-start-color" => "border-top-color"
+        "border-block-end-color" => "border-bottom-color"
+        "inset-inline-start" => if is_rtl { "right" } else { "left" }
+        "inset-inline-end" => if is_rtl { "left" } else { "right" }
+        "inset-block-start" => "top"
+        "inset-block-end" => "bottom"
+        _ => prop.clone()
+    }
+}
+
+priv fn css_apply_2len_pair(mut first: Length, mut second: Length, val: str, ctx: CssEvalCtx) {
+    let toks = css_split_ws_tokens(val)
+    if toks.is_empty() { return }
+    if css_len(toks[0], ctx) is .Some(l0) {
+        first = l0
+        second = if toks.len() >= 2 { css_len(toks[1], ctx) ?? l0 } else { l0 }
+    }
+}
+
+priv fn css_apply_declaration(mut style: ComputedStyle, parent: ComputedStyle, raw_prop: str, val: str, ctx: CssEvalCtx) {
+    let is_rtl = style.direction == Direction.Rtl
+    let prop = css_resolve_logical_prop(raw_prop, is_rtl)
     let v_lower = std.text.ascii_lower_str(val.trim())
     // CSS-wide cascade keywords: inherit / initial / unset (CSS Cascading 3 §7.3)
     if v_lower == "inherit" || v_lower == "initial" || v_lower == "unset" {
@@ -4868,6 +4873,30 @@ priv fn css_apply_declaration(mut style: ComputedStyle, parent: ComputedStyle, p
         if is_inh || prop != "flex" || v_lower == "unset" {
             if css_copy_single_prop(mut style, parent, is_inh, prop) { return }
         }
+    }
+
+    if prop == "margin-inline" {
+        if is_rtl { css_apply_2len_pair(mut style.margin_right, mut style.margin_left, val, ctx) }
+        else { css_apply_2len_pair(mut style.margin_left, mut style.margin_right, val, ctx) }
+        return
+    } else if prop == "margin-block" {
+        css_apply_2len_pair(mut style.margin_top, mut style.margin_bottom, val, ctx)
+        return
+    } else if prop == "padding-inline" {
+        if is_rtl { css_apply_2len_pair(mut style.padding_right, mut style.padding_left, val, ctx) }
+        else { css_apply_2len_pair(mut style.padding_left, mut style.padding_right, val, ctx) }
+        return
+    } else if prop == "padding-block" {
+        css_apply_2len_pair(mut style.padding_top, mut style.padding_bottom, val, ctx)
+        return
+    } else if prop == "border-inline" {
+        let bs = css_bdr_short(val, style.color, ctx)
+        style.border_left = bs; style.border_right = bs
+        return
+    } else if prop == "border-block" {
+        let bs = css_bdr_short(val, style.color, ctx)
+        style.border_top = bs; style.border_bottom = bs
+        return
     }
 
     if prop == "display" {
@@ -5486,23 +5515,24 @@ priv struct CssCompiledRule {
 
 priv struct CssRuleIndex {
     rules: Vec<CssCompiledRule>
-    by_id: Map<str, Vec<u64>>
-    by_class: Map<str, Vec<u64>>
-    by_tag: Map<str, Vec<u64>>
-    universal: Vec<u64>
+    buckets: Vec<Vec<u32>>
+    by_id: Map<str, u32>
+    by_class: Map<str, u32>
+    by_tag: Map<str, u32>
+    universal: Vec<u32>
     need_elem_idx: bool
     need_elem_cnt: bool
     need_prev_elem: bool
     need_type_idx: bool
 }
 
-priv fn css_map_push_u64(mut m: Map<str, Vec<u64>>, move key: str, val: u64) {
-    if m.get_view(key) is .Some(existing) {
-        let list = existing.to_owned()
-        list.push(val)
-        m.insert(move key, list)
+priv fn css_bucket_push(mut m: Map<str, u32>, mut buckets: Vec<Vec<u32>>, move key: str, val: u32) {
+    if m.lookup(key) is .Some(bi) {
+        buckets[bi.to_u64()].push(val)
     } else {
-        m.insert(move key, [val])
+        let bi = buckets.len().to_u32()
+        buckets.push([val])
+        m.insert(move key, bi)
     }
 }
 
@@ -5554,10 +5584,11 @@ priv fn css_add_sheet_rules(
     sheet: Stylesheet,
     is_ua: bool,
     mut rules: Vec<CssCompiledRule>,
-    mut by_id: Map<str, Vec<u64>>,
-    mut by_class: Map<str, Vec<u64>>,
-    mut by_tag: Map<str, Vec<u64>>,
-    mut universal: Vec<u64>,
+    mut buckets: Vec<Vec<u32>>,
+    mut by_id: Map<str, u32>,
+    mut by_class: Map<str, u32>,
+    mut by_tag: Map<str, u32>,
+    mut universal: Vec<u32>,
     mut need_elem_idx: bool,
     mut need_elem_cnt: bool,
     mut need_prev_elem: bool,
@@ -5566,7 +5597,7 @@ priv fn css_add_sheet_rules(
     for r in sheet.rules {
         if css_parse_complex_selector(r.selector) is .Some(cs) {
             css_sel_scan_requirements(cs, mut need_elem_idx, mut need_elem_cnt, mut need_prev_elem, mut need_type)
-            let ridx = rules.len()
+            let ridx = rules.len().to_u32()
             let rightmost = cs.compounds[cs.compounds.len() - 1].clone()
             let has_cp = for d in r.declarations {
                 if d.property.starts_with("--") {
@@ -5585,11 +5616,11 @@ priv fn css_add_sheet_rules(
             })
             // Single most-selective bucket guarantees O(1) lookup with zero duplicates
             if !rightmost.id.is_empty() {
-                css_map_push_u64(mut by_id, rightmost.id.clone(), ridx)
+                css_bucket_push(mut by_id, mut buckets, rightmost.id.clone(), ridx)
             } else if !rightmost.classes.is_empty() {
-                css_map_push_u64(mut by_class, rightmost.classes[0].clone(), ridx)
+                css_bucket_push(mut by_class, mut buckets, rightmost.classes[0].clone(), ridx)
             } else if !rightmost.tag.is_empty() {
-                css_map_push_u64(mut by_tag, rightmost.tag.clone(), ridx)
+                css_bucket_push(mut by_tag, mut buckets, rightmost.tag.clone(), ridx)
             } else {
                 universal.push(ridx)
             }
@@ -5599,19 +5630,20 @@ priv fn css_add_sheet_rules(
 
 priv fn css_index_rules(ua: Stylesheet, author: Stylesheet) -> CssRuleIndex {
     let rules: Vec<CssCompiledRule> = []
-    let by_id: Map<str, Vec<u64>> = Map.new()
-    let by_class: Map<str, Vec<u64>> = Map.new()
-    let by_tag: Map<str, Vec<u64>> = Map.new()
-    let universal: Vec<u64> = []
+    let buckets: Vec<Vec<u32>> = []
+    let by_id: Map<str, u32> = Map.new()
+    let by_class: Map<str, u32> = Map.new()
+    let by_tag: Map<str, u32> = Map.new()
+    let universal: Vec<u32> = []
     let need_elem_idx = false
     let need_elem_cnt = false
     let need_prev_elem = false
     let need_type = false
 
-    css_add_sheet_rules(ua, true, mut rules, mut by_id, mut by_class, mut by_tag, mut universal, mut need_elem_idx, mut need_elem_cnt, mut need_prev_elem, mut need_type)
-    css_add_sheet_rules(author, false, mut rules, mut by_id, mut by_class, mut by_tag, mut universal, mut need_elem_idx, mut need_elem_cnt, mut need_prev_elem, mut need_type)
+    css_add_sheet_rules(ua, true, mut rules, mut buckets, mut by_id, mut by_class, mut by_tag, mut universal, mut need_elem_idx, mut need_elem_cnt, mut need_prev_elem, mut need_type)
+    css_add_sheet_rules(author, false, mut rules, mut buckets, mut by_id, mut by_class, mut by_tag, mut universal, mut need_elem_idx, mut need_elem_cnt, mut need_prev_elem, mut need_type)
 
-    CssRuleIndex { rules, by_id, by_class, by_tag, universal, need_elem_idx, need_elem_cnt, need_prev_elem, need_type_idx: need_type }
+    CssRuleIndex { rules, buckets, by_id, by_class, by_tag, universal, need_elem_idx, need_elem_cnt, need_prev_elem, need_type_idx: need_type }
 }
 
 priv struct CssMatchedDecl {
@@ -5731,7 +5763,7 @@ priv fn css_apply_matched_list(
     mut matched: Vec<CssMatchedDecl>,
     tree: DomTree,
     node_id: u32,
-    mut node_props: Map<u32, Map<str, str>>,
+    mut node_props: CssNodePropStore,
     rem_pt: f64,
     vw_pt: f64,
     vh_pt: f64,
@@ -5743,46 +5775,33 @@ priv fn css_apply_matched_list(
 
     // Pass 1a: store ALL raw custom properties (`--*`) in cascade order first so
     // forward references (`--a: var(--b); --b: #ff0000;`) resolve lazily!
-    let custom_keys: Vec<str> = []
-    let raw_map: Map<str, str> = Map.new()
+    let raw_kv: Vec<str> = []
     for i in 0..matched.len() {
         if matched[i].property.starts_with("--") {
-            let k = matched[i].property.clone()
-            raw_map.insert(k.clone(), matched[i].value.clone())
-            if !custom_keys.contains(k.clone()) {
-                custom_keys.push(k)
-            }
+            css_kv_set(mut raw_kv, matched[i].property.clone(), matched[i].value.clone())
         }
     }
-    let defined_custom_props = !custom_keys.is_empty()
+    let defined_custom_props = !raw_kv.is_empty()
     // Pass 1b: resolve all custom properties on this element with cycle detection
     if defined_custom_props {
-        node_props.insert(node_id, move raw_map)
-        let resolved_vals: Vec<Option<str>> = []
-        for k in custom_keys {
-            let raw_opt: Option<str> = if node_props.get_view(node_id) is .Some(m) {
-                if m.get_view(k) is .Some(rv) { .Some(rv.to_owned()) } else { .None }
-            } else {
-                .None
-            }
-            if raw_opt is .Some(raw_v) {
-                let vis: Vec<str> = [k.clone()]
-                resolved_vals.push(css_resolve_var_chain_visited(raw_v, tree, node_id, node_props, vis, 0))
-            } else {
-                resolved_vals.push(.None)
-            }
-        }
-        let final_map: Map<str, str> = Map.new()
-        for ki in 0..custom_keys.len() {
-            let k = custom_keys[ki].clone()
-            if resolved_vals[ki] is .Some(rv) {
-                final_map.insert(k, rv.clone())
+        node_props.set(node_id, raw_kv)
+        let empty_kv: Vec<str> = []
+        let final_kv: Vec<str> = []
+        let ki: u64 = 0
+        while ki + 1 < raw_kv.len() {
+            let k = raw_kv[ki].clone()
+            let vis: Vec<str> = [k.clone()]
+            let res_opt = css_resolve_var_core(raw_kv[ki + 1], empty_kv, tree.nodes, node_id, node_props, vis, 0)
+            final_kv.push(k)
+            if res_opt is .Some(rv) {
+                final_kv.push(rv)
             } else {
                 // Cyclic/invalid custom property: mark invalid so fallbacks trigger
-                final_map.insert(k, "__css_invalid_var__")
+                final_kv.push("__css_invalid_var__")
             }
+            ki += 2
         }
-        node_props.insert(node_id, move final_map)
+        node_props.set(node_id, final_kv)
     }
 
     // Pass 2: font-size and color (needed for `em` and `currentColor` on this element)
@@ -5795,7 +5814,7 @@ priv fn css_apply_matched_list(
     }
     for i in 0..matched.len() {
         let p = matched[i].property.clone()
-        if p == "font-size" || p == "color" || p == "font" {
+        if p == "font-size" || p == "color" || p == "font" || p == "direction" {
             let val = css_resolve_var_chain_depth(matched[i].value, tree, node_id, node_props, 0)
             if !val.is_empty() {
                 css_apply_declaration(mut style, parent, p, val, ctx_pre)
@@ -5803,7 +5822,7 @@ priv fn css_apply_matched_list(
         }
     }
 
-    // Pass 3: all other properties using this element's resolved font-size & color
+    // Pass 3: all other properties using this element's resolved font-size, color & direction
     let ctx = CssEvalCtx {
         em_pt: style.font_size
         rem_pt
@@ -5813,7 +5832,7 @@ priv fn css_apply_matched_list(
     }
     for i in 0..matched.len() {
         let p = matched[i].property.clone()
-        if p.starts_with("--") || p == "font-size" || p == "color" {
+        if p.starts_with("--") || p == "font-size" || p == "color" || p == "direction" {
             continue
         }
         let val = css_resolve_var_chain_depth(matched[i].value, tree, node_id, node_props, 0)
@@ -6034,7 +6053,7 @@ priv fn css_collect_html_presentational_decls(
 }
 
 priv fn css_collect_matching_rule_ids(
-    bucket: [u64],
+    bucket: [u32],
     tree: DomTree,
     dom: CssDomIndex,
     index: CssRuleIndex,
@@ -6045,15 +6064,16 @@ priv fn css_collect_matching_rule_ids(
     mut any_custom_prop: bool,
 ) {
     for bi in 0..bucket.len() {
-        let ridx = bucket[bi]
+        let ridx_u32 = bucket[bi]
+        let ridx = ridx_u32.to_u64()
         if css_matches_complex(tree, dom, node_id, index.rules[ridx].sel) {
             if index.rules[ridx].has_custom_prop {
                 any_custom_prop = true
             }
             match index.rules[ridx].sel.pseudo_elem {
-                CssPseudoElem.None => main_ids.push(ridx.to_u32())
-                CssPseudoElem.Before => before_ids.push(ridx.to_u32())
-                CssPseudoElem.After => after_ids.push(ridx.to_u32())
+                CssPseudoElem.None => main_ids.push(ridx_u32)
+                CssPseudoElem.Before => before_ids.push(ridx_u32)
+                CssPseudoElem.After => after_ids.push(ridx_u32)
             }
         }
     }
@@ -6108,7 +6128,7 @@ priv fn css_compute_single_element(
     mut node_style: Vec<u32>,
     mut before_styles: Map<u32, u32>,
     mut after_styles: Map<u32, u32>,
-    mut node_props: Map<u32, Map<str, str>>,
+    mut node_props: CssNodePropStore,
     mut sig_cache: Map<u64, Vec<u32>>,
     mut sig_entries: Vec<CssStyleCacheEntry>,
     mut main_ids: Vec<u32>,
@@ -6129,8 +6149,8 @@ priv fn css_compute_single_element(
     if css_node_find_attr_span(tree, node_id, dom.id_name_id) is .Some((ivs, ive)) {
         if ive > ivs {
             let id_v: view str = tree.text_buf[ivs..ive]
-            if index.by_id.get_view(id_v) is .Some(b) {
-                css_collect_matching_rule_ids(b.view_of(), tree, dom, index, node_id, mut main_ids, mut before_ids, mut after_ids, mut any_custom_prop)
+            if index.by_id.lookup(id_v) is .Some(bi) {
+                css_collect_matching_rule_ids(index.buckets[bi.to_u64()].view_of(), tree, dom, index, node_id, mut main_ids, mut before_ids, mut after_ids, mut any_custom_prop)
             }
         }
     }
@@ -6148,8 +6168,8 @@ priv fn css_compute_single_element(
                 ci += 1
             }
             let cls_v: view str = tree.text_buf[cs..ci]
-            if index.by_class.get_view(cls_v) is .Some(b) {
-                css_collect_matching_rule_ids(b.view_of(), tree, dom, index, node_id, mut main_ids, mut before_ids, mut after_ids, mut any_custom_prop)
+            if index.by_class.lookup(cls_v) is .Some(bi) {
+                css_collect_matching_rule_ids(index.buckets[bi.to_u64()].view_of(), tree, dom, index, node_id, mut main_ids, mut before_ids, mut after_ids, mut any_custom_prop)
             }
         }
     }
@@ -6157,13 +6177,13 @@ priv fn css_compute_single_element(
     let is_html_elem = !node.is_svg && tree.tag_pool[node.tag_id.to_u64()] == "html"
     if !node.is_svg {
         let tag_v: view str = tree.tag_pool[node.tag_id.to_u64()]
-        if index.by_tag.get_view(tag_v) is .Some(b) {
-            css_collect_matching_rule_ids(b.view_of(), tree, dom, index, node_id, mut main_ids, mut before_ids, mut after_ids, mut any_custom_prop)
+        if index.by_tag.lookup(tag_v) is .Some(bi) {
+            css_collect_matching_rule_ids(index.buckets[bi.to_u64()].view_of(), tree, dom, index, node_id, mut main_ids, mut before_ids, mut after_ids, mut any_custom_prop)
         }
     } else {
         let lt = std.text.ascii_lower_str(tree.tag_pool[node.tag_id.to_u64()])
-        if index.by_tag.get_view(lt) is .Some(b) {
-            css_collect_matching_rule_ids(b.view_of(), tree, dom, index, node_id, mut main_ids, mut before_ids, mut after_ids, mut any_custom_prop)
+        if index.by_tag.lookup(lt) is .Some(bi) {
+            css_collect_matching_rule_ids(index.buckets[bi.to_u64()].view_of(), tree, dom, index, node_id, mut main_ids, mut before_ids, mut after_ids, mut any_custom_prop)
         }
     }
     if !index.universal.is_empty() {
@@ -6310,7 +6330,7 @@ pub struct CssStyleSession {
     pub node_style: Vec<u32>
     pub before_styles: Map<u32, u32>
     pub after_styles: Map<u32, u32>
-    node_props: Map<u32, Map<str, str>>
+    node_props: CssNodePropStore
     sig_cache: Map<u64, Vec<u32>>
     sig_entries: Vec<CssStyleCacheEntry>
     rem_pt: f64
@@ -6333,7 +6353,7 @@ pub fn CssStyleSession.new(stylesheet: Stylesheet, viewport_w: f64, viewport_h: 
         node_style: []
         before_styles: Map.new()
         after_styles: Map.new()
-        node_props: Map.new()
+        node_props: CssNodePropStore.new()
         sig_cache: Map.new()
         sig_entries: []
         rem_pt: 12.0
@@ -6500,7 +6520,7 @@ pub fn CssStyleSession.style_batch_with_pool(
     let cp_scope = DOM_NONE
     let cur = container_id
     while cur != DOM_NONE && cur.to_u64() < n {
-        if s.node_props.contains(cur) {
+        if s.node_props.idx.contains(cur) {
             cp_scope = cur
             break
         }
@@ -6580,7 +6600,7 @@ pub fn CssStyleSession.style_trailing_with_pool(
             let cp_scope = DOM_NONE
             let cur = par
             while cur != DOM_NONE && cur.to_u64() < n {
-                if s.node_props.contains(cur) {
+                if s.node_props.idx.contains(cur) {
                     cp_scope = cur
                     break
                 }
@@ -6626,14 +6646,14 @@ priv fn css_merge_margin_box(mut boxes: Vec<PageMarginBox>, move incoming: PageM
     boxes.push(move incoming)
 }
 
-priv fn css_collect_root_custom_props(stylesheet: Stylesheet) -> Map<str, str> {
-    let props: Map<str, str> = Map.new()
-    for r in stylesheet.rules {
+priv fn css_collect_root_custom_props(rules: [CssRule]) -> Vec<str> {
+    let props: Vec<str> = []
+    for r in rules {
         let sel = std.text.ascii_lower_str(r.selector.trim())
         if sel == ":root" || sel == "html" {
             for d in r.declarations {
                 if d.property.starts_with("--") {
-                    props.insert(d.property.clone(), d.value.clone())
+                    css_kv_set(mut props, d.property.clone(), d.value.clone())
                 }
             }
         }
@@ -6641,7 +6661,7 @@ priv fn css_collect_root_custom_props(stylesheet: Stylesheet) -> Map<str, str> {
     props
 }
 
-priv fn css_resolve_margin_box_vars(mb: PageMarginBox, root_props: Map<str, str>) -> PageMarginBox {
+priv fn css_resolve_margin_box_vars(mb: PageMarginBox, root_props: [str]) -> PageMarginBox {
     if root_props.is_empty() {
         return mb.clone()
     }
@@ -6668,7 +6688,7 @@ priv fn css_resolve_margin_box_vars(mb: PageMarginBox, root_props: Map<str, str>
     css_parse_margin_box(mb.kind, std.text.from_utf8_lossy(buf.view_of()))
 }
 
-priv fn css_apply_page_rule_with_vars(mut res: ResolvedPageStyle, mut is_landscape: bool, rule: PageRule, root_props: Map<str, str>) {
+priv fn css_apply_page_rule_with_vars(mut res: ResolvedPageStyle, mut is_landscape: bool, rule: PageRule, root_props: [str]) {
     if rule.width is .Some(w) { res.width = w }
     if rule.height is .Some(h) { res.height = h }
     if rule.landscape is .Some(l) { is_landscape = l }
@@ -6714,7 +6734,7 @@ pub fn resolve_named_page_style(
         margin_boxes: []
     }
     let is_landscape = landscape
-    let root_props = css_collect_root_custom_props(stylesheet)
+    let root_props = css_collect_root_custom_props(stylesheet.rules)
     let is_right_page = page_index % 2 == 0
 
     // 1. Unnamed `@page` rules (All -> :left/:right -> :blank -> :first)

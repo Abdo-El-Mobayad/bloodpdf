@@ -34,12 +34,43 @@ export interface FontInput {
   data: Uint8Array | ArrayBuffer | ArrayBufferView;
 }
 
+export interface DecodedRgbaImage {
+  width: number;
+  height: number;
+  rgba: Uint8Array | Uint8ClampedArray;
+}
+
+export type ImageDecoderResult =
+  | Uint8Array
+  | ArrayBuffer
+  | ArrayBufferView
+  | DecodedRgbaImage
+  | null
+  | undefined;
+
+export type ImageDecoder = (
+  bytes: Uint8Array,
+  mime: string
+) => ImageDecoderResult | Promise<ImageDecoderResult>;
+
+export interface EngineOptions {
+  wasmSource?: WasmSource;
+  /** Optional Wasm linear-memory budget in bytes; throws `BloodPdfError` & recovers cleanly if exceeded. */
+  maxMemoryBytes?: number;
+  /** Optional decoder hook for external formats (e.g. AVIF / lossy WebP) without bloating Wasm. */
+  imageDecoder?: ImageDecoder;
+}
+
 export interface RenderOptions {
   css?: string | string[];
   fonts?: FontInput[];
   pageSize?: PageSizeOption;
   landscape?: boolean;
   margin?: MarginOption;
+  /** Optional per-render Wasm linear-memory budget override in bytes. */
+  maxMemoryBytes?: number;
+  /** Optional per-render decoder hook for AVIF / lossy WebP data URIs. */
+  imageDecoder?: ImageDecoder;
 }
 
 export interface TopLevelRenderOptions extends RenderOptions {
@@ -81,16 +112,24 @@ export class BloodPdfEngine {
   readonly abiVersion: number;
   readonly imports: WebAssembly.ModuleImportDescriptor[];
   readonly wasmBytesLength: number | null;
+  readonly memoryBytes: number;
 
   registerFont(font: FontInput): number;
   clearFonts(): void;
+  registerImage(name: string, data: Uint8Array | ArrayBuffer | ArrayBufferView): number;
+  clearImages(): void;
   reset(): void;
   render(html: string, options?: RenderOptions): Uint8Array;
   renderDetailed(html: string, options?: RenderOptions): RenderDetailedResult;
+  renderAsync(html: string, options?: RenderOptions): Promise<Uint8Array>;
+  renderDetailedAsync(html: string, options?: RenderOptions): Promise<RenderDetailedResult>;
   dispose(): void;
 }
 
-export function createEngine(wasmSource?: WasmSource): Promise<BloodPdfEngine>;
+export function createEngine(
+  wasmSourceOrOptions?: WasmSource | EngineOptions,
+  options?: Omit<EngineOptions, 'wasmSource'>
+): Promise<BloodPdfEngine>;
 export function renderPdf(
   html: string,
   options?: TopLevelRenderOptions

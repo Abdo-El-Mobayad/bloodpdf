@@ -454,6 +454,8 @@ pub struct GsubLigaEntry {
 pub struct GposMarkRef {
     pub lookup_idx: u16
     pub kind: u8 // 4=MarkBasePos, 5=MarkLigPos, 6=MarkMarkPos
+    pub lflag: u16
+    pub mfs: u16
     pub sub_off: u32
     pub mark_cov: u32
     pub target_cov: u32
@@ -1352,8 +1354,12 @@ priv fn font_parse_gpos_marks(b: [u8], rec: TtfTableRecord) -> Vec<GposMarkRef> 
         let lo = ll_off + font_u16_be(b, ll_off + 2 + lidx * 2).to_u64()
         if lo + 6 > end { continue }
         let ltype = font_u16_be(b, lo)
+        let lflag = font_u16_be(b, lo + 2)
         let sc = font_u16_be(b, lo + 4).to_u64()
         if lo + 6 + sc * 2 > end { continue }
+        let mfs: u16 = if (lflag & 0x0010u16) != 0 && lo + 6 + sc * 2 + 2 <= end {
+            font_u16_be(b, lo + 6 + sc * 2)
+        } else { 0u16 }
         for si in 0..sc {
             let so = lo + font_u16_be(b, lo + 6 + si * 2).to_u64()
             let eff = ltype
@@ -1376,6 +1382,8 @@ priv fn font_parse_gpos_marks(b: [u8], rec: TtfTableRecord) -> Vec<GposMarkRef> 
                 refs.push(GposMarkRef {
                     lookup_idx: lidx_u16
                     kind: eff.to_u8()
+                    lflag
+                    mfs
                     sub_off: so.to_u32()
                     mark_cov: mcov.to_u32()
                     target_cov: tcov.to_u32()
@@ -2961,27 +2969,6 @@ pub fn FontRegistry.resolve_for_codepoint_with_primary(
     primary
 }
 
-pub fn FontRegistry.resolve_for_codepoint_sticky(
-    reg: FontRegistry,
-    primary: u32,
-    prev_font: u32,
-    families: Vec<str>,
-    weight: u16,
-    style: FontStyle,
-    cp: u32,
-) -> u32 {
-    // Keep ASCII neutral separators & digits glued to an active fallback font (e.g. IBM Plex)
-    // so tokens like SKU-WASM-01, INV-2026-0842, bloodpdf.dev stay one unbroken LTR run!
-    if prev_font != primary {
-        let is_sticky_ascii = cp == 45 || cp == 46 || cp == 47 || cp == 58 || cp == 64 || cp == 95
-            || cp == 44 || cp == 43 || cp == 37 || (cp >= 48 && cp <= 57)
-        if is_sticky_ascii && reg.has_glyph(prev_font, cp) {
-            return prev_font
-        }
-    }
-    reg.resolve_for_codepoint_with_primary(primary, families, weight, style, cp)
-}
-
 pub fn FontRegistry.resolve_for_codepoint(
     reg: FontRegistry,
     families: Vec<str>,
@@ -3796,11 +3783,11 @@ priv fn font_shape_devanagari_cluster(
     let cl: Vec<ShapedGlyphItem> = Vec.with_capacity<ShapedGlyphItem>(c_end - c_start)
     for k in c_start..c_end {
         let cp = cps[k]
-        if cp == 0x200Cu32 || cp == 0x200Du32 { continue }
+        let is_z = cp == 0x200Cu32 || cp == 0x200Du32
         cl.push(ShapedGlyphItem {
-            orig_gid: ttf_cmap_lookup(ttf, cp)
+            orig_gid: if is_z { 0u16 } else { ttf_cmap_lookup(ttf, cp) }
             to_uni_cp: cp
-            is_mark: text_is_combining_mark(cp)
+            is_mark: !is_z && text_is_combining_mark(cp)
             is_space: cp == 32u32
             has_gpos: false
             lig_comp_idx: 0u8
@@ -3835,12 +3822,29 @@ priv fn font_shape_devanagari_cluster(
         }
         if found_base && base_idx > 0 {
             for i in 0..base_idx {
-                if cl[i].feat_mask != 9u8 { cl[i].feat_mask = 2u8 }
+                let zwnj_blocks_half = i + 2 < cl.len()
+                    && cl[i + 1].to_uni_cp == 0x094Du32
+                    && cl[i + 2].to_uni_cp == 0x200Cu32
+                if cl[i].feat_mask != 9u8 && !zwnj_blocks_half
+                    && cl[i].to_uni_cp != 0x200Cu32 && cl[i].to_uni_cp != 0x200Du32
+                {
+                    cl[i].feat_mask = 2u8
+                }
             }
             let _ = ot_run_feats(b, gsub_off, gsub_end, gdef_off, gdef_end, dev2, [font_tag(104, 97, 108, 102)], 2u8, mut cl)
         }
         let _ = ot_run_feats(b, gsub_off, gsub_end, gdef_off, gdef_end, dev2, [font_tag(99, 106, 99, 116)], 0u8, mut cl)
     }
+    // Strip ZWNJ / ZWJ sentinels after joining/conjunct GSUB (HarfBuzz delete_default_ignorables)
+    let cw: u64 = 0
+    for cr in 0..cl.len() {
+        let u = cl[cr].to_uni_cp
+        if u != 0x200Cu32 && u != 0x200Du32 {
+            cl[cw] = cl[cr]
+            cw += 1
+        }
+    }
+    cl.truncate(cw)
 
     // 6. Indic Reordering:
     //    (a) Move pre-base i-matra (U+093F) to the start of the cluster
@@ -3918,7 +3922,14 @@ priv fn gpos_read_mark_rec(b: [u8], arr_off: u64, mark_idx: u64, end: u64) -> Op
     .None
 }
 
-priv fn gpos_apply_marks(b: [u8], refs: [GposMarkRef], upem: u16, mut items: Vec<ShapedGlyphItem>) {
+priv fn gpos_apply_marks(
+    b: [u8],
+    gdef_off: u64,
+    gdef_end: u64,
+    refs: [GposMarkRef],
+    upem: u16,
+    mut items: Vec<ShapedGlyphItem>,
+) {
     if refs.is_empty() || upem == 0 {
         return
     }
@@ -3937,6 +3948,7 @@ priv fn gpos_apply_marks(b: [u8], refs: [GposMarkRef], upem: u16, mut items: Vec
             }
             for si in ri..grp_end {
                 let r = refs[si]
+                if ot_skip_item(b, gdef_off, gdef_end, r.lflag, r.mfs, items[mi]) { continue }
                 let end = r.g_end.to_u64()
                 let so = r.sub_off.to_u64()
                 if so + 12 > end || so + 12 > b.len() { continue }
@@ -4002,35 +4014,33 @@ priv fn gpos_apply_marks(b: [u8], refs: [GposMarkRef], upem: u16, mut items: Vec
                         items[mi].has_gpos = true
                         break
                     }
-                } else if r.kind == 6 && mi > 0 && items[mi - 1].is_mark {
+                } else if r.kind == 6 && mi > 0 {
+                    // UseMarkFilteringSet-aware single immediately preceding active mark (HarfBuzz MarkMarkPos)
+                    let .Some(pm) = ot_prev_active(b, gdef_off, gdef_end, r.lflag, r.mfs, items.view_of(), mi) else {
+                        continue
+                    }
+                    if !items[pm].is_mark { continue }
+                    let .Some(m2_u16) = gpos_raw_coverage_index(b, r.target_cov.to_u64(), end, items[pm].orig_gid) else {
+                        continue
+                    }
                     let .Some((mcls, m1x, m1y)) = gpos_read_mark_rec(b, mark_arr, midx, end) else {
                         continue
                     }
                     if mcls.to_u64() >= cls_cnt || target_arr + 2 > end { continue }
                     let m2cnt = font_u16_be(b, target_arr).to_u64()
-                    let pm = mi
-                    let attached = false
-                    while pm > 0 {
-                        pm -= 1
-                        if !items[pm].is_mark { break }
-                        if gpos_raw_coverage_index(b, r.target_cov.to_u64(), end, items[pm].orig_gid) is .Some(m2_u16) {
-                            let m2i = m2_u16.to_u64()
-                            let ao = target_arr + 2 + (m2i * cls_cnt + mcls.to_u64()) * 2
-                            if m2i < m2cnt && ao + 2 <= end {
-                                let rel = font_u16_be(b, ao).to_u64()
-                                if rel > 0 {
-                                    if gpos_read_anchor(b, target_arr + rel, end) is .Some((m2x, m2y)) {
-                                        items[mi].x_off_1000 = items[pm].x_off_1000 + (m2x.to_i32() - m1x.to_i32()).to_f64() * scale
-                                        items[mi].y_off_1000 = items[pm].y_off_1000 + (m2y.to_i32() - m1y.to_i32()).to_f64() * scale
-                                        items[mi].has_gpos = true
-                                        attached = true
-                                        break
-                                    }
-                                }
+                    let m2i = m2_u16.to_u64()
+                    let ao = target_arr + 2 + (m2i * cls_cnt + mcls.to_u64()) * 2
+                    if m2i < m2cnt && ao + 2 <= end {
+                        let rel = font_u16_be(b, ao).to_u64()
+                        if rel > 0 {
+                            if gpos_read_anchor(b, target_arr + rel, end) is .Some((m2x, m2y)) {
+                                items[mi].x_off_1000 = items[pm].x_off_1000 + (m2x.to_i32() - m1x.to_i32()).to_f64() * scale
+                                items[mi].y_off_1000 = items[pm].y_off_1000 + (m2y.to_i32() - m1y.to_i32()).to_f64() * scale
+                                items[mi].has_gpos = true
+                                break
                             }
                         }
                     }
-                    if attached { break }
                 }
             }
         }
@@ -4098,12 +4108,13 @@ pub fn font_shape_complex_ttf(ttf: ParsedTrueType, text: str, allow_liga: bool) 
             let item_forms: Vec<ArabicForm> = Vec.with_capacity<ArabicForm>(slen)
             for k in 0..slen {
                 let cp = cps[span.start + k]
-                if cp == 0x200Cu32 || cp == 0x200Du32 { continue }
-                let is_mk = text_is_combining_mark(cp)
-                let eff_cp = if is_mk { cp } else { text_mirror_rtl_cp(cp) }
-                let base_gid = ttf_cmap_lookup(ttf, eff_cp)
+                if cp == 0x200Du32 { continue }
+                let is_zwnj = cp == 0x200Cu32
+                let is_mk = !is_zwnj && text_is_combining_mark(cp)
+                let eff_cp = if is_mk || is_zwnj { cp } else { text_mirror_rtl_cp(cp) }
+                let base_gid = if is_zwnj { 0u16 } else { ttf_cmap_lookup(ttf, eff_cp) }
                 let form = forms[k]
-                let is_join = !is_mk && arabic_join_type(cp) != ArabicJoinType.NonJoining
+                let is_join = !is_mk && !is_zwnj && arabic_join_type(cp) != ArabicJoinType.NonJoining
                 let fmask: u8 = if !is_join { 0u8 } else {
                     match form {
                         ArabicForm.Isol => 1u8
@@ -4157,6 +4168,10 @@ pub fn font_shape_complex_ttf(ttf: ParsedTrueType, text: str, allow_liga: bool) 
                     let _ = ot_run_feats(b, gsub_off, gsub_end, gdef_off, gdef_end, arab_tag, [font_tag(108, 105, 103, 97)], 0u8, mut items)
                 }
             } else {
+                // Run Hebrew ccmp if present on Hebrew fonts
+                if gsub_off != 0 {
+                    let _ = ot_run_feats(b, gsub_off, gsub_end, gdef_off, gdef_end, font_tag(104, 101, 98, 114), [font_tag(99, 99, 109, 112)], 0u8, mut items)
+                }
                 // Fallback Presentation Forms-B/A + Lam-Alef for fonts without OpenType Arabic GSUB
                 for k in 0..items.len() {
                     if items[k].feat_mask != 0u8 {
@@ -4198,8 +4213,17 @@ pub fn font_shape_complex_ttf(ttf: ParsedTrueType, text: str, allow_liga: bool) 
                 }
             }
 
+            // Strip ZWNJ barriers after Arabic GSUB (before mark positioning)
+            let aw: u64 = 0
+            for ar in 0..items.len() {
+                if items[ar].to_uni_cp != 0x200Cu32 {
+                    items[aw] = items[ar]
+                    aw += 1
+                }
+            }
+            items.truncate(aw)
             ot_sync_marks(b, gdef_off, gdef_end, mut items)
-            gpos_apply_marks(b, ttf.gpos_mark_refs.view_of(), ttf.units_per_em, mut items)
+            gpos_apply_marks(b, gdef_off, gdef_end, ttf.gpos_mark_refs.view_of(), ttf.units_per_em, mut items)
             for mi in 1..items.len() {
                 if items[mi].is_mark && !items[mi].has_gpos && items[mi - 1].to_uni_cp == 0x0651u32 {
                     let mcp = items[mi].to_uni_cp
@@ -4312,6 +4336,41 @@ pub fn font_shape_complex_ttf(ttf: ParsedTrueType, text: str, allow_liga: bool) 
                     })
                     k += step
                 }
+                if has_thai {
+                    // HarfBuzz preprocess_text_thai: when SARA AM (U+0E33) follows Thai tone/above marks
+                    // (U+0E47..0E4C), decompose to NIKHAHIT (U+0E4D) BEFORE the tone marks + SARA AA (U+0E32) after!
+                    let ti: u64 = 1
+                    while ti < items.len() {
+                        if items[ti].to_uni_cp == 0x0E33u32 {
+                            let ts = ti
+                            while ts > 0 && items[ts - 1].to_uni_cp >= 0x0E47u32 && items[ts - 1].to_uni_cp <= 0x0E4Cu32 {
+                                ts -= 1
+                            }
+                            if ts < ti {
+                                let nik_gid = ttf_cmap_lookup(ttf, 0x0E4Du32)
+                                let aa_gid = ttf_cmap_lookup(ttf, 0x0E32u32)
+                                if nik_gid != 0 && aa_gid != 0 {
+                                    let next_it: Vec<ShapedGlyphItem> = Vec.with_capacity<ShapedGlyphItem>(items.len() + 1)
+                                    for q in 0..ts { next_it.push(items[q]) }
+                                    next_it.push(ShapedGlyphItem {
+                                        orig_gid: nik_gid, to_uni_cp: 0x0E33u32, is_mark: true, is_space: false,
+                                        has_gpos: false, lig_comp_idx: 0u8, feat_mask: 0u8, x_off_1000: 0.0, y_off_1000: 0.0
+                                    })
+                                    for q in ts..ti { next_it.push(items[q]) }
+                                    next_it.push(ShapedGlyphItem {
+                                        orig_gid: aa_gid, to_uni_cp: 0xE000u32, is_mark: false, is_space: false,
+                                        has_gpos: false, lig_comp_idx: 0u8, feat_mask: 0u8, x_off_1000: 0.0, y_off_1000: 0.0
+                                    })
+                                    for q in (ti + 1)..items.len() { next_it.push(items[q]) }
+                                    items = next_it
+                                    ti += 2
+                                    continue
+                                }
+                            }
+                        }
+                        ti += 1
+                    }
+                }
                 if has_thai && gsub_off != 0 {
                     let _ = ot_run_feats(b, gsub_off, gsub_end, gdef_off, gdef_end, thai_tag, [
                         font_tag(99, 99, 109, 112), font_tag(108, 105, 103, 97)
@@ -4320,7 +4379,7 @@ pub fn font_shape_complex_ttf(ttf: ParsedTrueType, text: str, allow_liga: bool) 
                 }
             }
 
-            gpos_apply_marks(b, ttf.gpos_mark_refs.view_of(), ttf.units_per_em, mut items)
+            gpos_apply_marks(b, gdef_off, gdef_end, ttf.gpos_mark_refs.view_of(), ttf.units_per_em, mut items)
             for m in 0..items.len() { out.push(items[m]) }
         }
     }

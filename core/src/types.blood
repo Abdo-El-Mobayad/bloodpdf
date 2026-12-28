@@ -2136,6 +2136,33 @@ pub struct DecodedImage {
     pub data: Vec<u8>
     pub alpha: Vec<u8>
     pub invert_cmyk: bool = false
+    pub data_is_flate: bool = false
+    pub alpha_is_flate: bool = false
+    pub png_predictor: u8 = 0u8
+    pub png_colors: u8 = 0u8
+    pub palette: Vec<u8> = []
+}
+
+pub struct NamedImageEntry {
+    pub name: str
+    pub hash: u64
+    pub raw_len: u64
+    pub image: DecodedImage
+}
+
+pub struct CachedImageEntry {
+    pub hash: u64
+    pub raw_len: u64
+    pub byte_cost: u64
+    pub image: DecodedImage
+}
+
+pub struct ImageCache {
+    pub named: Vec<NamedImageEntry>
+    pub cached: Vec<CachedImageEntry>
+    pub cached_bytes: u64
+    pub max_entries: u64
+    pub max_bytes: u64
 }
 
 // ============================================================================

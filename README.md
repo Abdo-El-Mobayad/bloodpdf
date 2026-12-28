@@ -246,8 +246,8 @@ Built with `./scripts/build.sh --release`:
 <!-- RELEASE_SIZES_START -->
 | Artifact | Raw | `gzip -9` | `brotli -Z` | Notes |
 |---|---:|---:|---:|---|
-| `dist/bloodpdf` | 1,557,477 B (1,521.0 KiB) | 808,921 B (790.0 KiB) | 617,849 B (603.4 KiB) | Native CLI binary (`arm64`) |
-| `dist/bloodpdf.wasm` | 988,975 B (965.8 KiB) | 432,837 B (422.7 KiB) | 347,948 B (339.8 KiB) | **0 host imports**, `caps: []`, zero `unsafe` |
+| `dist/bloodpdf` | 1,573,973 B (1,537.1 KiB) | 816,336 B (797.2 KiB) | 625,860 B (611.2 KiB) | Native CLI binary (`arm64`) |
+| `dist/bloodpdf.wasm` | 997,370 B (974.0 KiB) | 435,535 B (425.3 KiB) | 352,597 B (344.3 KiB) | **0 host imports**, `caps: []`, zero `unsafe` |
 <!-- RELEASE_SIZES_END -->
 
 ---
@@ -259,15 +259,15 @@ Reproducible benchmark comparing `bloodpdf` (Wasm & Native CLI) against Headless
 <!-- BENCHMARKS_START -->
 | Workload | Pages | `bloodpdf` Wasm (warm) | `bloodpdf` Native CLI (cold) | Headless Chrome (warm CDP) | Headless Chrome (cold CLI) | Speedup (Warm) |
 |---|---:|---:|---:|---:|---:|---:|
-| Enterprise SaaS Invoice (1p, USD/EUR + SVG QR) | 1 | **18.3 ms** | 14.4 ms | 67.9 ms | 766 ms | **3.7×** |
-| Executive Financial Report (multi-page + SVG charts) | 4 | **12.2 ms** | 15.2 ms | 115 ms | 862 ms | **9.4×** |
-| 50-Page Table Stress Test (2,150 rows) | 51 | **121 ms** | 76.6 ms | 949 ms | 1783 ms | **7.8×** |
+| Enterprise SaaS Invoice (1p, USD/EUR + SVG QR) | 1 | **12.4 ms** | 9.69 ms | 60.7 ms | 594 ms | **4.9×** |
+| Executive Financial Report (multi-page + SVG charts) | 4 | **10.9 ms** | 11.2 ms | 71.9 ms | 629 ms | **6.6×** |
+| 50-Page Table Stress Test (2,150 rows) | 51 | **107 ms** | 57.6 ms | 713 ms | 1388 ms | **6.7×** |
 
 | Engine | Artifact Footprint | Cold Start | Peak RSS Memory | Wasm Imports / Attack Surface |
 |---|---:|---:|---:|---|
-| **`bloodpdf.wasm`** | **975.1 KiB** (422.1 KiB gz) | **18.5 ms** | **4.4 MiB** (linear memory) | **0 imports (`caps: []`, SSRF-impossible)** |
-| **`bloodpdf` Native CLI** | **1.5 MiB** | **14.4 ms** | **5.9 MiB** (6.6 MiB @ 1,001p) | Pure Blood core (`caps: []`) |
-| Headless Chrome | 1504.4 MiB | 766 ms | 534.4 MiB | Full browser + network/FS stack (SSRF risk) |
+| **`bloodpdf.wasm`** | **974.0 KiB** (428.4 KiB gz) | **13.5 ms** | **4.4 MiB** (linear memory) | **0 imports (`caps: []`, SSRF-impossible)** |
+| **`bloodpdf` Native CLI** | **1.5 MiB** | **9.69 ms** | **5.9 MiB** (6.4 MiB @ 1,001p) | Pure Blood core (`caps: []`) |
+| Headless Chrome | 1504.4 MiB | 594 ms | 545.2 MiB | Full browser + network/FS stack (SSRF risk) |
 
 > Measured on darwin arm64 (Apple M3 Pro), Node v24.24.0 (median of 5 warm Wasm / 3 CLI runs; all 5 IBM Plex UTF-8 TTF fonts loaded).
 <!-- BENCHMARKS_END -->

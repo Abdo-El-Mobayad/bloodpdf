@@ -725,3 +725,111 @@ test "png gAMA chunk converts power-law gamma to sRGB unless sRGB chunk present"
     let img2 = try { decode_png(51, p2.view_of())? } catch { PdfError { .. } => { assert false; return } }
     assert img2.data[0] == 12u8 && img2.data[1] == 32u8 && img2.data[2] == 128u8
 }
+
+test "png predictor 15 raw idat passthrough for rgb gray and indexed" {
+    let empty: Vec<u8> = []
+    // 1. Non-interlaced 8-bit RGB PNG -> zero-inflate/zero-deflate passthrough!
+    let raw_rgb: Vec<u8> = [0, 10, 20, 30, 40, 50, 60]
+    let png_rgb = img_test_make_png(2, 1, 8, 2, empty.view_of(), empty.view_of(), raw_rgb.view_of())
+    let fast_rgb = try { decode_png_fast(1, png_rgb.view_of())? } catch { PdfError { .. } => { assert false; return } }
+    assert fast_rgb.data_is_flate && fast_rgb.png_predictor == 15u8 && fast_rgb.png_colors == 3u8 && fast_rgb.palette.is_empty()
+    assert fast_rgb.color_space == ImageColorSpace.DeviceRGB && fast_rgb.width == 2 && fast_rgb.height == 1
+
+    // 2. Non-interlaced 8-bit Indexed PNG without tRNS -> passthrough WITH palette!
+    let plte: Vec<u8> = [255, 0, 0, 0, 255, 0]
+    let raw_idx: Vec<u8> = [0, 0, 1]
+    let png_idx = img_test_make_png(2, 1, 8, 3, plte.view_of(), empty.view_of(), raw_idx.view_of())
+    let fast_idx = try { decode_png_fast(2, png_idx.view_of())? } catch { PdfError { .. } => { assert false; return } }
+    assert fast_idx.data_is_flate && fast_idx.png_predictor == 15u8 && fast_idx.png_colors == 1u8 && fast_idx.palette.len() == 6
+
+    // 3. RGBA PNG -> must NOT passthrough (needs RGB + SMask split)
+    let raw_rgba: Vec<u8> = [0, 10, 20, 30, 128]
+    let png_rgba = img_test_make_png(1, 1, 8, 6, empty.view_of(), empty.view_of(), raw_rgba.view_of())
+    let fast_rgba = try { decode_png_fast(3, png_rgba.view_of())? } catch { PdfError { .. } => { assert false; return } }
+    assert !fast_rgba.data_is_flate && fast_rgba.png_predictor == 0u8 && fast_rgba.alpha.len() == 1
+}
+
+test "bmp 24-bit bottom-up and 32-bit top-down with alpha" {
+    // 2x1 24-bit bottom-up BMP: pixel(0,0)=RGB(200,100,50), pixel(1,0)=RGB(10,20,30), row stride=8 (2 pad bytes)
+    let bmp24: Vec<u8> = [
+        66, 77, 62, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0,
+        40, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0,
+        0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        50, 100, 200, 30, 20, 10, 0, 0,
+    ]
+    let b1 = try { decode_bmp(1, bmp24.view_of())? } catch { PdfError { .. } => { assert false; return } }
+    assert b1.width == 2 && b1.height == 1 && b1.alpha.is_empty()
+    assert b1.data[0] == 200 && b1.data[1] == 100 && b1.data[2] == 50
+    assert b1.data[3] == 10 && b1.data[4] == 20 && b1.data[5] == 30
+
+    // 1x2 32-bit top-down BMP (height = -2 = 0xFFFFFFFE): top pixel semi-transparent, bottom opaque
+    let bmp32: Vec<u8> = [
+        66, 77, 62, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0,
+        40, 0, 0, 0, 1, 0, 0, 0, 0xFE, 0xFF, 0xFF, 0xFF, 1, 0, 32, 0,
+        0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        10, 20, 30, 128, 40, 50, 60, 255,
+    ]
+    let b2 = try { decode_bmp(2, bmp32.view_of())? } catch { PdfError { .. } => { assert false; return } }
+    assert b2.width == 1 && b2.height == 2 && b2.alpha.len() == 2
+    assert b2.data[0] == 30 && b2.data[1] == 20 && b2.data[2] == 10 && b2.alpha[0] == 128
+    assert b2.data[3] == 60 && b2.data[4] == 50 && b2.data[5] == 40 && b2.alpha[1] == 255
+}
+
+test "gif89a lzw decoder with transparency smask" {
+    // 2x1 GIF89a: 2-color GCT [red=(255,0,0), green=(0,255,0)], GCE transparent idx=1, pixels=[0, 1]
+    // min_code_size=2 -> clear=4, eoi=5 -> codes: [4, 0, 1, 5] (3 bits each: 100, 000, 001, 101)
+    // LSB-first bits: 00_000_100 = 0x04, 0000_101_0 = 0x0A ->Wait: 4(100) + 0(000)<<3 + 1(001)<<6 + 5(101)<<9
+    // = 0b101_001_000_100 = 0xA44 -> bytes [0x44, 0x0A]
+    let gif: Vec<u8> = [
+        71, 73, 70, 56, 57, 97, // GIF89a
+        2, 0, 1, 0, 0x80, 0, 0, // 2x1, GCT flag=1, size=0 (2 colors)
+        255, 0, 0, 0, 255, 0,   // GCT: idx0=red, idx1=green
+        0x21, 0xF9, 4, 1, 0, 0, 1, 0, // GCE: transparent=1, trans_idx=1
+        0x2C, 0, 0, 0, 0, 2, 0, 1, 0, 0, // Image Descriptor 2x1
+        2, 2, 0x44, 0x0A, 0, // LZW min_cs=2, 2 bytes [0x44, 0x0A], block terminator
+        0x3B, // Trailer
+    ]
+    let g = try { decode_gif(7, gif.view_of())? } catch { PdfError { .. } => { assert false; return } }
+    assert g.width == 2 && g.height == 1 && g.alpha.len() == 2
+    assert g.data[0] == 255 && g.data[1] == 0 && g.data[2] == 0 && g.alpha[0] == 255
+    assert g.data[3] == 0 && g.data[4] == 255 && g.data[5] == 0 && g.alpha[1] == 0
+}
+
+test "image cache register_named bloodpdf scheme and data uri hit" {
+    let empty: Vec<u8> = []
+    let raw_rgba: Vec<u8> = [0, 200, 16, 46, 180]
+    let png = img_test_make_png(1, 1, 8, 6, empty.view_of(), empty.view_of(), raw_rgba.view_of())
+    let cache = ImageCache.new()
+    assert cache.register_named("logo", png.clone()) == 1
+    assert cache.named_count() == 1
+
+    // Resolve via bare name AND bloodpdf:// scheme (pre-compressed!)
+    let p1 = try { cache.resolve_src(10, "logo")? } catch { PdfError { .. } => { assert false; return } }
+    assert p1.is_some()
+    match p1 {
+        .Some(DataUriPayload.Image { image }) => assert image.id == 10 && image.data_is_flate && image.alpha_is_flate && !image.alpha.is_empty()
+        _ => assert false
+    }
+    let p2 = try { cache.resolve_src(11, "bloodpdf://logo")? } catch { PdfError { .. } => { assert false; return } }
+    assert p2.is_some()
+    match p2 {
+        .Some(DataUriPayload.Image { image }) => assert image.id == 11 && image.data_is_flate
+        _ => assert false
+    }
+
+    // Resolve via data URI twice -> cached after 1st decode!
+    let b64 = img_test_encode_base64(png.view_of())
+    let uri = "data:image/png;base64,${b64}"
+    assert cache.cached_count() == 0
+    let p3 = try { cache.resolve_src(12, uri)? } catch { PdfError { .. } => { assert false; return } }
+    assert p3.is_some()
+    assert cache.cached_count() == 1
+    let p4 = try { cache.resolve_src(13, uri)? } catch { PdfError { .. } => { assert false; return } }
+    assert p4.is_some()
+    assert cache.cached_count() == 1
+
+    cache.clear_named()
+    assert cache.named_count() == 0 && cache.cached_count() == 1
+    cache.clear_all()
+    assert cache.cached_count() == 0
+}

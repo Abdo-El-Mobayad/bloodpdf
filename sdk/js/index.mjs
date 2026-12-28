@@ -328,6 +328,188 @@ async function loadWasmModule(source) {
 }
 
 /**
+ * Validate an optional `maxMemoryBytes` budget.
+ * @param {number | undefined | null} value
+ * @returns {number | null}
+ */
+function normalizeMaxMemoryBytes(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new TypeError(`Invalid maxMemoryBytes: expected a positive finite number, got ${value}`);
+  }
+  return Math.floor(value);
+}
+
+/**
+ * Encode raw 8-bit RGBA pixels into an uncompressed 32-bit BGRA BMP (top-down),
+ * enabling zero-dependency custom/browser AVIF or lossy WebP decoding without bloating Wasm.
+ * @param {number} width
+ * @param {number} height
+ * @param {Uint8Array} rgba
+ * @returns {Uint8Array}
+ */
+function encodeRgbaToBmp(width, height, rgba) {
+  const pixelBytes = width * height * 4;
+  const totalSize = 54 + pixelBytes;
+  const out = new Uint8Array(totalSize);
+  const v = new DataView(out.buffer);
+  out[0] = 0x42; // 'B'
+  out[1] = 0x4d; // 'M'
+  v.setUint32(2, totalSize, true);
+  v.setUint32(10, 54, true); // pixel data offset
+  v.setUint32(14, 40, true); // BITMAPINFOHEADER
+  v.setInt32(18, width, true);
+  v.setInt32(22, -height, true); // negative = top-down
+  v.setUint16(26, 1, true); // planes
+  v.setUint16(28, 32, true); // 32-bit BGRA
+  v.setUint32(34, pixelBytes, true);
+  let dst = 54;
+  for (let i = 0; i < pixelBytes; i += 4) {
+    out[dst++] = rgba[i + 2]; // B
+    out[dst++] = rgba[i + 1]; // G
+    out[dst++] = rgba[i]; // R
+    out[dst++] = rgba[i + 3]; // A
+  }
+  return out;
+}
+
+function bytesToBase64(bytes) {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+  }
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function base64ToBytes(b64) {
+  const clean = b64.replace(/\s+/g, '');
+  if (typeof Buffer !== 'undefined') {
+    const buf = Buffer.from(clean, 'base64');
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  const bin = atob(clean);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/**
+ * Normalize an `imageDecoder` return value (`Uint8Array` or `{ width, height, rgba }`) into
+ * a `data:image/...;base64,...` URI supported natively by bloodpdf core.
+ * @param {Uint8Array | ArrayBuffer | ArrayBufferView | { width: number, height: number, rgba: Uint8Array | Uint8ClampedArray } | null | undefined} decoded
+ * @returns {string | null}
+ */
+function normalizeDecodedImageToDataUri(decoded) {
+  if (!decoded) return null;
+  if (decoded instanceof Uint8Array || decoded instanceof ArrayBuffer || ArrayBuffer.isView(decoded)) {
+    const bytes = toUint8Array(decoded);
+    const mime =
+      bytes[0] === 0x89 && bytes[1] === 0x50
+        ? 'image/png'
+        : bytes[0] === 0xff && bytes[1] === 0xd8
+          ? 'image/jpeg'
+          : bytes[0] === 0x47 && bytes[1] === 0x49
+            ? 'image/gif'
+            : 'image/bmp';
+    return `data:${mime};base64,${bytesToBase64(bytes)}`;
+  }
+  if (
+    typeof decoded === 'object' &&
+    typeof decoded.width === 'number' &&
+    typeof decoded.height === 'number' &&
+    decoded.rgba
+  ) {
+    const rgba = toUint8Array(decoded.rgba);
+    const bmp = encodeRgbaToBmp(decoded.width, decoded.height, rgba);
+    return `data:image/bmp;base64,${bytesToBase64(bmp)}`;
+  }
+  return null;
+}
+
+const EXT_IMAGE_DATA_URI_RE = /data:(image\/(?:webp|avif));base64,([A-Za-z0-9+/=\s]+)/gi;
+
+/**
+ * Synchronous preprocessing of `data:image/webp` / `data:image/avif` URIs via a sync `imageDecoder`.
+ * @param {string} html
+ * @param {((bytes: Uint8Array, mime: string) => any) | null | undefined} imageDecoder
+ * @returns {string}
+ */
+function preprocessHtmlImagesSync(html, imageDecoder) {
+  if (typeof imageDecoder !== 'function') return html;
+  if (!/data:image\/(?:webp|avif);base64,/i.test(html)) return html;
+  return html.replace(EXT_IMAGE_DATA_URI_RE, (full, mime, b64) => {
+    const decoded = imageDecoder(base64ToBytes(b64), mime.toLowerCase());
+    if (decoded && typeof decoded.then === 'function') {
+      throw new BloodPdfError(
+        'Async imageDecoder returned a Promise inside synchronous render(); use renderAsync() or renderDetailedAsync() instead'
+      );
+    }
+    return normalizeDecodedImageToDataUri(decoded) || full;
+  });
+}
+
+/**
+ * Async preprocessing of `data:image/webp` / `data:image/avif` URIs using either a custom
+ * `imageDecoder` or the browser's built-in `createImageBitmap` + `OffscreenCanvas` (zero deps).
+ * @param {string} html
+ * @param {((bytes: Uint8Array, mime: string) => any) | null | undefined} imageDecoder
+ * @returns {Promise<string>}
+ */
+async function preprocessHtmlImagesAsync(html, imageDecoder) {
+  if (!/data:image\/(?:webp|avif);base64,/i.test(html)) return html;
+  const matches = [...html.matchAll(EXT_IMAGE_DATA_URI_RE)];
+  if (matches.length === 0) return html;
+
+  const canBrowserDecode =
+    typeof createImageBitmap === 'function' &&
+    typeof OffscreenCanvas === 'function' &&
+    typeof Blob === 'function';
+
+  if (typeof imageDecoder !== 'function' && !canBrowserDecode) {
+    return html;
+  }
+
+  let out = '';
+  let lastIdx = 0;
+  for (const m of matches) {
+    const full = m[0];
+    const mime = m[1].toLowerCase();
+    const b64 = m[2];
+    const start = m.index ?? 0;
+    out += html.slice(lastIdx, start);
+
+    const raw = base64ToBytes(b64);
+    let replacement = null;
+    if (typeof imageDecoder === 'function') {
+      replacement = normalizeDecodedImageToDataUri(await imageDecoder(raw, mime));
+    } else if (canBrowserDecode) {
+      const bitmap = await createImageBitmap(new Blob([raw], { type: mime }));
+      try {
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(bitmap, 0, 0);
+          const imgData = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+          replacement = normalizeDecodedImageToDataUri({
+            width: bitmap.width,
+            height: bitmap.height,
+            rgba: imgData.data,
+          });
+        }
+      } finally {
+        if (typeof bitmap.close === 'function') bitmap.close();
+      }
+    }
+
+    out += replacement || full;
+    lastIdx = start + full.length;
+  }
+  out += html.slice(lastIdx);
+  return out;
+}
+
+/**
  * Pure-Blood HTML/CSS-to-PDF rendering engine backed by a zero-import Wasm instance.
  */
 export class BloodPdfEngine {
@@ -335,15 +517,20 @@ export class BloodPdfEngine {
    * @param {WebAssembly.Instance} instance
    * @param {WebAssembly.Module} module
    * @param {number | null} wasmBytesLength
+   * @param {{ maxMemoryBytes?: number | null, imageDecoder?: ((bytes: Uint8Array, mime: string) => any) | null }} [config]
    */
-  constructor(instance, module, wasmBytesLength) {
+  constructor(instance, module, wasmBytesLength, config = {}) {
     this._instance = instance;
     this._module = module;
     this._e = instance.exports;
     this._wasmBytesLength = wasmBytesLength;
+    this._maxMemoryBytes = normalizeMaxMemoryBytes(config.maxMemoryBytes);
+    this._imageDecoder = typeof config.imageDecoder === 'function' ? config.imageDecoder : null;
     this._disposed = false;
     /** @type {Array<{ family: string, weight: number, style: 'normal' | 'italic', data: Uint8Array }>} */
     this._registeredFonts = [];
+    /** @type {Array<{ name: string, data: Uint8Array }>} */
+    this._registeredImages = [];
 
     this._handle = this._e.bloodpdf_create();
     if (this._handle === 0n) {
@@ -352,13 +539,13 @@ export class BloodPdfEngine {
   }
 
   /**
-   * Discard a poisoned Wasm instance after a `WebAssembly.RuntimeError`, transparently
-   * re-instantiate a clean instance from the cached `WebAssembly.Module`, re-register
-   * all persistently cached fonts, and throw a clean `BloodPdfError` with `cause`.
-   * @param {WebAssembly.RuntimeError} trapErr
+   * Re-instantiate a clean Wasm instance from the cached `WebAssembly.Module` and restore
+   * all persistently registered fonts and named images.
+   * @param {string} errorMessage
+   * @param {unknown} [cause]
    * @returns {never}
    */
-  _recoverFromTrap(trapErr) {
+  _reinstantiateAndThrow(errorMessage, cause) {
     this._instance = null;
     this._e = null;
     this._handle = 0n;
@@ -371,8 +558,8 @@ export class BloodPdfEngine {
       }
     } catch {
       this._disposed = true;
-      throw new BloodPdfError('Wasm runtime trap; failed to re-instantiate engine', {
-        cause: trapErr,
+      throw new BloodPdfError(`${errorMessage}; failed to re-instantiate engine`, {
+        cause,
       });
     }
 
@@ -381,8 +568,8 @@ export class BloodPdfEngine {
     this._handle = this._e.bloodpdf_create();
     if (this._handle === 0n) {
       this._disposed = true;
-      throw new BloodPdfError('Wasm runtime trap; failed to allocate recovered engine handle', {
-        cause: trapErr,
+      throw new BloodPdfError(`${errorMessage}; failed to allocate recovered engine handle`, {
+        cause,
       });
     }
 
@@ -390,13 +577,48 @@ export class BloodPdfEngine {
       for (const cached of this._registeredFonts) {
         this._registerFontOnHandle(this._handle, cached);
       }
+      for (const img of this._registeredImages) {
+        this._registerImageOnHandle(this._handle, img.name, img.data);
+      }
     } catch {
-      // Keep the freshly allocated handle usable even if a cached font could not be re-registered.
+      // Keep the freshly allocated handle usable even if a cached asset could not be restored.
     }
 
-    throw new BloodPdfError('Wasm runtime trap; engine recovered cleanly', {
-      cause: trapErr,
-    });
+    throw new BloodPdfError(errorMessage, cause !== undefined ? { cause } : {});
+  }
+
+  /**
+   * Discard a poisoned Wasm instance after a `WebAssembly.RuntimeError`, transparently
+   * re-instantiate a clean instance, restore cached fonts & images, and throw `BloodPdfError`.
+   * @param {WebAssembly.RuntimeError} trapErr
+   * @returns {never}
+   */
+  _recoverFromTrap(trapErr) {
+    this._reinstantiateAndThrow('Wasm runtime trap; engine recovered cleanly', trapErr);
+  }
+
+  /**
+   * Enforce an active `maxMemoryBytes` limit on Wasm linear memory.
+   * If exceeded, discards the oversized Wasm instance, restores a clean instance, and throws `BloodPdfError`.
+   * @param {number | null} limitBytes
+   */
+  _checkMemoryLimit(limitBytes) {
+    if (limitBytes === null || limitBytes <= 0) return;
+    const current = this._e.memory.buffer.byteLength;
+    if (current > limitBytes) {
+      this._reinstantiateAndThrow(
+        `Wasm memory budget exceeded (${current} bytes > maxMemoryBytes ${limitBytes} bytes); engine recovered cleanly`
+      );
+    }
+  }
+
+  /**
+   * Current Wasm linear memory byte size.
+   * @returns {number}
+   */
+  get memoryBytes() {
+    this._ensureActive();
+    return this._e.memory.buffer.byteLength;
   }
 
   /**
@@ -614,7 +836,114 @@ export class BloodPdfEngine {
   }
 
   /**
-   * Reset this engine instance (clears registered fonts, cached output, and diagnostics).
+   * Register a named image (PNG, JPEG, BMP, GIF) on a specific engine handle.
+   * @param {bigint} handle
+   * @param {string} name
+   * @param {Uint8Array | ArrayBuffer | ArrayBufferView} data
+   * @returns {number}
+   */
+  _registerImageOnHandle(handle, name, data) {
+    if (typeof this._e.bloodpdf_register_image !== 'function') {
+      throw new BloodPdfError('Loaded bloodpdf.wasm does not export bloodpdf_register_image');
+    }
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      throw new TypeError('Image registration requires a non-empty `name` string');
+    }
+    const dataBytes = toUint8Array(data);
+    if (dataBytes.byteLength === 0) {
+      throw new BloodPdfError(`Image "${name}" has empty data`);
+    }
+    const nameBytes = textEncoder.encode(name.trim());
+    const nameSlice = this._writeBytes(nameBytes);
+    const dataSlice = this._writeBytes(dataBytes);
+    let trapped = false;
+    try {
+      const rc = Number(
+        this._e.bloodpdf_register_image(
+          handle,
+          nameSlice.ptr,
+          nameSlice.len,
+          dataSlice.ptr,
+          dataSlice.len
+        )
+      );
+      if (rc < 0) {
+        const msg = this._readError(handle);
+        throw new BloodPdfError(msg || `bloodpdf_register_image failed (${rc})`, { code: rc });
+      }
+      return rc;
+    } catch (err) {
+      if (err instanceof WebAssembly.RuntimeError) {
+        trapped = true;
+      }
+      throw err;
+    } finally {
+      if (!trapped) {
+        this._freeSlice(dataSlice);
+        this._freeSlice(nameSlice);
+      }
+    }
+  }
+
+  /**
+   * Register a named image (PNG, JPEG, BMP, GIF) persistently on this engine instance.
+   * Pre-decodes & caches its PDF XObject stream once for ~0 ms reuse across renders.
+   * Reference in HTML via `<img src="name">` or `<img src="bloodpdf://name">`.
+   * @param {string} name
+   * @param {Uint8Array | ArrayBuffer | ArrayBufferView} data
+   * @returns {number} Total registered named images on this engine
+   */
+  registerImage(name, data) {
+    this._ensureActive();
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      throw new TypeError('Image registration requires a non-empty `name` string');
+    }
+    const trimmed = name.trim();
+    const copy = toUint8Array(data).slice();
+    try {
+      const rc = this._registerImageOnHandle(this._handle, trimmed, copy);
+      this._checkMemoryLimit(this._maxMemoryBytes);
+      const existingIdx = this._registeredImages.findIndex((item) => item.name === trimmed);
+      if (existingIdx >= 0) {
+        this._registeredImages[existingIdx] = { name: trimmed, data: copy };
+      } else {
+        this._registeredImages.push({ name: trimmed, data: copy });
+      }
+      return rc;
+    } catch (err) {
+      if (err instanceof WebAssembly.RuntimeError) {
+        this._recoverFromTrap(err);
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Remove all persistently registered named images and cached decoded image streams.
+   */
+  clearImages() {
+    this._ensureActive();
+    if (typeof this._e.bloodpdf_clear_images !== 'function') {
+      this._registeredImages = [];
+      return;
+    }
+    try {
+      const rc = Number(this._e.bloodpdf_clear_images(this._handle));
+      if (rc < 0) {
+        throw new BloodPdfError(`bloodpdf_clear_images failed (${rc})`, { code: rc });
+      }
+      this._registeredImages = [];
+    } catch (err) {
+      if (err instanceof WebAssembly.RuntimeError) {
+        this._registeredImages = [];
+        this._recoverFromTrap(err);
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Reset this engine instance (clears registered fonts, images, cached output, and diagnostics).
    */
   reset() {
     this._ensureActive();
@@ -624,9 +953,11 @@ export class BloodPdfEngine {
         throw new BloodPdfError(`bloodpdf_reset failed (${rc})`, { code: rc });
       }
       this._registeredFonts = [];
+      this._registeredImages = [];
     } catch (err) {
       if (err instanceof WebAssembly.RuntimeError) {
         this._registeredFonts = [];
+        this._registeredImages = [];
         this._recoverFromTrap(err);
       }
       throw err;
@@ -652,6 +983,16 @@ export class BloodPdfEngine {
     }
 
     const t0 = nowMs();
+    const limitBytes =
+      options.maxMemoryBytes !== undefined
+        ? normalizeMaxMemoryBytes(options.maxMemoryBytes)
+        : this._maxMemoryBytes;
+    const activeDecoder =
+      typeof options.imageDecoder === 'function' ? options.imageDecoder : this._imageDecoder;
+    const preparedHtml = preprocessHtmlImagesSync(html, activeDecoder);
+
+    this._checkMemoryLimit(limitBytes);
+
     const extraCss = Array.isArray(options.css)
       ? options.css.join('\n')
       : typeof options.css === 'string'
@@ -664,7 +1005,7 @@ export class BloodPdfEngine {
     // If per-call `options.fonts` are passed, use a dedicated ephemeral handle so
     // persistent fonts registered via `engine.registerFont()` are never clobbered.
     const perCallFonts = Array.isArray(options.fonts) && options.fonts.length > 0;
-    const htmlBytes = textEncoder.encode(html);
+    const htmlBytes = textEncoder.encode(preparedHtml);
     const cssBytes = textEncoder.encode(extraCss);
     let handle = 0n;
     let htmlSlice = { ptr: 0, len: 0 };
@@ -680,6 +1021,9 @@ export class BloodPdfEngine {
       if (perCallFonts) {
         for (const f of options.fonts) {
           this._registerFontOnHandle(handle, f);
+        }
+        for (const img of this._registeredImages) {
+          this._registerImageOnHandle(handle, img.name, img.data);
         }
       }
 
@@ -745,6 +1089,12 @@ export class BloodPdfEngine {
       // Immediately release internal PDF buffer in Wasm heap to keep memory footprint low.
       this._e.bloodpdf_free_output(handle);
 
+      // Enforce optional Wasm linear-memory budget (recovers cleanly to a fresh instance if exceeded).
+      if (limitBytes !== null && this._e.memory.buffer.byteLength > limitBytes) {
+        trapped = true;
+        this._checkMemoryLimit(limitBytes);
+      }
+
       const renderMs = Math.max(0, nowMs() - t0);
       return {
         pdf,
@@ -781,6 +1131,33 @@ export class BloodPdfEngine {
   }
 
   /**
+   * Async render supporting async `imageDecoder` or browser `createImageBitmap` for AVIF / lossy WebP.
+   * @param {string} html
+   * @param {Parameters<BloodPdfEngine['renderDetailed']>[1]} [options]
+   * @returns {Promise<{ pdf: Uint8Array, pageCount: number, renderMs: number, bytes: number, warnings: string[] }>}
+   */
+  async renderDetailedAsync(html, options = {}) {
+    this._ensureActive();
+    if (typeof html !== 'string') {
+      throw new TypeError('html must be a string');
+    }
+    const activeDecoder =
+      typeof options.imageDecoder === 'function' ? options.imageDecoder : this._imageDecoder;
+    const preparedHtml = await preprocessHtmlImagesAsync(html, activeDecoder);
+    return this.renderDetailed(preparedHtml, { ...options, imageDecoder: null });
+  }
+
+  /**
+   * Async render returning PDF 1.7 bytes (`Uint8Array`).
+   * @param {string} html
+   * @param {Parameters<BloodPdfEngine['renderDetailed']>[1]} [options]
+   * @returns {Promise<Uint8Array>}
+   */
+  async renderAsync(html, options = {}) {
+    return (await this.renderDetailedAsync(html, options)).pdf;
+  }
+
+  /**
    * Release the underlying Wasm engine handle.
    */
   dispose() {
@@ -792,17 +1169,37 @@ export class BloodPdfEngine {
       }
       this._handle = 0n;
       this._registeredFonts = [];
+      this._registeredImages = [];
       this._disposed = true;
     }
   }
 }
 
+function isEngineOptionsObject(arg) {
+  if (!arg || typeof arg !== 'object') return false;
+  if (arg instanceof Uint8Array || arg instanceof ArrayBuffer || ArrayBuffer.isView(arg)) return false;
+  if (arg instanceof WebAssembly.Module || arg instanceof URL) return false;
+  if (typeof Response !== 'undefined' && arg instanceof Response) return false;
+  return true;
+}
+
 /**
  * Load `bloodpdf.wasm`, verify ZERO host imports, and return a ready `BloodPdfEngine`.
- * @param {Uint8Array | ArrayBuffer | ArrayBufferView | WebAssembly.Module | URL | Response | string} [wasmSource]
+ * Supports `createEngine()`, `createEngine(wasmSource)`, `createEngine({ wasmSource, maxMemoryBytes, imageDecoder })`,
+ * and `createEngine(wasmSource, { maxMemoryBytes, imageDecoder })`.
+ * @param {Uint8Array | ArrayBuffer | ArrayBufferView | WebAssembly.Module | URL | Response | string | { wasmSource?: any, maxMemoryBytes?: number, imageDecoder?: (bytes: Uint8Array, mime: string) => any }} [wasmSourceOrOptions]
+ * @param {{ maxMemoryBytes?: number, imageDecoder?: (bytes: Uint8Array, mime: string) => any }} [options]
  * @returns {Promise<BloodPdfEngine>}
  */
-export async function createEngine(wasmSource) {
+export async function createEngine(wasmSourceOrOptions, options = {}) {
+  let wasmSource = wasmSourceOrOptions;
+  let config = options || {};
+  if (isEngineOptionsObject(wasmSourceOrOptions)) {
+    config = wasmSourceOrOptions;
+    wasmSource = wasmSourceOrOptions.wasmSource;
+  }
+  const maxMemoryBytes = normalizeMaxMemoryBytes(config.maxMemoryBytes);
+
   const { module, byteLength } = await loadWasmModule(wasmSource);
 
   const imports = WebAssembly.Module.imports(module);
@@ -846,7 +1243,10 @@ export async function createEngine(wasmSource) {
     e.__wasm_call_ctors();
   }
 
-  return new BloodPdfEngine(instance, module, byteLength);
+  return new BloodPdfEngine(instance, module, byteLength, {
+    maxMemoryBytes,
+    imageDecoder: config.imageDecoder,
+  });
 }
 
 /** @type {Promise<BloodPdfEngine> | null} */

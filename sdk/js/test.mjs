@@ -1276,6 +1276,190 @@ async function main() {
     }
   });
 
+  // --------------------------------------------------------------------------
+  // 8. Stage 4: GH #4 PNG Fast-Path, ImageCache, BMP/GIF, imageDecoder & maxMemoryBytes
+  // --------------------------------------------------------------------------
+  await test('GH #4: PNG /Predictor 15 raw IDAT pass-through & Indexed PNG /ColorSpace [/Indexed ...]', async () => {
+    // 1. Opaque RGB PNG (color type 2) -> emits /Predictor 15 raw IDAT pass-through
+    const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const ihdrRgb = new Uint8Array(13);
+    const vr = new DataView(ihdrRgb.buffer);
+    vr.setUint32(0, 4, false);
+    vr.setUint32(4, 4, false);
+    ihdrRgb[8] = 8;
+    ihdrRgb[9] = 2; // RGB
+    const rawRgb = new Uint8Array((1 + 4 * 3) * 4);
+    for (let y = 0; y < 4; y++) {
+      rawRgb[y * 13] = 0;
+      for (let x = 0; x < 4; x++) {
+        rawRgb[y * 13 + 1 + x * 3] = 200;
+        rawRgb[y * 13 + 2 + x * 3] = 16;
+        rawRgb[y * 13 + 3 + x * 3] = 46;
+      }
+    }
+    const rgbPng = Buffer.concat([
+      sig,
+      makePngChunk('IHDR', ihdrRgb),
+      makePngChunk('IDAT', deflateSync(rawRgb)),
+      makePngChunk('IEND', new Uint8Array(0)),
+    ]);
+
+    // 2. Indexed PNG (color type 3) -> emits /ColorSpace [/Indexed /DeviceRGB ...] + /Predictor 15
+    const ihdrIdx = new Uint8Array(13);
+    const vi = new DataView(ihdrIdx.buffer);
+    vi.setUint32(0, 4, false);
+    vi.setUint32(4, 4, false);
+    ihdrIdx[8] = 8;
+    ihdrIdx[9] = 3; // Indexed
+    const plte = new Uint8Array([200, 16, 46, 15, 23, 42]);
+    const rawIdx = new Uint8Array((1 + 4) * 4);
+    for (let y = 0; y < 4; y++) {
+      rawIdx[y * 5] = 0;
+      for (let x = 0; x < 4; x++) rawIdx[y * 5 + 1 + x] = (x + y) & 1;
+    }
+    const idxPng = Buffer.concat([
+      sig,
+      makePngChunk('IHDR', ihdrIdx),
+      makePngChunk('PLTE', plte),
+      makePngChunk('IDAT', deflateSync(rawIdx)),
+      makePngChunk('IEND', new Uint8Array(0)),
+    ]);
+
+    const html = `
+      <img src="data:image/png;base64,${rgbPng.toString('base64')}" width="32" height="32" />
+      <img src="data:image/png;base64,${idxPng.toString('base64')}" width="32" height="32" />
+    `;
+    const res = await renderPdfDetailed(html, { pageSize: 'A4' });
+    const { text } = assertValidPdf(res.pdf, 'PNG Predictor 15 + Indexed');
+    assert.equal(res.warnings.length, 0, `unexpected warnings: ${res.warnings.join('; ')}`);
+    assert.ok(text.includes('/Predictor 15'), 'Opaque/Indexed PNG must use /Predictor 15 raw IDAT pass-through');
+    assert.ok(text.includes('/Indexed /DeviceRGB'), 'Indexed PNG must emit /ColorSpace [/Indexed /DeviceRGB ...]');
+  });
+
+  await test('GH #4: Compact Pure-Blood BMP (32-bit RGBA) & GIF89a (transparent) decoders', async () => {
+    // Minimal 2x2 32-bit top-down BMP with varying alpha
+    const bmp = new Uint8Array(54 + 16);
+    const bv = new DataView(bmp.buffer);
+    bmp[0] = 0x42;
+    bmp[1] = 0x4d;
+    bv.setUint32(2, bmp.length, true);
+    bv.setUint32(10, 54, true);
+    bv.setUint32(14, 40, true);
+    bv.setInt32(18, 2, true);
+    bv.setInt32(22, -2, true);
+    bv.setUint16(26, 1, true);
+    bv.setUint16(28, 32, true);
+    bv.setUint32(34, 16, true);
+    bmp.set([46, 16, 200, 255, 42, 23, 15, 128, 42, 23, 15, 128, 46, 16, 200, 255], 54);
+
+    // Minimal valid 2x2 GIF89a with transparent index 1
+    const gif = new Uint8Array([
+      0x47, 0x49, 0x46, 0x38, 0x39, 0x61, // GIF89a
+      0x02, 0x00, 0x02, 0x00, // 2x2
+      0x80, 0x00, 0x00, // GCT flag, 2 colors
+      0xc8, 0x10, 0x2e, 0x00, 0x00, 0x00, // palette [crimson, transparent]
+      0x21, 0xf9, 0x04, 0x01, 0x00, 0x00, 0x01, 0x00, // GCE: transparent index 1
+      0x2c, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, // Image Descriptor
+      0x02, // LZW min code size = 2
+      0x02, 0x4c, 0x01, // compressed 4 pixels [0,1,1,0]
+      0x00, // block terminator
+      0x3b, // trailer
+    ]);
+
+    const html = `
+      <img src="data:image/bmp;base64,${Buffer.from(bmp).toString('base64')}" width="24" height="24" />
+      <img src="data:image/gif;base64,${Buffer.from(gif).toString('base64')}" width="24" height="24" />
+    `;
+    const res = await renderPdfDetailed(html, { pageSize: 'A4' });
+    const { text } = assertValidPdf(res.pdf, 'BMP + GIF');
+    assert.equal(res.warnings.length, 0, `unexpected BMP/GIF warnings: ${res.warnings.join('; ')}`);
+    const imgCount = (text.match(/\/Subtype \/Image/g) || []).length;
+    assert.ok(imgCount >= 4, `expected >= 4 Image XObjects (2 RGB + 2 SMask), got ${imgCount}`);
+    assert.ok(text.includes('/SMask '), 'Expected /SMask alpha mask for 32-bit BMP & transparent GIF');
+  });
+
+  await test('GH #4: engine.registerImage(name, bytes), clearImages(), content-hash cache & custom imageDecoder', async () => {
+    const pngBytes = buildSyntheticRgbaPng(16, 16);
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      assert.equal(engine.registerImage('brand-logo', pngBytes), 1);
+
+      const htmlNamed = `<p>Invoice</p><img src="brand-logo" width="48" height="48" /><img src="bloodpdf://brand-logo" width="24" height="24" />`;
+      const r1 = engine.renderDetailed(htmlNamed, { pageSize: 'A4' });
+      const r2 = engine.renderDetailed(htmlNamed, { pageSize: 'A4' });
+      const { text } = assertValidPdf(r1.pdf, 'registered named image');
+      assert.ok(text.includes('/Subtype /Image') && text.includes('/SMask '), 'Registered RGBA PNG must emit Image + SMask');
+      assert.equal(sha256(r1.pdf), sha256(r2.pdf), 'Cached registered image must be deterministic');
+
+      // Custom imageDecoder hook for external AVIF / WebP data-URIs (zero Wasm bloat)
+      const webpHtml = `<img src="data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=" width="20" height="20" />`;
+      const decodedRes = engine.renderDetailed(webpHtml, {
+        pageSize: 'A4',
+        imageDecoder: (_bytes, mime) => {
+          assert.equal(mime, 'image/webp');
+          return {
+            width: 2,
+            height: 2,
+            rgba: new Uint8Array([
+              200, 16, 46, 255, 15, 23, 42, 180,
+              15, 23, 42, 180, 200, 16, 46, 255,
+            ]),
+          };
+        },
+      });
+      const { text: decTxt } = assertValidPdf(decodedRes.pdf, 'custom imageDecoder');
+      assert.ok(decTxt.includes('/Subtype /Image') && decTxt.includes('/SMask '));
+
+      // clearImages() removes registered named image
+      engine.clearImages();
+      const afterClear = engine.renderDetailed('<img src="brand-logo" width="48" height="48" />', { pageSize: 'A4' });
+      assert.ok(!latin1.decode(afterClear.pdf).includes('/Subtype /Image'), 'clearImages() must drop registered images');
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  await test('Memory budget: optional maxMemoryBytes allows stress50 <= 10 MiB & rejects low limit cleanly with recovery', async () => {
+    const { getPresetById } = await import(pathToFileURL(join(repoRoot, 'web', 'presets.js')).href);
+    const stress50Html = getPresetById('stress50').html;
+
+    // 1. 10 MiB budget cleanly succeeds on 51-page stress50 (with all 5 IBM Plex TTFs!)
+    const engine10 = await createEngine(rawWasmBytes, { maxMemoryBytes: 10 * 1024 * 1024 });
+    try {
+      engine10.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular });
+      engine10.registerFont({ family: 'IBM Plex Sans', weight: 700, style: 'normal', data: plexSansBold });
+      engine10.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'italic', data: plexSansItalic });
+      engine10.registerFont({ family: 'IBM Plex Mono', weight: 400, style: 'normal', data: plexMonoRegular });
+      const res = engine10.renderDetailed(stress50Html, { pageSize: 'A4' });
+      assertValidPdf(res.pdf, 'stress50 under 10 MiB maxMemoryBytes');
+      assert.ok(res.pageCount >= 50);
+      assert.ok(engine10.memoryBytes <= 10 * 1024 * 1024);
+
+      // 2. Per-render strict low budget (1 MiB) cleanly throws BloodPdfError & recovers cleanly!
+      assert.throws(
+        () => engine10.renderDetailed(stress50Html, { pageSize: 'A4', maxMemoryBytes: 1 * 1024 * 1024 }),
+        (err) => err instanceof BloodPdfError && /memory budget exceeded/i.test(err.message)
+      );
+
+      // 3. Engine MUST remain completely usable after memory-budget recovery with fonts intact!
+      const afterRec = engine10.renderDetailed('<h1 style="font-family:\'IBM Plex Sans\'">Recovered ğüşiöç</h1>', { pageSize: 'A4' });
+      const { text } = assertValidPdf(afterRec.pdf, 'post-maxMemoryBytes recovery');
+      assert.ok(text.includes('/Subtype /Type0'), 'Registered fonts must survive maxMemoryBytes recovery');
+    } finally {
+      engine10.dispose();
+    }
+
+    // 4. createEngine({ wasmSource, maxMemoryBytes }) options-object form & validation
+    await assert.rejects(() => createEngine({ wasmSource: rawWasmBytes, maxMemoryBytes: -5 }), TypeError);
+    const engineOpt = await createEngine({ wasmSource: rawWasmBytes, maxMemoryBytes: 10 * 1024 * 1024 });
+    try {
+      const ok = engineOpt.render('<p>Options object createEngine</p>');
+      assertValidPdf(ok, 'createEngine(options)');
+    } finally {
+      engineOpt.dispose();
+    }
+  });
+
   console.log(`\nbloodpdf SDK tests PASSED (${passed}/${passed})`);
 }
 

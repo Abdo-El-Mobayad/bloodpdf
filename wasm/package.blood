@@ -10,6 +10,8 @@ Package {
             "bloodpdf_reset"
             "bloodpdf_clear_fonts"
             "bloodpdf_register_font"
+            "bloodpdf_register_image"
+            "bloodpdf_clear_images"
             "bloodpdf_render"
             "bloodpdf_output_len"
             "bloodpdf_copy_output"

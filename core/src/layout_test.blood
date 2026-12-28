@@ -2139,6 +2139,32 @@ test "layout flex align-items baseline cross-size includes max_baseline plus max
     assert row.rect.h > big.rect.h + 1.0
 }
 
+test "layout css grid column-only definite item stays in DOM order per Grid 8.5" {
+    let html = """
+    <html><head><style>
+      body { margin: 0; }
+      #g { display: grid; grid-template-columns: 60pt 1fr 1fr; width: 200pt; }
+      #a, #b, #c, #d { height: 20pt; }
+      #d { grid-column: 1 / 3; }
+    </style></head><body>
+      <div id="g"><div id="a">A</div><div id="b">B</div><div id="c">C</div><div id="d">D</div></div>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 600.0)
+    let a = lt_must_id(lo, "a")
+    let b = lt_must_id(lo, "b")
+    let c = lt_must_id(lo, "c")
+    let d = lt_must_id(lo, "d")
+    // Row 0: a, b, c; Row 1: d spanning cols 1..3 (must NOT steal Row 0 before a/b/c!)
+    assert lt_approx(a.rect.y, 0.0, 0.1)
+    assert lt_approx(b.rect.y, 0.0, 0.1)
+    assert lt_approx(c.rect.y, 0.0, 0.1)
+    assert lt_approx(d.rect.y, 20.0, 0.1)
+    assert lt_approx(d.rect.x, 0.0, 0.1)
+    assert lt_approx(d.rect.w, 130.0, 0.2)
+}
+
+
 
 
 

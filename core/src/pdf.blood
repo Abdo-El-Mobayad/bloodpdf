@@ -516,6 +516,22 @@ priv fn color_space_name(cs: ImageColorSpace) -> str {
     }
 }
 
+priv fn pdf_add_image_stream_object(
+    mut w: PdfWriter,
+    dict_inner: [u8],
+    data: [u8],
+    mode: u8,
+) -> u32 {
+    if mode == 2u8 {
+        return pdf_add_object(mut w, make_precompressed_stream_object(dict_inner, data, true))
+    }
+    if mode == 1u8 {
+        let z = zlib_compress_fast_with_scratch(data, mut w.deflate)
+        return pdf_add_object(mut w, make_precompressed_stream_object(dict_inner, z.view_of(), true))
+    }
+    pdf_add_object(mut w, make_precompressed_stream_object(dict_inner, data, false))
+}
+
 priv fn emit_image_xobject(mut w: PdfWriter, img: DecodedImage, compress: bool) -> u32 {
     let bpc: u64 = if img.bits_per_component > 0 { img.bits_per_component.to_u64() } else { 8 }
     let cs = color_space_name(img.color_space)
@@ -549,7 +565,8 @@ priv fn emit_image_xobject(mut w: PdfWriter, img: DecodedImage, compress: bool) 
                 sb.push_str(" /Height ")
                 sb.push_u64(img.height.to_u64())
                 sb.push_str(" /ColorSpace /DeviceGray /BitsPerComponent 8")
-                .Some(pdf_add_stream_object(mut w, sb.view_of(), img.alpha.view_of(), compress))
+                let smode: u8 = if img.alpha_is_flate { 2u8 } else if compress { 1u8 } else { 0u8 }
+                .Some(pdf_add_image_stream_object(mut w, sb.view_of(), img.alpha.view_of(), smode))
             } else {
                 .None
             }
@@ -560,9 +577,30 @@ priv fn emit_image_xobject(mut w: PdfWriter, img: DecodedImage, compress: bool) 
             db.push_str(" /Height ")
             db.push_u64(img.height.to_u64())
             db.push_str(" /ColorSpace ")
-            db.push_str(cs)
+            if !img.palette.is_empty() && img.palette.len() >= 3u64 {
+                let hival = (img.palette.len() / 3u64) - 1u64
+                db.push_str("[/Indexed /DeviceRGB ")
+                db.push_u64(hival)
+                db.push_str(" <")
+                for pi in 0..img.palette.len() {
+                    push_hex_u8(mut db, img.palette[pi])
+                }
+                db.push_str(">]")
+            } else {
+                db.push_str(cs)
+            }
             db.push_str(" /BitsPerComponent ")
             db.push_u64(bpc)
+            if img.png_predictor == 15u8 && img.data_is_flate {
+                let pcols: u64 = if img.png_colors > 0u8 { img.png_colors.to_u64() } else { 3u64 }
+                db.push_str(" /DecodeParms << /Predictor 15 /Colors ")
+                db.push_u64(pcols)
+                db.push_str(" /BitsPerComponent ")
+                db.push_u64(bpc)
+                db.push_str(" /Columns ")
+                db.push_u64(img.width.to_u64())
+                db.push_str(" >>")
+            }
             if img.invert_cmyk && img.color_space == ImageColorSpace.DeviceCMYK {
                 db.push_str(" /Decode [1 0 1 0 1 0 1 0]")
             }
@@ -571,7 +609,8 @@ priv fn emit_image_xobject(mut w: PdfWriter, img: DecodedImage, compress: bool) 
                 db.push_u64(sid.to_u64())
                 db.push_str(" 0 R")
             }
-            pdf_add_stream_object(mut w, db.view_of(), img.data.view_of(), compress)
+            let dmode: u8 = if img.data_is_flate { 2u8 } else if compress { 1u8 } else { 0u8 }
+            pdf_add_image_stream_object(mut w, db.view_of(), img.data.view_of(), dmode)
         }
     }
 }

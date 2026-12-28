@@ -95,6 +95,15 @@ test "zlib compresses repetitive PDF stream strongly and roundtrips exact" {
     for i in 0..raw.len() {
         assert restored[i] == raw[i]
     }
+
+    // Fast level-1 mode (used for split RGBA RGB + /SMask streams) also roundtrips exact & compresses strongly
+    let fast_z = zlib_compress_fast(raw.view_of())
+    assert fast_z.len() * 4 < raw.len()
+    let fast_back = zlib_decompress(fast_z.view_of())?
+    assert fast_back.len() == raw.len()
+    for i in 0..raw.len() {
+        assert fast_back[i] == raw[i]
+    }
 }
 
 test "zlib roundtrip pseudo-random binary and all 256 byte values" {

@@ -841,5 +841,30 @@ test "streaming renderer 300-row table produces bit-identical PDF across arbitra
     assert engine_test_bytes_contains_ascii(pdf_cli.view_of(), "%%EOF")
 }
 
+test "engine render_html_to_pdf_with_registries resolves registered images and caches repeated renders" {
+    // 2x1 24-bit uncompressed BMP (tiny valid image without external fixtures)
+    let bmp: Vec<u8> = [
+        0x42u8, 0x4Du8, 62u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 54u8, 0u8, 0u8, 0u8,
+        40u8, 0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8,
+        1u8, 0u8, 24u8, 0u8, 0u8, 0u8, 0u8, 0u8, 8u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 0u8, 0u8,
+    ]
+    let fonts = FontRegistry.new()
+    let imgs = ImageCache.new()
+    let cnt = imgs.register_named("logo.bmp", move bmp)
+    assert cnt == 1
+
+    let html = "<html><body><img src=\"logo.bmp\" width=\"20\" height=\"10\" /><img src=\"bloodpdf://logo.bmp\" width=\"20\" height=\"10\" /></body></html>"
+    let r1 = render_html_to_pdf_with_registries(html.clone(), RenderOptions.default(), mut fonts, mut imgs)
+    let r2 = render_html_to_pdf_with_registries(html, RenderOptions.default(), mut fonts, mut imgs)
+    assert r1.page_count == 1u32
+    assert r2.page_count == 1u32
+    assert engine_test_bytes_equal(r1.pdf_bytes.view_of(), r2.pdf_bytes.view_of())
+    assert engine_test_bytes_contains_ascii(r1.pdf_bytes.view_of(), "/Subtype /Image")
+    assert engine_test_bytes_contains_ascii(r1.pdf_bytes.view_of(), "/Width 2 /Height 1")
+}
+
+
 
 

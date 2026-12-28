@@ -1744,3 +1744,47 @@ test "streaming pdf writer flushes chunks incrementally with exact xref offsets 
     assert bytes_contains_ascii(final_bytes.view_of(), "/Resources 6 0 R")
     assert bytes_contains_ascii(final_bytes.view_of(), "/Contents [")
 }
+
+test "pdf image xobject emits png predictor 15 passthrough indexed palette and precompressed smask" {
+    let raw_row: Vec<u8> = [0u8, 0u8, 1u8] // filter=None + 2 indexed pixels
+    let idat = zlib_compress(raw_row.view_of())
+    let alpha_raw: Vec<u8> = [255u8, 128u8]
+    let alpha_z = zlib_compress(alpha_raw.view_of())
+    let pal: Vec<u8> = [255u8, 0u8, 0u8, 0u8, 0u8, 255u8]
+    let img = DecodedImage {
+        id: 1u32
+        format: ImageFormat.Png
+        width: 2u32
+        height: 1u32
+        bits_per_component: 8u8
+        color_space: ImageColorSpace.DeviceRGB
+        data: move idat
+        alpha: move alpha_z
+        data_is_flate: true
+        alpha_is_flate: true
+        png_predictor: 15u8
+        png_colors: 1u8
+        palette: move pal
+    }
+    let page = PageDisplayList {
+        width: 200.0
+        height: 200.0
+        commands: [DrawCommand.DrawImage { image_id: 1u32, rect: Rect { x: 10.0, y: 10.0, w: 20.0, h: 10.0 } }]
+        links: []
+    }
+    let doc = PdfDocument {
+        meta: DocumentMeta.default()
+        pages: [move page]
+        fonts: []
+        images: [move img]
+        outlines: []
+        compress: false
+    }
+    let pdf = write_pdf(doc)?
+    let _ = verify_all_xref_offsets(pdf.view_of())
+    assert bytes_contains_ascii(pdf.view_of(), "/ColorSpace [/Indexed /DeviceRGB 1 <FF00000000FF>]")
+    assert bytes_contains_ascii(pdf.view_of(), "/DecodeParms << /Predictor 15 /Colors 1 /BitsPerComponent 8 /Columns 2 >>")
+    assert bytes_contains_ascii(pdf.view_of(), "/SMask ")
+    assert bytes_contains_ascii(pdf.view_of(), "/Filter /FlateDecode")
+}
+

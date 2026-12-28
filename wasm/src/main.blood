@@ -2,6 +2,7 @@ namespace bloodpdf.wasm
 
 priv struct WasmEngine {
     fonts: bloodpdf.FontRegistry
+    images: bloodpdf.ImageCache
     font_count: i32
     font_warnings: Vec<str>
     last_pdf: Vec<u8>
@@ -13,6 +14,7 @@ priv struct WasmEngine {
 priv fn WasmEngine.new() -> WasmEngine {
     WasmEngine {
         fonts: bloodpdf.FontRegistry.new()
+        images: bloodpdf.ImageCache.new()
         font_count: 0
         font_warnings: []
         last_pdf: []
@@ -80,6 +82,7 @@ pub fn bloodpdf_reset(handle: u64) -> i32 {
         return -2
     }
     eng.fonts = bloodpdf.FontRegistry.new()
+    eng.images.clear_all()
     eng.font_count = 0
     eng.font_warnings = []
     eng.last_pdf = []
@@ -102,6 +105,63 @@ pub fn bloodpdf_clear_fonts(handle: u64) -> i32 {
     eng.fonts = bloodpdf.FontRegistry.new()
     eng.font_count = 0
     eng.font_warnings = []
+    std.hot.box_put(handle, move eng)
+    0
+}
+
+/// Registers a named image (PNG, JPEG, BMP, GIF) on the persistent engine handle,
+/// pre-encoding its PDF XObject stream once for ~0 ms reuse across renders.
+/// Resolvable in HTML via `<img src="name">` or `<img src="bloodpdf://name">`.
+/// Returns total registered named image count (> 0) on success, or < 0 on error.
+@export("bloodpdf_register_image")
+pub fn bloodpdf_register_image(
+    handle: u64,
+    name: [u8],
+    img_data: [u8],
+) -> i32 {
+    if handle == 0 {
+        return -1
+    }
+    let .Some(eng) = std.hot.try_box_take<WasmEngine>(handle) else {
+        return -2
+    }
+
+    let rc: i32 = if img_data.len() == 0 {
+        eng.last_error = "empty image data"
+        -3
+    } else {
+        let raw_name = std.text.from_utf8_lossy(name)
+        let trimmed = raw_name.trim()
+        if trimmed.is_empty() {
+            eng.last_error = "empty image name"
+            -4
+        } else {
+            let img_bytes = Vec.filled<u8>(img_data.len(), 0)
+            let _ = std.slice.copy_bytes(mut img_bytes.view_of_mut(), img_data)
+            let res = eng.images.register_named(trimmed, move img_bytes)
+            if res < 0 {
+                eng.last_error = "failed to decode registered image '$trimmed'"
+            } else {
+                eng.last_error = ""
+            }
+            res
+        }
+    }
+
+    std.hot.box_put(handle, move eng)
+    rc
+}
+
+/// Clears all registered named images and cached decoded image streams on the handle.
+@export("bloodpdf_clear_images")
+pub fn bloodpdf_clear_images(handle: u64) -> i32 {
+    if handle == 0 {
+        return -1
+    }
+    let .Some(eng) = std.hot.try_box_take<WasmEngine>(handle) else {
+        return -2
+    }
+    eng.images.clear_all()
     std.hot.box_put(handle, move eng)
     0
 }
@@ -233,7 +293,12 @@ pub fn bloodpdf_render(
     opts.landscape = landscape != 0
     opts.extra_css = move css_str
 
-    let res = bloodpdf.render_html_to_pdf_with_registry(move html_str, move opts, mut eng.fonts)
+    let res = bloodpdf.render_html_to_pdf_with_registries(
+        move html_str,
+        move opts,
+        mut eng.fonts,
+        mut eng.images,
+    )
     eng.fonts.reset_render_state()
 
     eng.last_pdf = move res.pdf_bytes
