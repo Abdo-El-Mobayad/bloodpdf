@@ -1870,3 +1870,50 @@ test "css logical properties resolve physically by direction ltr vs rtl" {
     assert css_test_approx(sr.border_right.width, 3.0) && css_test_approx(sr.border_left.width, 0.0)
     assert css_test_approx(sr.margin_right.resolve(0.0), 4.0) && css_test_approx(sr.margin_left.resolve(0.0), 8.0)
 }
+
+test "goldmine css hyphens keep-all unicode-bidi border color ch logical sizing and @page" {
+    let css = """
+        :root { font-size: 20px; }
+        @page { size: 400px 300px; margin: 10% 1em; border: 4px solid green; }
+        body { margin: 0; background: yellow; }
+        #bdr { border: orange; border-style: none solid; inline-size: 10ch; block-size: 50px; font-family: monospace; font-size: 10pt; }
+        #wb { hyphens: none; word-break: keep-all; white-space: break-spaces; tab-size: 4; }
+    """
+    let html = """
+        <!DOCTYPE html>
+        <div id="bdr">x</div>
+        <div id="wb"><bdi id="i1">a</bdi><bdo id="o1" dir="rtl">b</bdo><span id="a1" dir="auto">c</span></div>
+    """
+    let dom = parse_html(html)
+    let sheet = parse_stylesheet(css)
+    let st = compute_styles(dom, sheet, PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+
+    // Implicit body rule matched on Document root
+    let doc_s = st.style_of(dom.root)
+    assert doc_s.background_color == Color.rgb(255, 255, 0)
+    assert css_test_approx(doc_s.margin_top.resolve(0.0), 0.0)
+
+    // border: orange; border-style: none solid; + monospace 10ch (10 * 10pt * 0.6 = 60pt) + logical sizing
+    let sb = st.style_of(css_find_id(dom, "bdr"))
+    assert sb.border_left.style == BorderStyle.Solid && sb.border_left.color == Color.rgb(255, 165, 0)
+    assert sb.border_top.style == BorderStyle.None
+    assert css_test_approx(sb.width.resolve(0.0), 60.0)
+    assert css_test_approx(sb.height.resolve(0.0), 37.5)
+
+    // hyphens: none, word-break: keep-all, break-spaces, tab-size, <bdi>, <bdo>, dir="auto"
+    let sw = st.style_of(css_find_id(dom, "wb"))
+    assert sw.hyphens_none && sw.word_break_keep_all && sw.white_space == WhiteSpace.BreakSpaces
+    assert css_test_approx(sw.tab_size, 4.0)
+    let si = st.style_of(css_find_id(dom, "i1"))
+    assert si.unicode_bidi == UnicodeBidi.Isolate && si.dir_auto
+    let so = st.style_of(css_find_id(dom, "o1"))
+    assert so.unicode_bidi == UnicodeBidi.BidiOverride && so.direction == Direction.Rtl
+    let sa = st.style_of(css_find_id(dom, "a1"))
+    assert sa.dir_auto
+
+    // @page :root em inheritance (20px = 15pt), 10% of 300px (225pt) = 22.5pt, and @page border
+    let ps = resolve_page_style(sheet, 0, PAGE_A4_WIDTH, PAGE_A4_HEIGHT, 0.0, 0.0, 0.0, 0.0, false)
+    assert css_test_approx(ps.width, 300.0) && css_test_approx(ps.height, 225.0)
+    assert css_test_approx(ps.margin_top, 22.5) && css_test_approx(ps.margin_right, 15.0)
+    assert ps.border_top.style == BorderStyle.Solid && css_test_approx(ps.border_top.width, 3.0)
+}

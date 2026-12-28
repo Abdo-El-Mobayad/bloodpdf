@@ -111,7 +111,7 @@ test "whitespace pre prewrap preline tabs crlf and wrapping behavior" {
     let reg = FontRegistry.new()
 
     // Pre: preserves spaces, expands tab to 4 spaces, normalizes CRLF & CR, never wraps
-    assert collapse_whitespace("  a\tb\r\nc\rd", WhiteSpace.Pre) == "  a    b\nc\nd"
+    assert collapse_whitespace("  a\tb\r\nc\rd", WhiteSpace.Pre) == "  a     b\nc\nd"
     let pre_st = ComputedStyle.default()
     pre_st.white_space = WhiteSpace.Pre
     let pre_lines = wrap_text(reg, 8, "  indented line that is long\n\n  third", 10.0, 40.0, pre_st)
@@ -851,4 +851,59 @@ test "gh6 soft hyphen stripping and chrome css text l3 line breaking" {
     assert bw[0].text == "abc"
     assert bw[1].text == "de-"
     assert bw[2].text == "fg"
+}
+
+test "goldmine arabic joining uax9 bidi explicit isolates brackets capitalize and line break" {
+    // 1. Unicode 18.0 Arabic Joining_Type 12 fixed codepoints
+    assert arabic_join_type(0x061Cu32) == ArabicJoinType.Transparent
+    assert arabic_join_type(0x08ADu32) == ArabicJoinType.NonJoining
+    assert arabic_join_type(0x08C9u32) == ArabicJoinType.NonJoining
+    for cp in 0x08CAu32..0x08D3u32 {
+        assert arabic_join_type(cp) == ArabicJoinType.Transparent
+    }
+
+    // 2. UAX #9 LRM/RLM, RLO/LRO, LRI/RLI/FSI/PDI, N0 trailing-NSM, BD16 overflow, Unicode brackets
+    let rlo_cps = decode_utf8_codepoints("a \u{202E}ABC\u{202C} b")
+    let rlo_lv = bidi_resolve_levels(rlo_cps.view_of(), false)
+    assert rlo_lv[0] == 0u8 && rlo_lv[3] == 1u8 && rlo_lv[4] == 1u8 && rlo_lv[5] == 1u8 && rlo_lv[8] == 0u8
+    assert bidi_first_strong_rtl(decode_utf8_codepoints("123 \u{2066}abc\u{2069} مرحبا").view_of())
+    assert !bidi_first_strong_rtl(decode_utf8_codepoints("123 \u{2067}مرحبا\u{2069} abc").view_of())
+    // FSI isolates RTL inside LTR without leaking RTL direction to following neutral/digits
+    let fsi_cps = decode_utf8_codepoints("User \u{2068}إيان\u{2069}: 90")
+    let fsi_lv = bidi_resolve_levels(fsi_cps.view_of(), false)
+    assert fsi_lv[fsi_cps.len() - 1] == 0u8
+    // Fullwidth & angle paired brackets U+FF08/FF09, U+2329/3009
+    let fb_cps = decode_utf8_codepoints("א\u{FF08}a\u{FF09}א")
+    let fb_lv = bidi_resolve_levels(fb_cps.view_of(), true)
+    assert fb_lv[1] == 1u8 && fb_lv[2] == 2u8 && fb_lv[3] == 1u8
+    // N0 trailing NSM after paired bracket inherits resolved bracket direction + U+20D6 NSM + X9 run merge
+    let nsm_cps = decode_utf8_codepoints("א(a\u{0301})\u{0301}b")
+    let nsm_lv = bidi_resolve_levels(nsm_cps.view_of(), false)
+    assert nsm_lv[1] == 0u8 && nsm_lv[4] == 0u8 && nsm_lv[5] == 0u8
+    assert text_is_combining_mark(0x20D6u32)
+    let x9_cps = decode_utf8_codepoints("א\u{202D}\u{202C}ב")
+    let x9_runs = bidi_split_visual_runs(x9_cps.view_of(), false)
+    assert x9_runs.len() == 1 && x9_runs[0].is_rtl
+    let zwj_cps = decode_utf8_codepoints("\u{200D}ب\u{200D}")
+    let zwj_runs = bidi_split_visual_runs(zwj_cps.view_of(), true)
+    assert zwj_runs.len() == 1 && zwj_runs[0].start == 0 && zwj_runs[0].end == 3 && zwj_runs[0].is_rtl
+
+    // 3. text-transform: capitalize leading punctuation
+    assert transform_text("({[-\u{2013}\"\u{00AB}'.<?!transform", TextTransform.Capitalize) == "({[-\u{2013}\"\u{00AB}'.<?!Transform"
+    assert transform_text("don't stop", TextTransform.Capitalize) == "Don't Stop"
+
+    // 4. hyphens: none, ZWSP, WJ, keep-all, break-spaces & tab-size
+    let reg = FontRegistry.new()
+    let st = ComputedStyle.default()
+    st.font_size = 10.0
+    st.hyphens_none = true
+    let hn = wrap_text(reg, 8, "abc\u{00AD}def", 10.0, 20.0, st)
+    assert hn.len() == 2 && hn[0].text == "abc" && hn[1].text == "def"
+    let st_zw = ComputedStyle.default()
+    st_zw.font_size = 10.0
+    let zw = wrap_text(reg, 8, "aaaa\u{200B}bbbb", 10.0, 30.0, st_zw)
+    assert zw.len() == 2 && zw[0].text == "aaaa" && zw[1].text == "bbbb"
+    let wj = wrap_text(reg, 8, "aaa-\u{2060}bbb", 10.0, 30.0, st_zw)
+    assert wj[0].text != "aaa-"
+    assert collapse_whitespace_tab("a\tb", WhiteSpace.BreakSpaces, 4.0) == "a   b"
 }

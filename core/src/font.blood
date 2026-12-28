@@ -135,7 +135,7 @@ pub fn std14_metrics(font: Standard14Font) -> FontMetrics {
     }
 }
 
-priv const WINANSI_80_9F: [u16; 32] = [
+const WINANSI_80_9F: [u16; 32] = [
     0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
     0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
     0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
@@ -348,7 +348,7 @@ pub fn std14_glyph_width(font: Standard14Font, cp: u32) -> u16 {
     if cp == 9 { // tab -> 4 spaces
         return std14_glyph_width(font, 32) * 4
     }
-    if cp < 32 || cp == 0x00ADu32 {
+    if cp < 32 || is_format_ignorable_cp(cp) {
         return 0
     }
     match font {
@@ -2912,7 +2912,7 @@ pub fn FontRegistry.text_all_in_font(reg: FontRegistry, font_id: u32, text: str)
     let pos: u64 = 0
     while pos < n {
         let (cp, next_pos) = font_next_utf8_cp(text, pos)
-        if cp >= 32 && cp != 0x00ADu32 && cp != 0x200C && cp != 0x200D && !reg.has_glyph(font_id, cp) {
+        if cp >= 32 && !is_format_ignorable_cp(cp) && !reg.has_glyph(font_id, cp) {
             return false
         }
         pos = next_pos
@@ -2928,7 +2928,7 @@ pub fn FontRegistry.resolve_for_codepoint_with_primary(
     style: FontStyle,
     cp: u32,
 ) -> u32 {
-    if cp < 32 || cp == 0x00ADu32 || cp == 0x200C || cp == 0x200D || reg.has_glyph(primary, cp) {
+    if cp < 32 || is_format_ignorable_cp(cp) || reg.has_glyph(primary, cp) {
         return primary
     }
 
@@ -3068,7 +3068,7 @@ pub fn FontRegistry.ch_pt(reg: FontRegistry, font_id: u32, font_size: f64) -> f6
 }
 
 pub fn FontRegistry.measure_codepoint(reg: FontRegistry, font_id: u32, cp: u32, font_size: f64) -> f64 {
-    if cp == 0x00ADu32 {
+    if is_format_ignorable_cp(cp) {
         return 0.0
     }
     if font_id >= 14 {
@@ -3186,6 +3186,7 @@ pub fn font_needs_complex_shaping(text: str) -> bool {
         let (cp, next_pos) = font_next_utf8_cp(text, pos)
         if text_is_rtl_cp(cp) || text_is_combining_mark(cp)
             || (cp >= 0x0900 && cp <= 0x097F) || cp == 0x0E33
+            || (cp >= 0x202Au32 && cp <= 0x202Eu32) || (cp >= 0x2066u32 && cp <= 0x2069u32)
         {
             return true
         }
@@ -3822,11 +3823,11 @@ priv fn font_shape_devanagari_cluster(
         }
         let _ = ot_run_feats(b, gsub_off, gsub_end, gdef_off, gdef_end, dev2, [font_tag(99, 106, 99, 116)], 0u8, mut cl)
     }
-    // Strip ZWNJ / ZWJ sentinels after joining/conjunct GSUB (HarfBuzz delete_default_ignorables)
+    // Strip default-ignorable sentinels after joining/conjunct GSUB (HarfBuzz delete_default_ignorables)
     let cw: u64 = 0
     for cr in 0..cl.len() {
         let u = cl[cr].to_uni_cp
-        if u != 0x200Cu32 && u != 0x200Du32 {
+        if !is_format_ignorable_cp(u) {
             cl[cw] = cl[cr]
             cw += 1
         }
@@ -4073,6 +4074,8 @@ pub fn font_shape_complex_ttf(ttf: ParsedTrueType, text: str, allow_liga: bool) 
     let has_rtl = text_has_rtl_chars(text)
     let spans: Vec<BidiRunSpan> = if has_rtl {
         bidi_split_visual_runs(cps.view_of(), true)
+    } else if text_has_bidi_controls(text) {
+        bidi_split_visual_runs(cps.view_of(), false)
     } else {
         [BidiRunSpan { start: 0, end: cps.len(), is_rtl: false }]
     }
@@ -4095,8 +4098,8 @@ pub fn font_shape_complex_ttf(ttf: ParsedTrueType, text: str, allow_liga: bool) 
             let item_forms: Vec<ArabicForm> = Vec.with_capacity<ArabicForm>(slen)
             for k in 0..slen {
                 let cp = cps[span.start + k]
-                if cp == 0x200Du32 { continue }
                 let is_zwnj = cp == 0x200Cu32
+                if !is_zwnj && is_format_ignorable_cp(cp) { continue }
                 let is_mk = !is_zwnj && text_is_combining_mark(cp)
                 let eff_cp = if is_mk || is_zwnj { cp } else { text_mirror_rtl_cp(cp) }
                 let base_gid = if is_zwnj { 0u16 } else { ttf_cmap_lookup(ttf, eff_cp) }
@@ -4277,7 +4280,7 @@ pub fn font_shape_complex_ttf(ttf: ParsedTrueType, text: str, allow_liga: bool) 
                         while ce < span.end && deva_is_matra_or_mark(cps[ce]) { ce += 1 }
                         font_shape_devanagari_cluster(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, cps.view_of(), k, ce, mut items)
                         k = ce
-                    } else {
+                    } else if !is_format_ignorable_cp(cp) {
                         items.push(ShapedGlyphItem {
                             orig_gid: ttf_cmap_lookup(ttf, cp)
                             to_uni_cp: cp
@@ -4290,12 +4293,18 @@ pub fn font_shape_complex_ttf(ttf: ParsedTrueType, text: str, allow_liga: bool) 
                             y_off_1000: 0.0
                         })
                         k += 1
+                    } else {
+                        k += 1
                     }
                 }
             } else {
                 let k: u64 = 0
                 while k < slen {
                     let cp = cps[span.start + k]
+                    if is_format_ignorable_cp(cp) {
+                        k += 1
+                        continue
+                    }
                     let is_mk = text_is_combining_mark(cp)
                     let gid = ttf_cmap_lookup(ttf, cp)
                     let to_uni = cp
@@ -4513,7 +4522,7 @@ pub fn FontRegistry.measure_text(
         let has_prev = false
         while pos < n {
             let (cp1, next_pos) = font_next_utf8_cp(text, pos)
-            if cp1 == 0x00ADu32 {
+            if is_format_ignorable_cp(cp1) {
                 pos = next_pos
                 continue
             }
@@ -4547,7 +4556,7 @@ pub fn FontRegistry.measure_text(
     let pos: u64 = 0
     while pos < n {
         let (cp, next_pos) = font_next_utf8_cp(text, pos)
-        if cp == 0x00ADu32 {
+        if is_format_ignorable_cp(cp) {
             pos = next_pos
             continue
         }
@@ -4718,7 +4727,7 @@ pub fn FontRegistry.shape_run_into(
             let glyph_count: u64 = 0
             while pos < n {
                 let (cp, next_pos) = font_next_utf8_cp(text, pos)
-                if cp == 0x00ADu32 {
+                if is_format_ignorable_cp(cp) {
                     pos = next_pos
                     continue
                 }
@@ -4800,7 +4809,7 @@ pub fn FontRegistry.shape_run_into(
         let pos: u64 = 0
         while pos < n {
             let (cp, next_pos) = font_next_utf8_cp(text, pos)
-            if cp == 0x00ADu32 {
+            if is_format_ignorable_cp(cp) {
                 pos = next_pos
                 continue
             }
@@ -4834,7 +4843,7 @@ pub fn FontRegistry.shape_run_into(
         run_style_idx
     })
     if pool.retain_all_text || font_id < 14 || actual_text {
-        pool.record_text_span(run_idx, text_strip_soft_hyphens(text))
+        pool.record_text_span(run_idx, text_strip_format_ignorables(text))
     }
     if has_y_off {
         pool.record_mark_y_offsets(run_idx, mark_y_tmp.view_of())

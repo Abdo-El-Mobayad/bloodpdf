@@ -581,6 +581,12 @@ priv fn decode_png_impl(id: u32, bytes: [u8], allow_passthrough: bool) -> Decode
         if data_start + chunk_len + 4 > bytes.len() {
             fail PdfError { message: "truncated PNG chunk" }
         }
+        if (c0 & 0x20u8) == 0u8 {
+            let stored_crc = png_u32_be(bytes, data_start + chunk_len)
+            if crc32(bytes[pos + 4..data_start + chunk_len]) != stored_crc {
+                fail PdfError { message: "invalid PNG chunk CRC" }
+            }
+        }
 
         if c0 == 73 && c1 == 72 && c2 == 68 && c3 == 82 { // IHDR
             if chunk_len < 13 {

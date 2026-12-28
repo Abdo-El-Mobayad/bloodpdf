@@ -833,3 +833,24 @@ test "image cache register_named bloodpdf scheme and data uri hit" {
     cache.clear_all()
     assert cache.cached_count() == 0
 }
+
+test "png critical chunk crc32 rejects corrupt ihdr and idat" {
+    let empty: Vec<u8> = []
+    let raw: Vec<u8> = [0, 255, 0, 128]
+    let valid = img_test_make_png(1, 1, 8, 2, empty.view_of(), empty.view_of(), raw.view_of())
+
+    // Corrupt IHDR CRC byte (IHDR starts at 8, len=13 -> CRC at 29..32)
+    let bad_ihdr = valid.clone()
+    bad_ihdr[32] = bad_ihdr[32] ^ 0xFFu8
+    let r1 = try { let _ = decode_png(1, bad_ihdr.view_of())?; false } catch { PdfError { .. } => true }
+    let r2 = try { let _ = decode_png_fast(1, bad_ihdr.view_of())?; false } catch { PdfError { .. } => true }
+    assert r1 && r2
+
+    // Corrupt IDAT CRC byte (last chunk before 12-byte IEND)
+    let bad_idat = valid.clone()
+    let idat_crc_pos = bad_idat.len() - 13
+    bad_idat[idat_crc_pos] = bad_idat[idat_crc_pos] ^ 0x55u8
+    let r3 = try { let _ = decode_png(2, bad_idat.view_of())?; false } catch { PdfError { .. } => true }
+    let r4 = try { let _ = decode_png_fast(2, bad_idat.view_of())?; false } catch { PdfError { .. } => true }
+    assert r3 && r4
+}

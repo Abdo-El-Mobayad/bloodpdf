@@ -25,21 +25,36 @@ priv fn html_is_attr_name_end(b: u8) -> bool {
     html_is_space(b) || b == '=' || b == '>' || b == '/'
 }
 
+pub fn packed_str_idx(tbl: str, needle: str) -> i32 {
+    let klen = needle.len()
+    let tlen = tbl.len()
+    if klen == 0 || klen + 2 > tlen { return -1 }
+    for k in 0..klen {
+        if needle.byte(k) == ';' { return -1 }
+    }
+    let b0 = needle.byte(0)
+    let i: u64 = 1
+    let idx: i32 = 0
+    while i + klen < tlen {
+        if tbl.byte(i) == b0 && tbl.byte(i + klen) == ';' {
+            let eq = for k in 1..klen {
+                if tbl.byte(i + k) != needle.byte(k) { break false }
+            } else { true }
+            if eq { return idx }
+        }
+        while i < tlen && tbl.byte(i) != ';' { i += 1 }
+        i += 1
+        idx += 1
+    }
+    -1
+}
+
+pub fn packed_str_has(tbl: str, needle: str) -> bool {
+    packed_str_idx(tbl, needle) >= 0
+}
+
 priv fn html_is_void_element(tag_lower: str) -> bool {
-    tag_lower == "area"
-        || tag_lower == "base"
-        || tag_lower == "br"
-        || tag_lower == "col"
-        || tag_lower == "embed"
-        || tag_lower == "hr"
-        || tag_lower == "img"
-        || tag_lower == "input"
-        || tag_lower == "link"
-        || tag_lower == "meta"
-        || tag_lower == "param"
-        || tag_lower == "source"
-        || tag_lower == "track"
-        || tag_lower == "wbr"
+    packed_str_has(";area;base;br;col;embed;hr;img;input;link;meta;param;source;track;wbr;", tag_lower)
 }
 
 priv fn html_is_raw_text_element(tag_lower: str) -> bool {
@@ -51,47 +66,11 @@ priv fn html_is_rcdata_element(tag_lower: str) -> bool {
 }
 
 priv fn html_closes_paragraph(tag_lower: str) -> bool {
-    tag_lower == "address"
-        || tag_lower == "article"
-        || tag_lower == "aside"
-        || tag_lower == "blockquote"
-        || tag_lower == "details"
-        || tag_lower == "div"
-        || tag_lower == "dl"
-        || tag_lower == "fieldset"
-        || tag_lower == "figcaption"
-        || tag_lower == "figure"
-        || tag_lower == "footer"
-        || tag_lower == "form"
-        || tag_lower == "h1"
-        || tag_lower == "h2"
-        || tag_lower == "h3"
-        || tag_lower == "h4"
-        || tag_lower == "h5"
-        || tag_lower == "h6"
-        || tag_lower == "header"
-        || tag_lower == "hgroup"
-        || tag_lower == "hr"
-        || tag_lower == "main"
-        || tag_lower == "menu"
-        || tag_lower == "nav"
-        || tag_lower == "ol"
-        || tag_lower == "p"
-        || tag_lower == "pre"
-        || tag_lower == "search"
-        || tag_lower == "section"
-        || tag_lower == "summary"
-        || tag_lower == "table"
-        || tag_lower == "ul"
+    packed_str_has(";address;article;aside;blockquote;details;div;dl;fieldset;figcaption;figure;footer;form;h1;h2;h3;h4;h5;h6;header;hgroup;hr;main;menu;nav;ol;p;pre;search;section;summary;table;ul;", tag_lower)
 }
 
 priv fn html_is_heading_tag(tag_lower: str) -> bool {
-    tag_lower == "h1"
-        || tag_lower == "h2"
-        || tag_lower == "h3"
-        || tag_lower == "h4"
-        || tag_lower == "h5"
-        || tag_lower == "h6"
+    tag_lower.len() == 2 && tag_lower.byte(0) == 'h' && tag_lower.byte(1) >= '1' && tag_lower.byte(1) <= '6'
 }
 
 // ============================================================================
@@ -99,64 +78,21 @@ priv fn html_is_heading_tag(tag_lower: str) -> bool {
 // ============================================================================
 
 priv fn html_push_utf8_scalar(mut out: std.bytes.Bytes, cp: u32) {
-    let code: u32 = if cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
-        0xFFFD
-    } else {
-        cp
-    }
-    if code < 0x80 {
-        out.push_byte(code.to_u8())
-    } else if code < 0x800 {
-        out.push_byte((0xC0 | (code >> 6)).to_u8())
-        out.push_byte((0x80 | (code & 0x3F)).to_u8())
-    } else if code < 0x10000 {
-        out.push_byte((0xE0 | (code >> 12)).to_u8())
-        out.push_byte((0x80 | ((code >> 6) & 0x3F)).to_u8())
-        out.push_byte((0x80 | (code & 0x3F)).to_u8())
-    } else {
-        out.push_byte((0xF0 | (code >> 18)).to_u8())
-        out.push_byte((0x80 | ((code >> 12) & 0x3F)).to_u8())
-        out.push_byte((0x80 | ((code >> 6) & 0x3F)).to_u8())
-        out.push_byte((0x80 | (code & 0x3F)).to_u8())
-    }
+    let code: u32 = if cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) { 0xFFFD } else { cp }
+    let _ = out.push_scalar(code)
 }
 
 // HTML5 numeric character reference C1 control replacements (Windows-1252)
 priv fn html_fix_numeric_cp(cp: u32) -> u32 {
-    match cp {
-        0x00 => 0xFFFD
-        0x80 => 0x20AC
-        0x82 => 0x201A
-        0x83 => 0x0192
-        0x84 => 0x201E
-        0x85 => 0x2026
-        0x86 => 0x2020
-        0x87 => 0x2021
-        0x88 => 0x02C6
-        0x89 => 0x2030
-        0x8A => 0x0160
-        0x8B => 0x2039
-        0x8C => 0x0152
-        0x8E => 0x017D
-        0x91 => 0x2018
-        0x92 => 0x2019
-        0x93 => 0x201C
-        0x94 => 0x201D
-        0x95 => 0x2022
-        0x96 => 0x2013
-        0x97 => 0x2014
-        0x98 => 0x02DC
-        0x99 => 0x2122
-        0x9A => 0x0161
-        0x9B => 0x203A
-        0x9C => 0x0153
-        0x9E => 0x017E
-        0x9F => 0x0178
-        _ => cp
+    if cp == 0 { return 0xFFFD }
+    if cp >= 0x80 && cp <= 0x9F {
+        let mapped = WINANSI_80_9F[(cp - 0x80).to_u64()].to_u32()
+        if mapped != 0 { return mapped }
     }
+    cp
 }
 
-const HTML_ENTITIES_PACKED: str = ";amp=26;AMP=26;lt=3c;LT=3c;gt=3e;GT=3e;quot=22;QUOT=22;apos=27;nbsp=a0;ensp=2002;emsp=2003;thinsp=2009;zwnj=200c;zwj=200d;shy=ad;ndash=2013;mdash=2014;hellip=2026;lsquo=2018;rsquo=2019;sbquo=201a;ldquo=201c;rdquo=201d;bdquo=201e;laquo=ab;raquo=bb;lsaquo=2039;rsaquo=203a;bull=2022;middot=b7;sect=a7;para=b6;dagger=2020;Dagger=2021;permil=2030;prime=2032;Prime=2033;iexcl=a1;iquest=bf;brvbar=a6;macr=af;acute=b4;cedil=b8;uml=a8;ordf=aa;ordm=ba;copy=a9;COPY=a9;reg=ae;REG=ae;trade=2122;TRADE=2122;euro=20ac;pound=a3;yen=a5;cent=a2;curren=a4;times=d7;divide=f7;plusmn=b1;minus=2212;deg=b0;micro=b5;frac14=bc;frac12=bd;frac34=be;sup1=b9;sup2=b2;sup3=b3;not=ac;ne=2260;le=2264;ge=2265;asymp=2248;approx=2248;equiv=2261;infin=221e;sum=2211;prod=220f;radic=221a;part=2202;int=222b;prop=221d;empty=2205;nabla=2207;isin=2208;notin=2209;ni=220b;cap=2229;cup=222a;sub=2282;sup=2283;sube=2286;supe=2287;oplus=2295;otimes=2297;perp=22a5;sdot=22c5;and=2227;or=2228;forall=2200;exist=2203;there4=2234;lowast=2217;ang=2220;sim=223c;cong=2245;larr=2190;uarr=2191;rarr=2192;darr=2193;harr=2194;crarr=21b5;lArr=21d0;uArr=21d1;rArr=21d2;dArr=21d3;hArr=21d4;check=2713;checkmark=2713;cross=2717;star=2606;starf=2605;spades=2660;clubs=2663;hearts=2665;diams=2666;loz=25ca;Agrave=c0;Aacute=c1;Acirc=c2;Atilde=c3;Auml=c4;Aring=c5;AElig=c6;Ccedil=c7;Egrave=c8;Eacute=c9;Ecirc=ca;Euml=cb;Igrave=cc;Iacute=cd;Icirc=ce;Iuml=cf;Ntilde=d1;Ograve=d2;Oacute=d3;Ocirc=d4;Otilde=d5;Ouml=d6;Oslash=d8;Ugrave=d9;Uacute=da;Ucirc=db;Uuml=dc;Yacute=dd;szlig=df;agrave=e0;aacute=e1;acirc=e2;atilde=e3;auml=e4;aring=e5;aelig=e6;ccedil=e7;egrave=e8;eacute=e9;ecirc=ea;euml=eb;igrave=ec;iacute=ed;icirc=ee;iuml=ef;ntilde=f1;ograve=f2;oacute=f3;ocirc=f4;otilde=f5;ouml=f6;oslash=f8;ugrave=f9;uacute=fa;ucirc=fb;uuml=fc;yacute=fd;yuml=ff;OElig=152;oelig=153;Scaron=160;scaron=161;Yuml=178;Gbreve=11e;gbreve=11f;Idot=130;inodot=131;imath=131;Scedil=15e;scedil=15f;Alpha=391;Beta=392;Gamma=393;Delta=394;Epsilon=395;Zeta=396;Eta=397;Theta=398;Iota=399;Kappa=39a;Lambda=39b;Mu=39c;Nu=39d;Xi=39e;Omicron=39f;Pi=3a0;Rho=3a1;Sigma=3a3;Tau=3a4;Upsilon=3a5;Phi=3a6;Chi=3a7;Psi=3a8;Omega=3a9;alpha=3b1;beta=3b2;gamma=3b3;delta=3b4;epsilon=3b5;zeta=3b6;eta=3b7;theta=3b8;iota=3b9;kappa=3ba;lambda=3bb;mu=3bc;nu=3bd;xi=3be;omicron=3bf;pi=3c0;rho=3c1;sigmaf=3c2;sigma=3c3;tau=3c4;upsilon=3c5;phi=3c6;chi=3c7;psi=3c8;omega=3c9;ETH=d0;eth=f0;THORN=de;thorn=fe;fnof=192;Ccaron=10c;ccaron=10d;Zcaron=17d;zcaron=17e;Lstrok=141;lstrok=142;Nacute=143;nacute=144;Sacute=15a;sacute=15b;Zacute=179;zacute=17a;Zdot=17b;zdot=17c;Aogon=104;aogon=105;Eogon=118;eogon=119;ZeroWidthSpace=200b;hairsp=200a;NoBreak=2060;hyphen=2010;dash=2010;horbar=2015;lira=20a4;won=20a9;rupee=20b9;ruble=20bd;alefsym=2135;aleph=2135;weierp=2118;image=2111;real=211c;lceil=2308;rceil=2309;lfloor=230a;rfloor=230b;lang=27e8;rang=27e9;ballot=2610;blacktriangleright=25b8;blacktriangledown=25be;sol=2f;bsol=5c;num=23;percnt=25;commat=40;dollar=24;equals=3d;plus=2b;colon=3a;semi=3b;excl=21;quest=3f;lpar=28;rpar=29;lsqb=5b;rsqb=5d;lcub=7b;rcub=7d;ast=2a;lowbar=5f;tilde=2dc;circ=2c6;vert=7c;"
+const HTML_ENTITIES_PACKED: str = ";amp=26;AMP=26;lt=3c;LT=3c;gt=3e;GT=3e;quot=22;QUOT=22;apos=27;Tab=9;NewLine=a;lrm=200e;rlm=200f;nbsp=a0;ensp=2002;emsp=2003;thinsp=2009;zwnj=200c;zwj=200d;shy=ad;ndash=2013;mdash=2014;hellip=2026;lsquo=2018;rsquo=2019;sbquo=201a;ldquo=201c;rdquo=201d;bdquo=201e;laquo=ab;raquo=bb;lsaquo=2039;rsaquo=203a;bull=2022;middot=b7;sect=a7;para=b6;dagger=2020;Dagger=2021;permil=2030;prime=2032;Prime=2033;iexcl=a1;iquest=bf;brvbar=a6;macr=af;acute=b4;cedil=b8;uml=a8;ordf=aa;ordm=ba;copy=a9;COPY=a9;reg=ae;REG=ae;trade=2122;TRADE=2122;euro=20ac;pound=a3;yen=a5;cent=a2;curren=a4;times=d7;divide=f7;plusmn=b1;minus=2212;deg=b0;micro=b5;frac14=bc;frac12=bd;frac34=be;sup1=b9;sup2=b2;sup3=b3;not=ac;ne=2260;le=2264;ge=2265;asymp=2248;approx=2248;equiv=2261;infin=221e;sum=2211;prod=220f;radic=221a;part=2202;int=222b;prop=221d;empty=2205;nabla=2207;isin=2208;notin=2209;ni=220b;cap=2229;cup=222a;sub=2282;sup=2283;sube=2286;supe=2287;oplus=2295;otimes=2297;perp=22a5;sdot=22c5;and=2227;or=2228;forall=2200;exist=2203;there4=2234;lowast=2217;ang=2220;sim=223c;cong=2245;larr=2190;uarr=2191;rarr=2192;darr=2193;harr=2194;crarr=21b5;lArr=21d0;uArr=21d1;rArr=21d2;dArr=21d3;hArr=21d4;check=2713;checkmark=2713;cross=2717;star=2606;starf=2605;spades=2660;clubs=2663;hearts=2665;diams=2666;loz=25ca;Agrave=c0;Aacute=c1;Acirc=c2;Atilde=c3;Auml=c4;Aring=c5;AElig=c6;Ccedil=c7;Egrave=c8;Eacute=c9;Ecirc=ca;Euml=cb;Igrave=cc;Iacute=cd;Icirc=ce;Iuml=cf;Ntilde=d1;Ograve=d2;Oacute=d3;Ocirc=d4;Otilde=d5;Ouml=d6;Oslash=d8;Ugrave=d9;Uacute=da;Ucirc=db;Uuml=dc;Yacute=dd;szlig=df;agrave=e0;aacute=e1;acirc=e2;atilde=e3;auml=e4;aring=e5;aelig=e6;ccedil=e7;egrave=e8;eacute=e9;ecirc=ea;euml=eb;igrave=ec;iacute=ed;icirc=ee;iuml=ef;ntilde=f1;ograve=f2;oacute=f3;ocirc=f4;otilde=f5;ouml=f6;oslash=f8;ugrave=f9;uacute=fa;ucirc=fb;uuml=fc;yacute=fd;yuml=ff;OElig=152;oelig=153;Scaron=160;scaron=161;Yuml=178;Gbreve=11e;gbreve=11f;Idot=130;inodot=131;imath=131;Scedil=15e;scedil=15f;Alpha=391;Beta=392;Gamma=393;Delta=394;Epsilon=395;Zeta=396;Eta=397;Theta=398;Iota=399;Kappa=39a;Lambda=39b;Mu=39c;Nu=39d;Xi=39e;Omicron=39f;Pi=3a0;Rho=3a1;Sigma=3a3;Tau=3a4;Upsilon=3a5;Phi=3a6;Chi=3a7;Psi=3a8;Omega=3a9;alpha=3b1;beta=3b2;gamma=3b3;delta=3b4;epsilon=3b5;zeta=3b6;eta=3b7;theta=3b8;iota=3b9;kappa=3ba;lambda=3bb;mu=3bc;nu=3bd;xi=3be;omicron=3bf;pi=3c0;rho=3c1;sigmaf=3c2;sigma=3c3;tau=3c4;upsilon=3c5;phi=3c6;chi=3c7;psi=3c8;omega=3c9;ETH=d0;eth=f0;THORN=de;thorn=fe;fnof=192;Ccaron=10c;ccaron=10d;Zcaron=17d;zcaron=17e;Lstrok=141;lstrok=142;Nacute=143;nacute=144;Sacute=15a;sacute=15b;Zacute=179;zacute=17a;Zdot=17b;zdot=17c;Aogon=104;aogon=105;Eogon=118;eogon=119;ZeroWidthSpace=200b;hairsp=200a;NoBreak=2060;hyphen=2010;dash=2010;horbar=2015;lira=20a4;won=20a9;rupee=20b9;ruble=20bd;alefsym=2135;aleph=2135;weierp=2118;image=2111;real=211c;lceil=2308;rceil=2309;lfloor=230a;rfloor=230b;lang=27e8;rang=27e9;ballot=2610;blacktriangleright=25b8;blacktriangledown=25be;sol=2f;bsol=5c;num=23;percnt=25;commat=40;dollar=24;equals=3d;plus=2b;colon=3a;semi=3b;excl=21;quest=3f;lpar=28;rpar=29;lsqb=5b;rsqb=5d;lcub=7b;rcub=7d;ast=2a;lowbar=5f;tilde=2dc;circ=2c6;vert=7c;"
 
 priv fn html_lookup_named_entity(name: str) -> Option<u32> {
     let klen = name.len()
@@ -597,15 +533,13 @@ priv const STOP_TABLE: u8 = 8u8
 priv const STOP_HTML: u8 = 9u8
 
 priv fn html_is_scope_stop(t: str, group: u8) -> bool {
-    if t == "table" || t == "svg" || t == "body" || t == "html" {
+    if packed_str_has(";table;svg;body;html;", t) {
         return true
     }
     if group == STOP_P {
-        t == "div" || t == "li" || t == "td" || t == "th" || t == "section"
-            || t == "article" || t == "aside" || t == "header" || t == "footer"
-            || t == "nav" || t == "main" || t == "blockquote" || t == "caption"
+        packed_str_has(";div;li;td;th;section;article;aside;header;footer;nav;main;blockquote;caption;", t)
     } else if group == STOP_LI {
-        t == "ul" || t == "ol" || t == "menu"
+        packed_str_has(";ul;ol;menu;", t)
     } else if group == STOP_DL {
         t == "dl"
     } else if group == STOP_OPT {
@@ -613,9 +547,9 @@ priv fn html_is_scope_stop(t: str, group: u8) -> bool {
     } else if group == STOP_SEL {
         t == "select"
     } else if group == STOP_CELL {
-        t == "tr" || t == "thead" || t == "tbody" || t == "tfoot"
+        packed_str_has(";tr;thead;tbody;tfoot;", t)
     } else if group == STOP_ROW {
-        t == "thead" || t == "tbody" || t == "tfoot"
+        packed_str_has(";thead;tbody;tfoot;", t)
     } else {
         false
     }

@@ -655,6 +655,7 @@ pub enum WhiteSpace {
     Pre
     PreWrap
     PreLine
+    BreakSpaces
 }
 
 @derive(Copy, Eq, Show)
@@ -751,6 +752,16 @@ pub enum CaptionSide {
 pub enum Direction {
     Ltr
     Rtl
+}
+
+@derive(Copy, Eq)
+pub enum UnicodeBidi {
+    Normal
+    Embed
+    Isolate
+    BidiOverride
+    IsolateOverride
+    Plaintext
 }
 
 @derive(Copy, Eq, Show)
@@ -1166,6 +1177,13 @@ pub struct PageRule {
     pub background: Option<Color>
     pub margin_boxes: Vec<PageMarginBox>
     pub name: str = ""
+    pub border_top: BorderSide = BorderSide.none()
+    pub border_right: BorderSide = BorderSide.none()
+    pub border_bottom: BorderSide = BorderSide.none()
+    pub border_left: BorderSide = BorderSide.none()
+    pub has_border: bool = false
+    pub raw_prelude: str = ""
+    pub raw_body: str = ""
 }
 
 pub struct FontFaceRule {
@@ -1238,11 +1256,14 @@ pub struct ComputedStyle {
     pub text_transform: TextTransform
     pub text_indent: f64
     pub white_space: WhiteSpace
+    pub tab_size: f64
     pub vertical_align: VerticalAlign
     pub text_underline: bool
     pub text_line_through: bool
     pub text_overline: bool
     pub word_break_all: bool
+    pub word_break_keep_all: bool
+    pub hyphens_none: bool
     pub overflow_wrap_break: bool
 
     pub list_style_type: ListStyleType
@@ -1308,6 +1329,8 @@ pub struct ComputedStyle {
     pub text_decoration_thickness: f64
     pub font_variant: FontVariant
     pub direction: Direction
+    pub dir_auto: bool
+    pub unicode_bidi: UnicodeBidi
     pub lang: str
     pub page_name: str
     pub string_set: Vec<StringSetOp>
@@ -1379,11 +1402,14 @@ pub fn ComputedStyle.default() -> ComputedStyle {
         text_transform: TextTransform.None
         text_indent: 0.0
         white_space: WhiteSpace.Normal
+        tab_size: 8.0
         vertical_align: VerticalAlign.Baseline
         text_underline: false
         text_line_through: false
         text_overline: false
         word_break_all: false
+        word_break_keep_all: false
+        hyphens_none: false
         overflow_wrap_break: false
 
         list_style_type: ListStyleType.Disc
@@ -1448,6 +1474,8 @@ pub fn ComputedStyle.default() -> ComputedStyle {
         text_decoration_thickness: 0.0
         font_variant: FontVariant.Normal
         direction: Direction.Ltr
+        dir_auto: false
+        unicode_bidi: UnicodeBidi.Normal
         lang: ""
         page_name: ""
         string_set: []
@@ -1780,8 +1808,10 @@ pub fn computed_style_eq(a: ComputedStyle, b: ComputedStyle) -> bool {
         || a.letter_spacing != b.letter_spacing || a.word_spacing != b.word_spacing
         || a.text_transform != b.text_transform || a.text_indent != b.text_indent
         || a.text_indent_pct != b.text_indent_pct || a.white_space != b.white_space
+        || a.tab_size != b.tab_size
         || a.text_underline != b.text_underline || a.text_line_through != b.text_line_through
         || a.text_overline != b.text_overline || a.word_break_all != b.word_break_all
+        || a.word_break_keep_all != b.word_break_keep_all || a.hyphens_none != b.hyphens_none
         || a.overflow_wrap_break != b.overflow_wrap_break
         || a.list_style_type != b.list_style_type || a.list_style_inside != b.list_style_inside
     {
@@ -1818,6 +1848,7 @@ pub fn computed_style_eq(a: ComputedStyle, b: ComputedStyle) -> bool {
         || a.text_decoration_style != b.text_decoration_style
         || a.text_decoration_thickness != b.text_decoration_thickness
         || a.font_variant != b.font_variant || a.direction != b.direction
+        || a.dir_auto != b.dir_auto || a.unicode_bidi != b.unicode_bidi
         || a.background_size.kind != b.background_size.kind
         || !len_eq(a.background_size.width, b.background_size.width)
         || !len_eq(a.background_size.height, b.background_size.height)

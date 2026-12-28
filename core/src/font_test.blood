@@ -1847,3 +1847,27 @@ test "gh6 soft hyphen zero width zero glyph across std14 simple and complex ttf"
     reg.collect_missing_glyph_warnings(mut w_shy)
     assert w_shy.is_empty()
 }
+
+test "default ignorable format chars measure zero and emit zero glyphs" {
+    let reg = FontRegistry.new()
+    assert reg.measure_codepoint(0, 0x2060u32, 12.0) == 0.0
+    assert reg.measure_codepoint(0, 0x200Bu32, 12.0) == 0.0
+    assert reg.measure_codepoint(0, 0x202Eu32, 12.0) == 0.0
+    assert std.f64.abs(reg.measure_text(0, "AA\u{2060}\u{200B}BB", 12.0, 0.0) - reg.measure_text(0, "AABB", 12.0, 0.0)) < 0.001
+    let std_run = reg.shape_run(0, "AA\u{2060}BB", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert std_run.text == "AABB"
+
+    let fid = try {
+        reg.register_ttf_owned(FontInput {
+            family: "IgnTest", weight: 400, style: FontStyle.Normal, data: font_test_build_synthetic_ttf()
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+    assert reg.measure_codepoint(fid, 0x2060u32, 12.0) == 0.0
+    assert std.f64.abs(reg.measure_text(fid, "A\u{2060}V", 12.0, 0.0) - reg.measure_text(fid, "AV", 12.0, 0.0)) < 0.001
+    let r = reg.shape_run(fid, "A\u{2060}\u{200B}V", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert r.gids.len() == 2
+    assert r.text == "AV"
+    let ws: Vec<str> = []
+    reg.collect_missing_glyph_warnings(mut ws)
+    assert ws.is_empty()
+}

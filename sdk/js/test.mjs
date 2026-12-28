@@ -1615,6 +1615,141 @@ async function main() {
     }
   });
 
+  // --------------------------------------------------------------------------
+  // 10. Goldmine Regression Tests (PngSuite CRC, Unicode UAX #9/#14, WPT CSS)
+  // --------------------------------------------------------------------------
+  await test('Goldmine: PNG chunk CRC-32 validation rejects corrupt IHDR/IDAT CRCs cleanly without crashing', async () => {
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      const goodPng = buildSyntheticRgbaPng(4, 4);
+      // Corrupt last byte of IHDR CRC (offset 8 sig + 4 len + 4 "IHDR" + 13 data + 3 = 32)
+      const badIhdrPng = new Uint8Array(goodPng);
+      badIhdrPng[32] ^= 0xff;
+      // Corrupt last byte of IDAT CRC (4 bytes before IEND chunk = total - 12 - 1)
+      const badIdatPng = new Uint8Array(goodPng);
+      badIdatPng[badIdatPng.length - 13] ^= 0xff;
+
+      const goodB64 = Buffer.from(goodPng).toString('base64');
+      const badIhdrB64 = Buffer.from(badIhdrPng).toString('base64');
+      const badIdatB64 = Buffer.from(badIdatPng).toString('base64');
+
+      const okRes = engine.renderDetailed(`<img src="data:image/png;base64,${goodB64}" width="16" height="16">`);
+      assertValidPdf(okRes.pdf, 'Goldmine valid PNG');
+      assert.equal(okRes.warnings.length, 0);
+      assert.ok(latin1.decode(okRes.pdf).includes('/Subtype /Image'));
+
+      for (const [label, b64] of [['corrupt IHDR CRC', badIhdrB64], ['corrupt IDAT CRC', badIdatB64]]) {
+        const badRes = engine.renderDetailed(`<p>ok</p><img src="data:image/png;base64,${b64}" width="16" height="16">`);
+        assertValidPdf(badRes.pdf, `Goldmine ${label}`);
+        assert.ok(
+          badRes.warnings.some((w) => /CRC|PNG|image/i.test(w)),
+          `expected PNG warning for ${label}, got: ${JSON.stringify(badRes.warnings)}`
+        );
+        assert.ok(
+          !latin1.decode(badRes.pdf).includes('/Subtype /Image'),
+          `${label} must not embed corrupt PNG as /Image`
+        );
+      }
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  await test('Goldmine: HTML5 entities (&Tab;/&NewLine;), U+2060 WJ zero-tofu & UAX #14 line breaking (ZWSP, WJ, hyphens:none)', async () => {
+    const extractTextLines = (pdf) => {
+      const lines = [];
+      for (const s of extractPageContentStreams(pdf)) {
+        for (const blk of s.match(/BT[\s\S]*?ET/g) || []) {
+          let t = '';
+          let i = 0;
+          while (i < blk.length) {
+            if (blk[i] === '(') {
+              i++;
+              let depth = 1;
+              while (i < blk.length && depth > 0) {
+                if (blk[i] === '\\' && i + 1 < blk.length) { t += blk[i + 1]; i += 2; }
+                else if (blk[i] === '(') { depth++; t += '('; i++; }
+                else if (blk[i] === ')') { depth--; if (depth > 0) t += ')'; i++; }
+                else { t += blk[i++]; }
+              }
+            } else { i++; }
+          }
+          if (t.length > 0) lines.push(t);
+        }
+      }
+      return lines;
+    };
+
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      // 1. &Tab; and &NewLine; decoded cleanly (never literal "&Tab;" / "&NewLine;")
+      const entRes = engine.renderDetailed('<p>sit&Tab;amet.&NewLine;next</p>', { pageSize: 'A4' });
+      assertValidPdf(entRes.pdf, 'Goldmine entities');
+      const entText = extractTextLines(entRes.pdf).join(' ');
+      assert.ok(!entText.includes('&Tab;') && !entText.includes('&NewLine;'), `raw entities leaked: ${entText}`);
+      assert.ok(entText.includes('sit') && entText.includes('amet.') && entText.includes('next'));
+
+      // 2. U+2060 WJ produces 0 warnings and inhibits break after hyphen
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular });
+      const wjRes = engine.renderDetailed(
+        `<div style="font-family:'IBM Plex Sans';width:30pt">AAAA-&#x2060;BBBB</div>`,
+        { pageSize: 'A4' }
+      );
+      assertValidPdf(wjRes.pdf, 'Goldmine WJ');
+      assert.equal(wjRes.warnings.length, 0, `expected 0 warnings for U+2060 WJ, got: ${JSON.stringify(wjRes.warnings)}`);
+
+      // 3. Std14 line breaking: ZWSP breaks, WJ after hyphen does NOT break, hyphens:none suppresses &shy; break
+      engine.clearFonts();
+      const zwspLines = extractTextLines(
+        engine.render('<div style="width:40pt;font-size:12pt">super&#x200B;cali&#x200B;fragilistic</div>')
+      );
+      assert.ok(zwspLines.length >= 3, `expected ZWSP to break into >= 3 lines, got: ${JSON.stringify(zwspLines)}`);
+
+      const wjNoBreakLines = extractTextLines(
+        engine.render('<div style="width:30pt;font-size:12pt">AAAA-&#x2060;BBBB</div>')
+      );
+      assert.equal(wjNoBreakLines.length, 1, `expected WJ after hyphen to keep 1 line, got: ${JSON.stringify(wjNoBreakLines)}`);
+
+      const hyphensNoneLines = extractTextLines(
+        engine.render('<div style="width:48px;font-size:12pt;hyphens:none">soft&shy;hyphen</div>')
+      );
+      assert.equal(hyphensNoneLines.length, 1, `expected hyphens:none to stay 1 line, got: ${JSON.stringify(hyphensNoneLines)}`);
+      assert.equal(hyphensNoneLines[0], 'softhyphen');
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  await test('Goldmine: BiDi <bdo dir="rtl">, text-transform:capitalize punctuation, logical sizing & implicit <body> canvas bg', async () => {
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      // 1. <bdo dir="rtl">ABCD</bdo> visually reverses to "DCBA"
+      const bdoPdf = engine.render('<p>Normal <bdo dir="rtl">ABCD</bdo> end</p>', { pageSize: 'A4' });
+      assertValidPdf(bdoPdf, 'Goldmine bdo');
+      const bdoStream = extractPageContentStreams(bdoPdf).join('\n');
+      assert.ok(bdoStream.includes('(DCBA)'), `expected reversed "(DCBA)" in stream, got snippet: ${bdoStream.slice(0, 400)}`);
+
+      // 2. text-transform: capitalize skips leading punctuation
+      const capPdf = engine.render('<p style="text-transform:capitalize">("transform</p>', { pageSize: 'A4' });
+      assertValidPdf(capPdf, 'Goldmine capitalize');
+      const capStream = extractPageContentStreams(capPdf).join('\n');
+      assert.ok(capStream.includes('Transform'), `expected capitalized "Transform" in stream`);
+
+      // 3. Implicit HTML5 <body> (omitted <html>/<body>) propagates yellow canvas bg + logical inline-size/block-size + @page border
+      const pagePdf = engine.render(
+        '<!DOCTYPE html><style>@page{size:200pt 200pt;margin:10pt;border:2pt solid black}body{margin:0;background:#ffff00}div{inline-size:100pt;block-size:40pt}</style><div>Page</div>'
+      );
+      assertValidPdf(pagePdf, 'Goldmine implicit body canvas');
+      const boxes = extractMediaBoxes(pagePdf);
+      assert.equal(boxes.length, 1);
+      assert.ok(Math.abs(boxes[0][2] - 200) < 0.1 && Math.abs(boxes[0][3] - 200) < 0.1);
+      const pageStream = extractPageContentStreams(pagePdf).join('\n');
+      assert.ok(pageStream.includes('1 1 0 rg'), 'expected yellow body canvas fill (1 1 0 rg) on page');
+    } finally {
+      engine.dispose();
+    }
+  });
+
   console.log(`\nbloodpdf SDK tests PASSED (${passed}/${passed})`);
 }
 

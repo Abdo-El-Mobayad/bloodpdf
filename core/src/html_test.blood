@@ -801,3 +801,9 @@ test "streaming html parser 128-row batches rewind utf8 and entity chunk boundar
     // O(1) DOM size: max nodes during 300-row stream must stay bounded to ~1 batch (< 1200 nodes)!
     assert max_dom_nodes < 1200
 }
+
+test "html5 whitespace and bidi named entities Tab NewLine lrm rlm" {
+    let dom = parse_html("<p>a&Tab;b&NewLine;c&lrm;d&rlm;e</p>")
+    let txt = dom_text_content(dom, dom.root)
+    assert txt == "a\tb\nc\u{200E}d\u{200F}e"
+}

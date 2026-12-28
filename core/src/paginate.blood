@@ -116,6 +116,7 @@ priv struct Paginator {
     pages: Vec<PageBuilder>
     cur_page: u32
     cur_page_name: str
+    cur_page_committed: bool
     cursor_y: f64
     page_is_empty: bool
     abs_cb_page: u32
@@ -123,6 +124,7 @@ priv struct Paginator {
     abs_cb_orig_y: f64
     depth: u32
     root_dir: Direction
+    canvas_bg: Color
     anchor_ids: Map<str, u32>
     anchors: Vec<AnchorPos>
     outlines: Vec<OutlineEntry>
@@ -204,8 +206,43 @@ priv fn pg_apply_page_rule(mut res: ResolvedPageStyle, mut is_landscape: bool, r
     if rule.margin_bottom is .Some(m) { res.margin_bottom = m }
     if rule.margin_left is .Some(m) { res.margin_left = m }
     if rule.background is .Some(bg) { res.background = .Some(bg) }
+    if rule.has_border {
+        res.border_top = rule.border_top
+        res.border_right = rule.border_right
+        res.border_bottom = rule.border_bottom
+        res.border_left = rule.border_left
+    }
     for mb in rule.margin_boxes {
         pg_merge_margin_box(mut res.margin_boxes, mb.clone())
+    }
+}
+
+priv fn pg_apply_matching_rules(
+    mut res: ResolvedPageStyle,
+    mut is_landscape: bool,
+    rules: [PageRule],
+    target_name: str,
+    sel: PageSelector,
+) -> () {
+    for pr in rules {
+        if pr.name == target_name && pr.selector == sel {
+            pg_apply_page_rule(mut res, mut is_landscape, pr)
+        }
+    }
+}
+
+priv fn pg_apply_name_cascade(
+    mut res: ResolvedPageStyle,
+    mut is_landscape: bool,
+    rules: [PageRule],
+    target_name: str,
+    page_index: u32,
+    side_sel: PageSelector,
+) -> () {
+    pg_apply_matching_rules(mut res, mut is_landscape, rules, target_name, PageSelector.All)
+    pg_apply_matching_rules(mut res, mut is_landscape, rules, target_name, side_sel)
+    if page_index == 0u32 {
+        pg_apply_matching_rules(mut res, mut is_landscape, rules, target_name, PageSelector.First)
     }
 }
 
@@ -227,67 +264,20 @@ priv fn resolve_named_page_geometry_raw(
         margin_boxes: []
     }
     let is_landscape = options.landscape
-    let is_right_page = (page_index % 2u32) == 0u32
+    let side_sel = if (page_index % 2u32) == 0u32 { PageSelector.Right } else { PageSelector.Left }
+    let rules = sheet.page_rules.view_of()
 
     // 1. Unnamed @page rules (All -> :left/:right -> :first)
-    for pr in sheet.page_rules {
-        if pr.name.is_empty() && pr.selector == PageSelector.All {
-            pg_apply_page_rule(mut res, mut is_landscape, pr)
-        }
-    }
-    for pr in sheet.page_rules {
-        if pr.name.is_empty()
-            && ((is_right_page && pr.selector == PageSelector.Right)
-                || (!is_right_page && pr.selector == PageSelector.Left))
-        {
-            pg_apply_page_rule(mut res, mut is_landscape, pr)
-        }
-    }
-    if page_index == 0u32 {
-        for pr in sheet.page_rules {
-            if pr.name.is_empty() && pr.selector == PageSelector.First {
-                pg_apply_page_rule(mut res, mut is_landscape, pr)
-            }
-        }
-    }
-
+    pg_apply_name_cascade(mut res, mut is_landscape, rules, "", page_index, side_sel)
     // 2. Named @page <name> rules (higher specificity than unnamed rules)
     if !page_name.is_empty() {
-        for pr in sheet.page_rules {
-            if pr.name == page_name && pr.selector == PageSelector.All {
-                pg_apply_page_rule(mut res, mut is_landscape, pr)
-            }
-        }
-        for pr in sheet.page_rules {
-            if pr.name == page_name
-                && ((is_right_page && pr.selector == PageSelector.Right)
-                    || (!is_right_page && pr.selector == PageSelector.Left))
-            {
-                pg_apply_page_rule(mut res, mut is_landscape, pr)
-            }
-        }
-        if page_index == 0u32 {
-            for pr in sheet.page_rules {
-                if pr.name == page_name && pr.selector == PageSelector.First {
-                    pg_apply_page_rule(mut res, mut is_landscape, pr)
-                }
-            }
-        }
+        pg_apply_name_cascade(mut res, mut is_landscape, rules, page_name, page_index, side_sel)
     }
-
     // 3. @page :blank rules for intentionally skipped parity pages
     if is_blank {
-        for pr in sheet.page_rules {
-            if pr.name.is_empty() && pr.selector == PageSelector.Blank {
-                pg_apply_page_rule(mut res, mut is_landscape, pr)
-            }
-        }
+        pg_apply_matching_rules(mut res, mut is_landscape, rules, "", PageSelector.Blank)
         if !page_name.is_empty() {
-            for pr in sheet.page_rules {
-                if pr.name == page_name && pr.selector == PageSelector.Blank {
-                    pg_apply_page_rule(mut res, mut is_landscape, pr)
-                }
-            }
+            pg_apply_matching_rules(mut res, mut is_landscape, rules, page_name, PageSelector.Blank)
         }
     }
 
@@ -311,7 +301,15 @@ priv fn resolve_named_page_geometry_raw(
         margin_left: ml
         background: res.background
         margin_boxes: res.margin_boxes
+        border_top: res.border_top
+        border_right: res.border_right
+        border_bottom: res.border_bottom
+        border_left: res.border_left
     }
+}
+
+priv fn page_bdr_w(b: BorderSide) -> f64 {
+    if b.style == BorderStyle.None { 0.0 } else { std.f64.max(0.0, b.width) }
 }
 
 // Blink PageBorderBoxLayoutAlgorithm::CreateConstraintSpaceForPageArea (page_border_box_layout_algorithm.cc:87-88):
@@ -330,8 +328,10 @@ pub fn resolve_page_content_area(
     let mr_lu = blink_layout_unit_trunc_pt(raw.margin_right)
     let mt_lu = blink_layout_unit_trunc_pt(raw.margin_top)
     let mb_lu = blink_layout_unit_trunc_pt(raw.margin_bottom)
-    let cw = std.f64.max(36.0, blink_ceil_px_pt(w_lu - ml_lu - mr_lu))
-    let ch = std.f64.max(36.0, blink_ceil_px_pt(h_lu - mt_lu - mb_lu))
+    let bw_h = page_bdr_w(raw.border_left) + page_bdr_w(raw.border_right)
+    let bw_v = page_bdr_w(raw.border_top) + page_bdr_w(raw.border_bottom)
+    let cw = std.f64.max(36.0, blink_ceil_px_pt(w_lu - ml_lu - mr_lu - bw_h))
+    let ch = std.f64.max(36.0, blink_ceil_px_pt(h_lu - mt_lu - mb_lu - bw_v))
     (cw, ch)
 }
 
@@ -366,6 +366,10 @@ pub fn resolve_named_page_geometry(
         margin_left: blink_snap_px_pt(raw.margin_left)
         background: raw.background
         margin_boxes: raw.margin_boxes
+        border_top: raw.border_top
+        border_right: raw.border_right
+        border_bottom: raw.border_bottom
+        border_left: raw.border_left
     }
 }
 
@@ -395,8 +399,8 @@ priv fn new_page_builder_named(
     let margin_left_lu = blink_layout_unit_trunc_pt(raw.margin_left)
     let raw_right_x = raw.width - blink_layout_unit_trunc_pt(raw.margin_right)
     PageBuilder {
-        content_x: spec.margin_left
-        content_y: spec.margin_top
+        content_x: spec.margin_left + page_bdr_w(spec.border_left)
+        content_y: spec.margin_top + page_bdr_w(spec.border_top)
         content_w
         content_h
         margin_left_lu
@@ -435,6 +439,7 @@ priv fn Paginator.new(
         pages: [first]
         cur_page: 0u32
         cur_page_name: ""
+        cur_page_committed: false
         cursor_y: 0.0
         page_is_empty: true
         abs_cb_page: 0u32
@@ -442,6 +447,7 @@ priv fn Paginator.new(
         abs_cb_orig_y: 0.0
         depth: 0u32
         root_dir
+        canvas_bg: Color.transparent()
         anchor_ids: Map.new<str, u32>()
         anchors: []
         outlines: []
@@ -484,6 +490,61 @@ priv fn intern_overlay_spec(
     idx
 }
 
+priv fn paint_page_bg(mut cmds: Vec<DrawCommand>, pb: PageBuilder, canvas_bg: Color) -> () {
+    if pb.spec.background is .Some(bg) {
+        if !bg.is_transparent() {
+            cmds.push(DrawCommand.FillRect {
+                rect: Rect { x: 0.0, y: 0.0, w: pb.spec.width, h: pb.spec.height }
+                radii: CornerRadii.zero()
+                color: bg
+            })
+        }
+    }
+    if !pb.is_blank && !canvas_bg.is_transparent() {
+        cmds.push(DrawCommand.FillRect {
+            rect: Rect { x: pb.content_x, y: pb.content_y, w: pb.content_w, h: pb.content_h }
+            radii: CornerRadii.zero()
+            color: canvas_bg
+        })
+    }
+    let bt = pb.spec.border_top
+    let br = pb.spec.border_right
+    let bb = pb.spec.border_bottom
+    let bl = pb.spec.border_left
+    if page_bdr_w(bt) > 0.0 || page_bdr_w(br) > 0.0 || page_bdr_w(bb) > 0.0 || page_bdr_w(bl) > 0.0 {
+        let pbox = Rect {
+            x: pb.spec.margin_left
+            y: pb.spec.margin_top
+            w: std.f64.max(1.0, pb.spec.width - pb.spec.margin_left - pb.spec.margin_right)
+            h: std.f64.max(1.0, pb.spec.height - pb.spec.margin_top - pb.spec.margin_bottom)
+        }
+        paint_borders_sides(mut cmds, pbox, CornerRadii.zero(), bt, br, bb, bl)
+    }
+}
+
+priv fn paint_fixed_boxes_into(
+    mut cmds: Vec<DrawCommand>,
+    fixed_boxes: [LayoutBox],
+    style_pool: StylePool,
+    edge_pool: EdgePool,
+    mut run_pool: TextRunPool,
+    mut extras: Vec<LayoutExtra>,
+    fonts: FontRegistry,
+    images: [DecodedImage],
+) -> () {
+    if fixed_boxes.is_empty() {
+        return
+    }
+    let saved_runs = run_pool.len()
+    let saved_extras = extras.len()
+    for fi in 0..fixed_boxes.len() {
+        let fb = clone_box_tree_pools(fixed_boxes[fi], mut run_pool, mut extras)
+        paint_box(mut cmds, move fb, style_pool, edge_pool, run_pool, mut extras, fonts, images)
+    }
+    run_pool.truncate(saved_runs)
+    extras.truncate(saved_extras)
+}
+
 priv fn flush_ready_pages(
     mut p: Paginator,
     fixed_boxes: [LayoutBox],
@@ -513,32 +574,15 @@ priv fn flush_ready_pages(
                 || box_tree_needs_writer_objects(boxes.view_of(), p.style_pool, p.extras.view_of(), 0u32))
         p.stream_cmds.truncate(0u64)
         if needs_writer {
-            if p.pages[pg_u].spec.background is .Some(bg) {
-                if !bg.is_transparent() {
-                    p.stream_cmds.push(DrawCommand.FillRect {
-                        rect: Rect { x: 0.0, y: 0.0, w: pw, h: ph }
-                        radii: CornerRadii.zero()
-                        color: bg
-                    })
-                }
-            }
+            paint_page_bg(mut p.stream_cmds, p.pages[pg_u], p.canvas_bg)
             paint_children_z_ordered(
                 mut p.stream_cmds, move boxes, p.style_pool, p.edge_pool,
                 p.run_pool, mut p.extras, fonts, images,
             )
-            if !fixed_boxes.is_empty() {
-                let saved_runs = p.run_pool.len()
-                let saved_extras = p.extras.len()
-                for fi in 0..fixed_boxes.len() {
-                    let fb = clone_box_tree_pools(fixed_boxes[fi], mut p.run_pool, mut p.extras)
-                    paint_box(
-                        mut p.stream_cmds, move fb, p.style_pool, p.edge_pool,
-                        p.run_pool, mut p.extras, fonts, images,
-                    )
-                }
-                p.run_pool.truncate(saved_runs)
-                p.extras.truncate(saved_extras)
-            }
+            paint_fixed_boxes_into(
+                mut p.stream_cmds, fixed_boxes, p.style_pool, p.edge_pool,
+                mut p.run_pool, mut p.extras, fonts, images,
+            )
             let fb_cmds = std.mem.take(mut p.stream_cmds)
             p.stream_pages[pg_u] = .Some(CompressedPage {
                 width: pw
@@ -553,15 +597,7 @@ priv fn flush_ready_pages(
             })
         } else {
             p.stream_enc.begin_page(fonts)
-            if p.pages[pg_u].spec.background is .Some(bg) {
-                if !bg.is_transparent() {
-                    p.stream_cmds.push(DrawCommand.FillRect {
-                        rect: Rect { x: 0.0, y: 0.0, w: pw, h: ph }
-                        radii: CornerRadii.zero()
-                        color: bg
-                    })
-                }
-            }
+            paint_page_bg(mut p.stream_cmds, p.pages[pg_u], p.canvas_bg)
             let n_top = boxes.len()
             let any_z = for bi in 0..n_top {
                 if box_z_index(boxes[bi], p.extras.view_of()) != 0 {
@@ -606,22 +642,10 @@ priv fn flush_ready_pages(
                     }
                 }
             }
-            if !fixed_boxes.is_empty() {
-                let saved_runs = p.run_pool.len()
-                let saved_extras = p.extras.len()
-                for fi in 0..fixed_boxes.len() {
-                    let fb = clone_box_tree_pools(fixed_boxes[fi], mut p.run_pool, mut p.extras)
-                    paint_box(
-                        mut p.stream_cmds, move fb, p.style_pool, p.edge_pool,
-                        p.run_pool, mut p.extras, fonts, images,
-                    )
-                    if p.stream_cmds.len() >= 64u64 {
-                        p.stream_enc.append_commands(pw, ph, mut p.stream_cmds, p.stream_compress)
-                    }
-                }
-                p.run_pool.truncate(saved_runs)
-                p.extras.truncate(saved_extras)
-            }
+            paint_fixed_boxes_into(
+                mut p.stream_cmds, fixed_boxes, p.style_pool, p.edge_pool,
+                mut p.run_pool, mut p.extras, fonts, images,
+            )
             p.stream_enc.append_commands(pw, ph, mut p.stream_cmds, p.stream_compress)
             let empty_links: Vec<LinkAnnotation> = []
             if direct_sw {
@@ -716,6 +740,7 @@ priv fn Paginator.advance_page_with_name(mut p: Paginator, page_name: str) -> ()
     p.pages.push(move pb)
     p.cur_page = next_idx
     p.cur_page_name = page_name.clone()
+    p.cur_page_committed = false
     p.cursor_y = 0.0
     p.page_is_empty = true
 }
@@ -739,20 +764,32 @@ priv fn Paginator.mark_current_page_blank(mut p: Paginator) -> () {
 }
 
 priv fn Paginator.switch_page_name(mut p: Paginator, target_name: str) -> () {
-    if target_name.is_empty() || target_name == p.cur_page_name {
+    if target_name == p.cur_page_name {
         return
     }
-    if p.page_is_empty {
+    if p.page_is_empty || !p.cur_page_committed {
         let idx = p.cur_page
         let spec = resolve_named_page_geometry(p.sheet, p.options, idx, target_name, false)
+        let (cw, ch) = resolve_page_content_area(p.sheet, p.options, idx, target_name, false)
         let u = idx.to_u64()
+        let old_cx = p.pages[u].content_x
+        let old_cy = p.pages[u].content_y
+        let new_cx = spec.margin_left + page_bdr_w(spec.border_left)
+        let new_cy = spec.margin_top + page_bdr_w(spec.border_top)
+        let dcx = new_cx - old_cx
+        let dcy = new_cy - old_cy
         p.pages[u].page_name = target_name.clone()
-        p.pages[u].content_x = spec.margin_left
-        p.pages[u].content_y = spec.margin_top
-        p.pages[u].content_w = std.f64.max(36.0, spec.width - spec.margin_left - spec.margin_right)
-        p.pages[u].content_h = std.f64.max(36.0, spec.height - spec.margin_top - spec.margin_bottom)
+        p.pages[u].content_x = new_cx
+        p.pages[u].content_y = new_cy
+        p.pages[u].content_w = cw
+        p.pages[u].content_h = ch
         p.pages[u].spec = spec
         p.cur_page_name = target_name.clone()
+        if std.f64.abs(dcx) > 0.01 || std.f64.abs(dcy) > 0.01 {
+            for bi in 0..p.pages[u].boxes.len() {
+                shift_box_tree_pools(mut p.pages[u].boxes[bi], dcx, dcy, mut p.run_pool, mut p.extras)
+            }
+        }
     } else {
         p.advance_page_with_name(target_name)
     }
@@ -944,13 +981,41 @@ priv fn record_box_own_metadata(mut p: Paginator, b: LayoutBox, page_index: u32,
     }
 }
 
-priv fn subtree_has_forced_break_depth(b: LayoutBox, style_pool: StylePool, depth: u32) -> bool {
+priv fn effective_start_page_name(b: LayoutBox, style_pool: StylePool, edge_pool: EdgePool, depth: u32) -> str {
+    let sid = b.style_id.to_u64()
+    let own = style_pool.styles[sid].page_name
+    if depth >= 32u32 || b.children.is_empty() || b.run_len > 0u16 {
+        return own.clone()
+    }
+    let e = edge_pool.edges[b.edges_id.to_u64()]
+    if e.border.top > 0.0 || e.padding.top > 0.0 {
+        return own.clone()
+    }
+    for i in 0..b.children.len() {
+        let c = b.children[i]
+        let cs = style_pool.styles[c.style_id.to_u64()]
+        if cs.position == Position.Absolute || cs.position == Position.Fixed || cs.float != FloatKind.None {
+            continue
+        }
+        if c.kind == BoxKind.TextLine || c.kind == BoxKind.Inline {
+            return own.clone()
+        }
+        return effective_start_page_name(c, style_pool, edge_pool, depth + 1u32)
+    }
+    own.clone()
+}
+
+priv fn subtree_has_forced_break_depth(b: LayoutBox, style_pool: StylePool, parent_page_name: str, depth: u32) -> bool {
     if depth >= MAX_PAGINATE_DEPTH {
         return false
     }
     let sid = b.style_id.to_u64()
-    let bb = style_pool.styles[sid].break_before
-    let ba = style_pool.styles[sid].break_after
+    let st = style_pool.styles[sid]
+    if st.position == Position.Absolute || st.position == Position.Fixed {
+        return false
+    }
+    let bb = st.break_before
+    let ba = st.break_after
     if bb == BreakValue.Always
         || bb == BreakValue.Left
         || bb == BreakValue.Right
@@ -960,21 +1025,24 @@ priv fn subtree_has_forced_break_depth(b: LayoutBox, style_pool: StylePool, dept
     {
         return true
     }
+    let cur_pn = parent_page_name
+    if st.float == FloatKind.None && b.kind != BoxKind.TextLine && b.kind != BoxKind.Inline {
+        if st.page_name != parent_page_name {
+            return true
+        }
+        cur_pn = st.page_name
+    }
     for i in 0..b.children.len() {
-        if subtree_has_forced_break_depth(b.children[i], style_pool, depth + 1u32) {
+        if subtree_has_forced_break_depth(b.children[i], style_pool, cur_pn, depth + 1u32) {
             return true
         }
     }
     false
 }
 
-priv fn subtree_has_forced_break(b: LayoutBox, style_pool: StylePool) -> bool {
-    subtree_has_forced_break_depth(b, style_pool, 0u32)
-}
-
-priv fn children_have_forced_break(b: LayoutBox, style_pool: StylePool) -> bool {
+priv fn children_have_forced_break(b: LayoutBox, style_pool: StylePool, cur_page_name: str) -> bool {
     for i in 0..b.children.len() {
-        if subtree_has_forced_break(b.children[i], style_pool) {
+        if subtree_has_forced_break_depth(b.children[i], style_pool, cur_page_name, 0u32) {
             return true
         }
     }
@@ -1441,6 +1509,7 @@ priv fn Paginator.try_dispatch_or_push_frame(
     let has_col_rules = false
     let has_forced = false
     let all_text = false
+    let is_named_participant = false
     let page_name = ""
     match slot {
         .None => return false
@@ -1464,15 +1533,19 @@ priv fn Paginator.try_dispatch_or_push_frame(
             has_col_rules = box.extra_id != BOX_EXTRA_NONE
                 && box.extra_id.to_u64() < p.extras.len()
                 && !p.extras[box.extra_id.to_u64()].column_rule_xs.is_empty()
-            has_forced = children_have_forced_break(box, p.style_pool)
             all_text = all_children_are_text_lines(box)
-            if !p.style_pool.styles[sid].page_name.is_empty() {
-                page_name = p.style_pool.styles[sid].page_name.clone()
+            is_named_participant = p.style_pool.styles[sid].float == FloatKind.None
+                && kind != BoxKind.TextLine
+                && kind != BoxKind.Inline
+            if is_named_participant {
+                page_name = effective_start_page_name(box, p.style_pool, p.edge_pool, 0u32)
             }
+            let base_pn = if is_named_participant { page_name } else { p.cur_page_name }
+            has_forced = children_have_forced_break(box, p.style_pool, base_pn)
         }
     }
 
-    if !page_name.is_empty() {
+    if is_named_participant {
         p.switch_page_name(page_name)
     }
 
@@ -1484,6 +1557,9 @@ priv fn Paginator.try_dispatch_or_push_frame(
     // Fast path: box fits completely on current page with no internal forced breaks
     if !has_forced && box_h <= rem + 0.5 {
         p.place_atomic_slot(mut slot, x_offset)
+        if is_named_participant {
+            p.cur_page_committed = true
+        }
         p.ensure_page_for_side(brk_after)
         return false
     }
@@ -1499,6 +1575,9 @@ priv fn Paginator.try_dispatch_or_push_frame(
             p.advance_page()
         }
         p.place_atomic_slot(mut slot, x_offset)
+        if is_named_participant {
+            p.cur_page_committed = true
+        }
         p.ensure_page_for_side(brk_after)
         return false
     }
@@ -1506,6 +1585,7 @@ priv fn Paginator.try_dispatch_or_push_frame(
     // HTML Table pagination (with repeating <thead> & compact <tfoot> across continuation pages!)
     if is_table_box(kind) {
         p.place_table_slot(mut slot, x_offset, fixed_boxes, fonts, images)
+        p.cur_page_committed = true
         p.ensure_page_for_side(brk_after)
         return false
     }
@@ -1516,6 +1596,7 @@ priv fn Paginator.try_dispatch_or_push_frame(
             && (flex_dir == FlexDirection.Row || flex_dir == FlexDirection.RowReverse))
     {
         p.place_banded_slot(mut slot, x_offset)
+        p.cur_page_committed = true
         p.ensure_page_for_side(brk_after)
         return false
     }
@@ -1523,6 +1604,7 @@ priv fn Paginator.try_dispatch_or_push_frame(
     // Paragraph / text-line block with orphans & widows support
     if all_text {
         p.place_text_block_slot(mut slot, x_offset, fixed_boxes, fonts, images)
+        p.cur_page_committed = true
         p.ensure_page_for_side(brk_after)
         return false
     }
@@ -1553,11 +1635,17 @@ priv fn Paginator.try_dispatch_or_push_frame(
     p.cursor_y = p.cursor_y + info.top_inset
     if info.top_inset > 0.0 {
         p.page_is_empty = false
+        if is_named_participant {
+            p.cur_page_committed = true
+        }
     }
 
     if slot is .Some(box) {
         if box.run_len > 0u16 {
             emit_block_own_text_runs(mut p, box, x_offset, slice_start_y)
+            if is_named_participant {
+                p.cur_page_committed = true
+            }
         }
     }
 
@@ -1901,6 +1989,44 @@ priv fn insert_box_at(mut v: Vec<LayoutBox>, idx: u64, move item: LayoutBox) -> 
 // Banded Container Pagination (CSS Grid & Row Flexbox)
 // ============================================================================
 
+priv fn banded_break_slice(
+    mut p: Paginator,
+    box: LayoutBox,
+    x_offset: f64,
+    draw_chrome: bool,
+    top_inset: f64,
+    brk_side: BreakValue,
+    mut slice_start_page: u32,
+    mut slice_start_y: f64,
+    mut slice_box_start_idx: u64,
+    mut is_first_slice: bool,
+    mut bands_on_page: u64,
+) -> () {
+    if bands_on_page > 0u64 {
+        if draw_chrome {
+            emit_table_chrome_slice(
+                mut p, box, x_offset, slice_start_page, slice_start_y, p.cursor_y,
+                slice_box_start_idx, is_first_slice, false,
+            )
+        }
+        is_first_slice = false
+        bands_on_page = 0u64
+    } else {
+        p.cursor_y = slice_start_y
+    }
+    if brk_side == BreakValue.Auto {
+        p.advance_page()
+    } else {
+        p.ensure_page_for_side(brk_side)
+    }
+    slice_start_page = p.cur_page
+    slice_start_y = p.cursor_y
+    slice_box_start_idx = p.pages[slice_start_page.to_u64()].boxes.len()
+    if is_first_slice {
+        p.cursor_y = p.cursor_y + top_inset
+    }
+}
+
 priv fn Paginator.place_banded_container(mut p: Paginator, move box: LayoutBox, x_offset: f64) -> () {
     let children = std.mem.take(mut box.children)
     if children.is_empty() {
@@ -1934,6 +2060,15 @@ priv fn Paginator.place_banded_container(mut p: Paginator, move box: LayoutBox, 
     let box_e = p.edge_pool.edges[box.edges_id.to_u64()]
     let top_inset = box_e.border.top + box_e.padding.top
     let bot_inset = box_e.border.bottom + box_e.padding.bottom
+    let draw_chrome = has_visible_chrome(box, p.style_pool, p.edge_pool, p.extras.view_of())
+    if top_inset > 0.0 && top_inset > p.remaining_h() && !p.page_is_empty {
+        p.advance_page()
+    }
+    let slice_start_page = p.cur_page
+    let slice_start_y = p.cursor_y
+    let slice_box_start_idx = p.pages[slice_start_page.to_u64()].boxes.len()
+    let is_first_slice = true
+    let bands_on_page: u64 = 0
     p.cursor_y = p.cursor_y + top_inset
 
     let prev_band_end_y = box_content_rect(box, p.edge_pool, p.extras.view_of()).y
@@ -1961,9 +2096,41 @@ priv fn Paginator.place_banded_container(mut p: Paginator, move box: LayoutBox, 
         let band_h = std.f64.max(0.0, band_end_y - band_start_y)
         let band_gap = std.f64.max(0.0, band_start_y - prev_band_end_y)
 
-        if !p.page_is_empty && (band_gap + band_h) > p.remaining_h() + 0.5 {
-            p.advance_page()
-        } else if !p.page_is_empty && band_gap > 0.0 {
+        // CSS Flexbox §12 / Grid: forced break-before/break-after on any item in a row propagates to the row band
+        let band_brk_before = BreakValue.Auto
+        let band_brk_after = BreakValue.Auto
+        for k in pos..end_pos {
+            if child_slots[order[k]] is .Some(cb) {
+                let csid = cb.style_id.to_u64()
+                let bb = p.style_pool.styles[csid].break_before
+                let ba = p.style_pool.styles[csid].break_after
+                if bb == BreakValue.Left || bb == BreakValue.Right || (bb == BreakValue.Always && band_brk_before == BreakValue.Auto) {
+                    band_brk_before = bb
+                }
+                if ba == BreakValue.Left || ba == BreakValue.Right || (ba == BreakValue.Always && band_brk_after == BreakValue.Auto) {
+                    band_brk_after = ba
+                }
+            }
+        }
+        let forced_before = band_brk_before == BreakValue.Always
+            || band_brk_before == BreakValue.Left
+            || band_brk_before == BreakValue.Right
+
+        if forced_before {
+            if bands_on_page > 0u64 || !p.page_is_empty || band_brk_before == BreakValue.Left || band_brk_before == BreakValue.Right {
+                banded_break_slice(
+                    mut p, box, x_offset, draw_chrome, top_inset, band_brk_before,
+                    mut slice_start_page, mut slice_start_y, mut slice_box_start_idx,
+                    mut is_first_slice, mut bands_on_page,
+                )
+            }
+        } else if !p.page_is_empty && (band_gap + band_h) > p.remaining_h() + 0.5 {
+            banded_break_slice(
+                mut p, box, x_offset, draw_chrome, top_inset, BreakValue.Auto,
+                mut slice_start_page, mut slice_start_y, mut slice_box_start_idx,
+                mut is_first_slice, mut bands_on_page,
+            )
+        } else if (bands_on_page > 0u64 || is_first_slice) && band_gap > 0.0 {
             p.cursor_y = p.cursor_y + band_gap
         }
 
@@ -1981,11 +2148,30 @@ priv fn Paginator.place_banded_container(mut p: Paginator, move box: LayoutBox, 
         }
         p.cursor_y = p.cursor_y + band_h
         p.page_is_empty = false
+        bands_on_page = bands_on_page + 1u64
         prev_band_end_y = band_end_y
         pos = end_pos
+
+        if (band_brk_after == BreakValue.Always
+            || band_brk_after == BreakValue.Left
+            || band_brk_after == BreakValue.Right)
+            && pos < n
+        {
+            banded_break_slice(
+                mut p, box, x_offset, draw_chrome, top_inset, band_brk_after,
+                mut slice_start_page, mut slice_start_y, mut slice_box_start_idx,
+                mut is_first_slice, mut bands_on_page,
+            )
+        }
     }
 
     p.cursor_y = p.cursor_y + bot_inset
+    if draw_chrome {
+        emit_table_chrome_slice(
+            mut p, box, x_offset, slice_start_page, slice_start_y, p.cursor_y,
+            slice_box_start_idx, is_first_slice, true,
+        )
+    }
 }
 
 // ============================================================================
@@ -2160,11 +2346,19 @@ priv fn Paginator.place_table(
     let table_bdr_collapse = p.style_pool.styles[table_sid].border_collapse
     let table_spacing_v = p.style_pool.styles[table_sid].border_spacing_v
 
+    let spacing_v = if table_bdr_collapse == BorderCollapse.Collapse {
+        0.0
+    } else {
+        table_spacing_v
+    }
+
     let top_captions: Vec<LayoutBox> = []
     let headers: Vec<LayoutBox> = []
     let body_rows: Vec<LayoutBox> = []
     let footers: Vec<LayoutBox> = []
     let bottom_captions: Vec<LayoutBox> = []
+    let tbody_avoid_starts: Vec<u64> = []
+    let tbody_avoid_hs: Vec<f64> = []
 
     for child in move children {
         if child.kind == BoxKind.TableHeaderGroup {
@@ -2172,8 +2366,30 @@ priv fn Paginator.place_table(
         } else if child.kind == BoxKind.TableFooterGroup {
             footers.push(move child)
         } else if child.kind == BoxKind.TableBodyGroup {
-            let tbody_bg = p.style_pool.styles[child.style_id.to_u64()].background_color
+            let csid = child.style_id.to_u64()
+            let tbody_bg = p.style_pool.styles[csid].background_color
+            let tbody_avoid = p.style_pool.styles[csid].break_inside == BreakValue.Avoid
+            let start_ri = body_rows.len()
             let rows = std.mem.take(mut child.children)
+            if tbody_avoid && !rows.is_empty() {
+                let seg_h = 0.0
+                for ri in 0..rows.len() {
+                    let rsid = rows[ri].style_id.to_u64()
+                    let rbb = p.style_pool.styles[rsid].break_before
+                    if ri > 0u64 && (rbb == BreakValue.Always || rbb == BreakValue.Left || rbb == BreakValue.Right) {
+                        break
+                    }
+                    seg_h = seg_h + rows[ri].rect.h + spacing_v
+                    let rba = p.style_pool.styles[rsid].break_after
+                    if rba == BreakValue.Always || rba == BreakValue.Left || rba == BreakValue.Right {
+                        break
+                    }
+                }
+                if seg_h > 0.0 {
+                    tbody_avoid_starts.push(start_ri)
+                    tbody_avoid_hs.push(seg_h)
+                }
+            }
             if tbody_bg.is_transparent() && body_rows.is_empty() {
                 body_rows = move rows
             } else {
@@ -2211,12 +2427,6 @@ priv fn Paginator.place_table(
     let tfoot_h = 0.0
     for i in 0..footers.len() {
         tfoot_h = tfoot_h + footers[i].rect.h
-    }
-
-    let spacing_v = if table_bdr_collapse == BorderCollapse.Collapse {
-        0.0
-    } else {
-        table_spacing_v
     }
 
     let table_e = p.edge_pool.edges[table.edges_id.to_u64()]
@@ -2331,10 +2541,17 @@ priv fn Paginator.place_table(
         0.0
     }
 
-    // Avoid stranding an orphaned <caption> / <thead> (or <thead> + break-after:avoid header row) at the bottom of a page!
+    // Avoid stranding an orphaned <caption> / <thead> (or tbody { break-inside: avoid } before its first forced break)
+    let first_tb_avoid_h = if !tbody_avoid_starts.is_empty() && tbody_avoid_starts[0] == 0u64 {
+        tbody_avoid_hs[0]
+    } else {
+        0.0
+    }
     if !p.page_is_empty
-        && (top_cap_h + table_top_inset + thead_h + first_keep_h) > p.remaining_h() + 0.5
-        && (top_cap_h + table_top_inset + thead_h + first_keep_h) <= p.page_content_h() + 0.5
+        && ((first_tb_avoid_h > 0.0
+                && (top_cap_h + table_top_inset + thead_h + first_tb_avoid_h) > p.remaining_h() + 0.5)
+            || ((top_cap_h + table_top_inset + thead_h + first_keep_h) > p.remaining_h() + 0.5
+                && (top_cap_h + table_top_inset + thead_h + first_keep_h) <= p.page_content_h() + 0.5))
     {
         p.advance_page()
     }
@@ -2360,6 +2577,7 @@ priv fn Paginator.place_table(
 
     let rows_on_page: u64 = 0
     let r_idx: u64 = 0
+    let avoid_pos: u64 = 0
     for row in move body_rows {
         let row_sid = row.style_id.to_u64()
         let row_brk_before = p.style_pool.styles[row_sid].break_before
@@ -2369,6 +2587,12 @@ priv fn Paginator.place_table(
             || row_brk_before == BreakValue.Right
 
         let need_group_h = if !row_keep_hs.is_empty() { row_keep_hs[r_idx] } else { row.rect.h + spacing_v }
+        while avoid_pos < tbody_avoid_starts.len() && tbody_avoid_starts[avoid_pos] < r_idx {
+            avoid_pos = avoid_pos + 1u64
+        }
+        if avoid_pos < tbody_avoid_starts.len() && tbody_avoid_starts[avoid_pos] == r_idx {
+            need_group_h = std.f64.max(need_group_h, tbody_avoid_hs[avoid_pos])
+        }
         let fits_here = (need_group_h + reserve_tfoot_h) <= p.remaining_h() + 0.5
         let can_break_here = rows_on_page > 0u64 || (!p.page_is_empty && !table_started_on_empty_page)
 
@@ -2718,6 +2942,12 @@ priv fn paint_box_shadows(mut cmds: Vec<DrawCommand>, rect: Rect, radii: CornerR
     cmds.push(DrawCommand.RestoreState)
 }
 
+priv fn push_inset_fill(mut cmds: Vec<DrawCommand>, x: f64, y: f64, w: f64, h: f64, color: Color) -> () {
+    if w > 0.0 && h > 0.0 {
+        cmds.push(DrawCommand.FillRect { rect: Rect { x, y, w, h }, radii: CornerRadii.zero(), color })
+    }
+}
+
 priv fn paint_inset_box_shadows(mut cmds: Vec<DrawCommand>, rect: Rect, radii: CornerRadii, shadows: [BoxShadow]) -> () {
     let any_inset = for i in 0..shadows.len() {
         if shadows[i].inset && !shadows[i].color.is_transparent() {
@@ -2745,40 +2975,14 @@ priv fn paint_inset_box_shadows(mut cmds: Vec<DrawCommand>, rect: Rect, radii: C
             let layer_a = if steps == 1u32 { base_alpha } else { base_alpha * (1.0 - t * 0.55) / 2.2 }
             let alpha_u8 = std.f64.clamp(layer_a * 255.0, 1.0, 255.0).to_u8()
             let col = Color.rgba(sh.color.r, sh.color.g, sh.color.b, alpha_u8)
-            let top_h = std.f64.max(0.0, band + sh.offset_y)
-            let bot_h = std.f64.max(0.0, band - sh.offset_y)
-            let left_w = std.f64.max(0.0, band + sh.offset_x)
-            let right_w = std.f64.max(0.0, band - sh.offset_x)
-            if top_h > 0.0 {
-                cmds.push(DrawCommand.FillRect {
-                    rect: Rect { x: rect.x, y: rect.y, w: rect.w, h: std.f64.min(top_h, rect.h) }
-                    radii: CornerRadii.zero()
-                    color: col
-                })
-            }
-            if bot_h > 0.0 {
-                let bh = std.f64.min(bot_h, rect.h)
-                cmds.push(DrawCommand.FillRect {
-                    rect: Rect { x: rect.x, y: rect.y + rect.h - bh, w: rect.w, h: bh }
-                    radii: CornerRadii.zero()
-                    color: col
-                })
-            }
-            if left_w > 0.0 {
-                cmds.push(DrawCommand.FillRect {
-                    rect: Rect { x: rect.x, y: rect.y, w: std.f64.min(left_w, rect.w), h: rect.h }
-                    radii: CornerRadii.zero()
-                    color: col
-                })
-            }
-            if right_w > 0.0 {
-                let rw = std.f64.min(right_w, rect.w)
-                cmds.push(DrawCommand.FillRect {
-                    rect: Rect { x: rect.x + rect.w - rw, y: rect.y, w: rw, h: rect.h }
-                    radii: CornerRadii.zero()
-                    color: col
-                })
-            }
+            let top_h = std.f64.min(std.f64.max(0.0, band + sh.offset_y), rect.h)
+            let bot_h = std.f64.min(std.f64.max(0.0, band - sh.offset_y), rect.h)
+            let left_w = std.f64.min(std.f64.max(0.0, band + sh.offset_x), rect.w)
+            let right_w = std.f64.min(std.f64.max(0.0, band - sh.offset_x), rect.w)
+            push_inset_fill(mut cmds, rect.x, rect.y, rect.w, top_h, col)
+            push_inset_fill(mut cmds, rect.x, rect.y + rect.h - bot_h, rect.w, bot_h, col)
+            push_inset_fill(mut cmds, rect.x, rect.y, left_w, rect.h, col)
+            push_inset_fill(mut cmds, rect.x + rect.w - right_w, rect.y, right_w, rect.h, col)
         }
     }
     cmds.push(DrawCommand.RestoreState)
@@ -3826,6 +4030,12 @@ priv fn margin_box_region(
     }
 }
 
+priv fn paint_mb_border_rule(mut cmds: Vec<DrawCommand>, b: BorderSide, x1: f64, y1: f64, x2: f64, y2: f64) -> () {
+    if b.width > 0.0 && b.style != BorderStyle.None && !b.color.is_transparent() {
+        cmds.push(DrawCommand.DrawLine { x1, y1, x2, y2, color: b.color, width: b.width, style: b.style })
+    }
+}
+
 priv fn paint_margin_boxes(
     mut cmds: Vec<DrawCommand>,
     spec: ResolvedPageStyle,
@@ -3898,34 +4108,12 @@ priv fn paint_margin_boxes(
         }
 
         // Draw optional margin box border rules
-        if mb.border_top.width > 0.0 && mb.border_top.style != BorderStyle.None && !mb.border_top.color.is_transparent() {
-            let y_rule = if is_top { mrect.y + mb.padding.top } else { mrect.y + 4.0 }
-            cmds.push(DrawCommand.DrawLine {
-                x1: mrect.x, y1: y_rule, x2: mrect.x + mrect.w, y2: y_rule
-                color: mb.border_top.color, width: mb.border_top.width, style: mb.border_top.style
-            })
-        }
-        if mb.border_bottom.width > 0.0 && mb.border_bottom.style != BorderStyle.None && !mb.border_bottom.color.is_transparent() {
-            let y_rule = if is_top { mrect.y + mrect.h - 4.0 } else { mrect.y + mrect.h - mb.padding.bottom }
-            cmds.push(DrawCommand.DrawLine {
-                x1: mrect.x, y1: y_rule, x2: mrect.x + mrect.w, y2: y_rule
-                color: mb.border_bottom.color, width: mb.border_bottom.width, style: mb.border_bottom.style
-            })
-        }
-        if mb.border_left.width > 0.0 && mb.border_left.style != BorderStyle.None && !mb.border_left.color.is_transparent() {
-            let x_rule = mrect.x + mb.border_left.width * 0.5
-            cmds.push(DrawCommand.DrawLine {
-                x1: x_rule, y1: mrect.y, x2: x_rule, y2: mrect.y + mrect.h
-                color: mb.border_left.color, width: mb.border_left.width, style: mb.border_left.style
-            })
-        }
-        if mb.border_right.width > 0.0 && mb.border_right.style != BorderStyle.None && !mb.border_right.color.is_transparent() {
-            let x_rule = mrect.x + mrect.w - mb.border_right.width * 0.5
-            cmds.push(DrawCommand.DrawLine {
-                x1: x_rule, y1: mrect.y, x2: x_rule, y2: mrect.y + mrect.h
-                color: mb.border_right.color, width: mb.border_right.width, style: mb.border_right.style
-            })
-        }
+        let y_top = if is_top { mrect.y + mb.padding.top } else { mrect.y + 4.0 }
+        let y_bot = if is_top { mrect.y + mrect.h - 4.0 } else { mrect.y + mrect.h - mb.padding.bottom }
+        paint_mb_border_rule(mut cmds, mb.border_top, mrect.x, y_top, mrect.x + mrect.w, y_top)
+        paint_mb_border_rule(mut cmds, mb.border_bottom, mrect.x, y_bot, mrect.x + mrect.w, y_bot)
+        paint_mb_border_rule(mut cmds, mb.border_left, mrect.x + mb.border_left.width * 0.5, mrect.y, mrect.x + mb.border_left.width * 0.5, mrect.y + mrect.h)
+        paint_mb_border_rule(mut cmds, mb.border_right, mrect.x + mrect.w - mb.border_right.width * 0.5, mrect.y, mrect.x + mrect.w - mb.border_right.width * 0.5, mrect.y + mrect.h)
 
         if text.is_empty() {
             continue
@@ -4015,6 +4203,7 @@ priv struct BuiltPagination {
     pages: Vec<PageBuilder>
     page_links: Vec<Vec<LinkAnnotation>>
     outlines: Vec<OutlineEntry>
+    canvas_bg: Color
     style_pool: StylePool
     edge_pool: EdgePool
     run_pool: TextRunPool
@@ -4043,6 +4232,14 @@ priv fn paginate_into_builders_impl(
         Direction.Ltr
     }
     let p = Paginator.new(sheet, options, move style_pool, move edge_pool, move run_pool, move extras, root_dir)
+    // CSS Backgrounds 3 §2.11.2: propagate <body> / root canvas background to the page area on every page
+    let root_sid_u = root_box.style_id.to_u64()
+    if root_sid_u < p.style_pool.styles.len() && !p.style_pool.styles[root_sid_u].background_color.is_transparent() {
+        p.canvas_bg = p.style_pool.styles[root_sid_u].background_color
+        let cleared = p.style_pool.get(root_box.style_id)
+        cleared.background_color = Color.transparent()
+        root_box.style_id = p.style_pool.intern(move cleared)
+    }
     if enable_streaming {
         p.stream_active = true
         p.stream_compress = options.compress
@@ -4156,6 +4353,7 @@ priv fn paginate_into_builders_impl(
         pages: move p.pages
         page_links: move page_links
         outlines: move p.outlines
+        canvas_bg: p.canvas_bg
         style_pool: move p.style_pool
         edge_pool: move p.edge_pool
         run_pool: move p.run_pool
@@ -4217,36 +4415,22 @@ priv fn paint_single_page_builder(
     mut running_strings: Vec<(str, str)>,
     mut fonts: FontRegistry,
     images: [DecodedImage],
+    canvas_bg: Color,
     mut cmds: Vec<DrawCommand>,
 ) -> (f64, f64) {
     let pw = pb.spec.width
     let ph = pb.spec.height
 
-    // Optional @page background fill
-    if pb.spec.background is .Some(bg) {
-        if !bg.is_transparent() {
-            cmds.push(DrawCommand.FillRect {
-                rect: Rect { x: 0.0, y: 0.0, w: pw, h: ph }
-                radii: CornerRadii.zero()
-                color: bg
-            })
-        }
-    }
+    // Optional @page background fill + propagated <body> canvas background
+    paint_page_bg(mut cmds, pb, canvas_bg)
 
     // Paint page flow boxes in z-index order (moves boxes & text runs with 0 clones!)
     paint_children_z_ordered(mut cmds, move pb.boxes, style_pool, edge_pool, run_pool, mut extras, fonts, images)
 
     // Paint position: fixed elements in page-box coordinates on EVERY page
-    if !fixed_boxes.is_empty() {
-        let saved_runs = run_pool.len()
-        let saved_extras = extras.len()
-        for fi in 0..fixed_boxes.len() {
-            let fb = clone_box_tree_pools(fixed_boxes[fi], mut run_pool, mut extras)
-            paint_box(mut cmds, move fb, style_pool, edge_pool, run_pool, mut extras, fonts, images)
-        }
-        run_pool.truncate(saved_runs)
-        extras.truncate(saved_extras)
-    }
+    paint_fixed_boxes_into(
+        mut cmds, fixed_boxes, style_pool, edge_pool, mut run_pool, mut extras, fonts, images,
+    )
 
     // Paint @page margin boxes with live counter(page), counter(pages), and string() values
     paint_margin_boxes(
@@ -4319,6 +4503,7 @@ pub fn paginate_document_with_images(
             mut running_strings,
             mut fonts,
             images,
+            built.canvas_bg,
             mut cmds,
         )
         out_pages.push(PageDisplayList {

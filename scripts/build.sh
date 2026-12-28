@@ -98,6 +98,24 @@ if [ "$SKIP_WASM" -eq 0 ]; then
         dist/bloodpdf.wasm -o dist/bloodpdf.wasm.opt
       mv dist/bloodpdf.wasm.opt dist/bloodpdf.wasm
     fi
+    BLOODYWASM_OPT="${BLOODYWASM_OPTIMIZER:-}"
+    if [ -z "$BLOODYWASM_OPT" ] && [ -x "$ROOT/../bloodywasm-optimizer/dist/bloodywasm-optimizer" ]; then
+      BLOODYWASM_OPT="$ROOT/../bloodywasm-optimizer/dist/bloodywasm-optimizer"
+    elif [ -z "$BLOODYWASM_OPT" ] && command -v bloodywasm-optimizer >/dev/null 2>&1; then
+      BLOODYWASM_OPT="$(command -v bloodywasm-optimizer)"
+    fi
+    if [ -n "$BLOODYWASM_OPT" ] && [ -x "$BLOODYWASM_OPT" ]; then
+      echo "Optimizing Wasm size with bloodywasm-optimizer -Oz --converge ..."
+      bwo_before="$(wc -c < dist/bloodpdf.wasm | tr -d '[:space:]')"
+      "$BLOODYWASM_OPT" -Oz --converge --stats dist/bloodpdf.wasm -o dist/bloodpdf.wasm.bwo
+      bwo_after="$(wc -c < dist/bloodpdf.wasm.bwo | tr -d '[:space:]')"
+      if [ "$bwo_after" -lt "$bwo_before" ]; then
+        chmod 644 dist/bloodpdf.wasm.bwo
+        mv dist/bloodpdf.wasm.bwo dist/bloodpdf.wasm
+      else
+        rm -f dist/bloodpdf.wasm.bwo
+      fi
+    fi
   else
     echo "Building zero-import Wasm -> dist/bloodpdf.wasm"
     BLOOD_WASM_LD="$ROOT/scripts/wasm-ld" blood build bloodpdf.wasm \

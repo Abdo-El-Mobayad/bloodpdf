@@ -2274,6 +2274,69 @@ test "layout gh6 soft hyphen unbroken narrow broken multi-shy mixed-span and int
     assert lt_approx(iw.min_w, std.f64.max(soft_hyph_w, hyph_w), 0.05)
 }
 
+test "goldmine inline line-breaking: ZWSP, em-dash, WJ, hyphens:none, word-break:keep-all" {
+    let html = "<div id=\"zwsp\" style=\"width:35pt;font-size:10pt;\">super&#x200B;cali&#x200B;fragilistic</div><div id=\"em\" style=\"width:45pt;font-size:10pt;\">hello&#x2014;world&#x2014;again</div><div id=\"emwj\" style=\"width:45pt;font-size:10pt;\">hello&#x2014;&#x2060;world</div><div id=\"wj\" style=\"width:30pt;font-size:10pt;\">AAAA-&#x2060;BBBB</div><div id=\"hnone\" style=\"width:40pt;font-size:10pt;hyphens:none;\">interna&shy;tional</div><div id=\"ka\" style=\"width:20pt;font-size:10pt;word-break:keep-all;\">한국어테스트</div>"
+    let lo = lt_run_layout(html, 400.0, 600.0)
+    assert lt_must_id(lo, "zwsp").children.len() == 3u64
+    assert lt_must_id(lo, "em").children.len() == 3u64
+    assert lt_must_id(lo, "emwj").children.len() == 1u64
+    assert lt_must_id(lo, "wj").children.len() == 1u64
+    assert lt_must_id(lo, "hnone").children.len() == 1u64
+    assert lt_must_id(lo, "ka").children.len() == 1u64
+}
+
+test "goldmine inline BiDi: bdi isolate, bdo override, dir=auto" {
+    let html = "<div id=\"bdi\" style=\"width:300pt;font-size:10pt;\">User <bdi>إيان</bdi>: 90 points</div><div id=\"bdo\" style=\"width:300pt;font-size:10pt;\">Normal <bdo dir=\"rtl\">ABCD</bdo> end</div><div id=\"auto\" dir=\"auto\" style=\"width:300pt;font-size:10pt;\">مرحبا world 123</div>"
+    let lo = lt_run_layout(html, 400.0, 600.0)
+    // bdo dir="rtl" reverses ABCD -> DCBA in visual order
+    let bdo_runs = lt_runs(lt_must_id(lo, "bdo").children[0], lo)
+    let saw_dcba = false
+    for i in 0..bdo_runs.len() {
+        if bdo_runs[i].text.contains("DCBA") {
+            saw_dcba = true
+        }
+    }
+    assert saw_dcba
+    // bdi isolates RTL so ": 90 points" stays to the right of User
+    let bdi_runs = lt_runs(lt_must_id(lo, "bdi").children[0], lo)
+    let x_user = -1.0
+    let x_pts = -1.0
+    for i in 0..bdi_runs.len() {
+        if bdi_runs[i].text.contains("User") { x_user = bdi_runs[i].x }
+        if bdi_runs[i].text.contains("90") { x_pts = bdi_runs[i].x }
+    }
+    assert x_user >= 0.0 && x_pts > x_user
+    // dir="auto" starting with Arabic resolves RTL -> right-aligned (x > 100pt in 300pt box)
+    let auto_runs = lt_runs(lt_must_id(lo, "auto").children[0], lo)
+    assert !auto_runs.is_empty()
+    assert auto_runs[0].x > 100.0
+}
+
+test "goldmine pre-wrap hanging trailing spaces justify & multicol orphans/widows" {
+    // 1. white-space: pre-wrap + text-align: justify matches white-space: normal line widths
+    let html_pw = "<div id=\"pw\" style=\"width:120pt;font-size:10pt;white-space:pre-wrap;text-align:justify;\">one two three four five six seven eight nine ten</div><div id=\"nm\" style=\"width:120pt;font-size:10pt;white-space:normal;text-align:justify;\">one two three four five six seven eight nine ten</div>"
+    let lo_pw = lt_run_layout(html_pw, 400.0, 600.0)
+    let b_pw = lt_must_id(lo_pw, "pw")
+    let b_nm = lt_must_id(lo_pw, "nm")
+    assert b_pw.children.len() == b_nm.children.len()
+    let r_pw = lt_runs(b_pw.children[0], lo_pw)
+    let r_nm = lt_runs(b_nm.children[0], lo_pw)
+    assert r_pw.len() == r_nm.len()
+    let last_pw = r_pw[r_pw.len() - 1u64]
+    let last_nm = r_nm[r_nm.len() - 1u64]
+    assert lt_approx(last_pw.x + last_pw.width, last_nm.x + last_nm.width, 0.5)
+
+    // 2. Multicol orphans/widows: 19 lines, height=8 lines, orphans:3, widows:7 -> col1=8, col2=4, col3=7
+    let html_mc = "<div id=\"mc\" style=\"width:400pt;height:120pt;font-size:10pt;line-height:15pt;column-count:4;column-gap:12pt;orphans:3;widows:7;\">1<br>2<br>3<br>4<br>5<br>6<br>7<br>8<br>9<br>10<br>11<br>12<br>13<br>14<br>15<br>16<br>17<br>18<br>19</div>"
+    let lo_mc = lt_run_layout(html_mc, 500.0, 600.0)
+    let mc = lt_must_id(lo_mc, "mc")
+    assert mc.children.len() == 19u64
+    // Line 13 (index 12) must start in column 3 (x > col2 x of line 9 at index 8)
+    assert mc.children[12].rect.x > mc.children[8].rect.x + 50.0
+    assert lt_approx(mc.children[12].rect.y, mc.children[0].rect.y, 0.5)
+}
+
+
 
 
 

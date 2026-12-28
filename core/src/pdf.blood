@@ -71,12 +71,12 @@ priv fn push_num(mut b: std.bytes.Bytes, v: f64) -> () {
     }
 }
 
-priv fn push_num_6(mut b: std.bytes.Bytes, v: f64) -> () {
-    if std.f64.is_nan(v) || std.f64.is_infinite(v) {
+priv fn push_num_prec(mut b: std.bytes.Bytes, v: f64, scale_f: f64, scale_u: u64, first_div: u64, allow_neg: bool) -> () {
+    if std.f64.is_nan(v) || std.f64.is_infinite(v) || (!allow_neg && v <= 0.0) {
         b.push_byte(48u8)
         return
     }
-    let scaled_f = if v < 0.0 { v * 1000000.0 - 0.5 } else { v * 1000000.0 + 0.5 }
+    let scaled_f = if v < 0.0 { v * scale_f - 0.5 } else { v * scale_f + 0.5 }
     let neg = scaled_f < 0.0
     let abs_f = if neg { -scaled_f } else { scaled_f }
     let scaled: u64 = abs_f.to_u64()
@@ -87,46 +87,27 @@ priv fn push_num_6(mut b: std.bytes.Bytes, v: f64) -> () {
     if neg {
         b.push_byte(45u8)
     }
-    let int_part = scaled / 1000000u64
-    let frac = scaled % 1000000u64
+    let int_part = scaled / scale_u
+    let frac = scaled % scale_u
     b.push_u64(int_part)
     if frac > 0 {
         b.push_byte(46u8)
-        let div: u64 = 100000u64
+        let div = first_div
         let rem = frac
         while div > 0u64 && rem > 0u64 {
-            let dig = rem / div
-            b.push_byte((48u64 + dig).to_u8())
+            b.push_byte((48u64 + rem / div).to_u8())
             rem = rem % div
             div = div / 10u64
         }
     }
 }
 
+priv fn push_num_6(mut b: std.bytes.Bytes, v: f64) -> () {
+    push_num_prec(mut b, v, 1000000.0, 1000000u64, 100000u64, true)
+}
+
 priv fn push_num_8(mut b: std.bytes.Bytes, v: f64) -> () {
-    if std.f64.is_nan(v) || std.f64.is_infinite(v) || v <= 0.0 {
-        b.push_byte(48u8)
-        return
-    }
-    let scaled: u64 = (v * 100000000.0 + 0.5).to_u64()
-    if scaled == 0 {
-        b.push_byte(48u8)
-        return
-    }
-    let int_part = scaled / 100000000u64
-    let frac = scaled % 100000000u64
-    b.push_u64(int_part)
-    if frac > 0 {
-        b.push_byte(46u8)
-        let div: u64 = 10000000u64
-        let rem = frac
-        while div > 0u64 && rem > 0u64 {
-            let dig = rem / div
-            b.push_byte((48u64 + dig).to_u8())
-            rem = rem % div
-            div = div / 10u64
-        }
-    }
+    push_num_prec(mut b, v, 100000000.0, 100000000u64, 10000000u64, false)
 }
 
 priv fn push_color_comp(mut b: std.bytes.Bytes, c: u8) -> () {
@@ -953,6 +934,21 @@ priv struct ShadingResult {
     gs_idx: Option<u32>
 }
 
+priv fn emit_shading_dict_obj(mut w: PdfWriter, sh_type: u8, is_gray: bool, coords: [f64], fn_id: u32) -> u32 {
+    let sh = std.bytes.Bytes.new()
+    sh.push_str("<< /ShadingType ")
+    sh.push_u64(sh_type.to_u64())
+    sh.push_str(if is_gray { " /ColorSpace /DeviceGray /Coords [" } else { " /ColorSpace /DeviceRGB /Coords [" })
+    for ci in 0..coords.len() {
+        if ci > 0u64 { sh.push_byte(32u8) }
+        push_num(mut sh, coords[ci])
+    }
+    sh.push_str("] /Function ")
+    sh.push_u64(fn_id.to_u64())
+    sh.push_str(" 0 R /Extend [true true] >>")
+    pdf_add_object(mut w, std.bytes.Bytes.into_vec(move sh))
+}
+
 priv fn emit_linear_gradient_shading(
     mut w: PdfWriter,
     mut tr: PageResourceTracker,
@@ -978,19 +974,8 @@ priv fn emit_linear_gradient_shading(
         let diag = std.f64.sqrt(rect.w * rect.w + rect.h * rect.h)
         let ux = if diag > 1.0e-9 { rect.h / diag } else { 0.7071067811865475 }
         let uy = if diag > 1.0e-9 { rect.w / diag } else { 0.7071067811865475 }
-        if grad.corner_dir == 1u8 {
-            dx = ux
-            dy = uy
-        } else if grad.corner_dir == 2u8 {
-            dx = ux
-            dy = -uy
-        } else if grad.corner_dir == 3u8 {
-            dx = -ux
-            dy = -uy
-        } else {
-            dx = -ux
-            dy = uy
-        }
+        dx = if grad.corner_dir <= 2u8 { ux } else { -ux }
+        dy = if grad.corner_dir == 1u8 || grad.corner_dir == 4u8 { uy } else { -uy }
     } else {
         let rad = grad.angle_deg * (std.f64.PI / 180.0)
         dx = std.f64.sin(rad)
@@ -998,29 +983,12 @@ priv fn emit_linear_gradient_shading(
     }
     let abs_dx = if dx < 0.0 { -dx } else { dx }
     let abs_dy = if dy < 0.0 { -dy } else { dy }
-    let grad_len = rect.w * abs_dx + rect.h * abs_dy
-    let half_len = grad_len * 0.5
+    let half_len = (rect.w * abs_dx + rect.h * abs_dy) * 0.5
     let pdf_bottom = page_h - rect.y - rect.h
     let cx = rect.x + rect.w * 0.5
     let cy = pdf_bottom + rect.h * 0.5
-    let x0 = cx - dx * half_len
-    let y0 = cy - dy * half_len
-    let x1 = cx + dx * half_len
-    let y1 = cy + dy * half_len
-
-    let sh = std.bytes.Bytes.new()
-    sh.push_str("<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [")
-    push_num(mut sh, x0)
-    sh.push_byte(32u8)
-    push_num(mut sh, y0)
-    sh.push_byte(32u8)
-    push_num(mut sh, x1)
-    sh.push_byte(32u8)
-    push_num(mut sh, y1)
-    sh.push_str("] /Function ")
-    sh.push_u64(fn_obj_id.to_u64())
-    sh.push_str(" 0 R /Extend [true true] >>")
-    let sh_obj_id = pdf_add_object(mut w, std.bytes.Bytes.into_vec(move sh))
+    let coords: [f64; 4] = [cx - dx * half_len, cy - dy * half_len, cx + dx * half_len, cy + dy * half_len]
+    let sh_obj_id = emit_shading_dict_obj(mut w, 2u8, false, coords, fn_obj_id)
     let sh_idx = tr.shading_obj_ids.len().to_u32()
     tr.shading_obj_ids.push(sh_obj_id)
 
@@ -1031,27 +999,9 @@ priv fn emit_linear_gradient_shading(
         .Some(get_or_add_gs(mut w, mut tr, alpha_info.alpha.to_f64() / 255.0, 1.0))
     } else {
         let alpha_fn_id = emit_gradient_function(mut w, stops.view_of(), true)
-        let gsh = std.bytes.Bytes.new()
-        gsh.push_str("<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [")
-        push_num(mut gsh, x0)
-        gsh.push_byte(32u8)
-        push_num(mut gsh, y0)
-        gsh.push_byte(32u8)
-        push_num(mut gsh, x1)
-        gsh.push_byte(32u8)
-        push_num(mut gsh, y1)
-        gsh.push_str("] /Function ")
-        gsh.push_u64(alpha_fn_id.to_u64())
-        gsh.push_str(" 0 R /Extend [true true] >>")
-        let gsh_id = pdf_add_object(mut w, std.bytes.Bytes.into_vec(move gsh))
+        let gsh_id = emit_shading_dict_obj(mut w, 2u8, true, coords, alpha_fn_id)
         .Some(emit_smask_gs_for_gray_shading(
-            mut w,
-            mut tr,
-            gsh_id,
-            rect.x,
-            pdf_bottom,
-            rect.x + rect.w,
-            pdf_bottom + rect.h
+            mut w, mut tr, gsh_id, rect.x, pdf_bottom, rect.x + rect.w, pdf_bottom + rect.h,
         ))
     }
 
@@ -1082,10 +1032,10 @@ priv fn emit_radial_gradient_shading(
         return .None
     }
 
-    let cx_td = if grad.is_pct { rect.x + grad.cx * rect.w } else { rect.x + grad.cx }
-    let cy_td = if grad.is_pct { rect.y + grad.cy * rect.h } else { rect.y + grad.cy }
-    let fx_td = if grad.is_pct { rect.x + grad.fx * rect.w } else { rect.x + grad.fx }
-    let fy_td = if grad.is_pct { rect.y + grad.fy * rect.h } else { rect.y + grad.fy }
+    let cx_td = rect.x + (if grad.is_pct { grad.cx * rect.w } else { grad.cx })
+    let cy_td = rect.y + (if grad.is_pct { grad.cy * rect.h } else { grad.cy })
+    let fx_td = rect.x + (if grad.is_pct { grad.fx * rect.w } else { grad.fx })
+    let fy_td = rect.y + (if grad.is_pct { grad.fy * rect.h } else { grad.fy })
     let rx = if grad.is_pct { grad.rx * rect.w } else { grad.rx }
     let ry = if grad.is_pct { grad.ry * rect.h } else { grad.ry }
     let r0 = if grad.is_pct { grad.r0 * std.f64.max(rect.w, rect.h) } else { grad.r0 }
@@ -1102,24 +1052,8 @@ priv fn emit_radial_gradient_shading(
     let safe_r0 = if r0 > 0.0 { r0 } else { 0.0 }
 
     let fn_obj_id = emit_gradient_function(mut w, stops.view_of(), false)
-
-    let sh = std.bytes.Bytes.new()
-    sh.push_str("<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [")
-    push_num(mut sh, fx_td)
-    sh.push_byte(32u8)
-    push_num(mut sh, local_fy)
-    sh.push_byte(32u8)
-    push_num(mut sh, safe_r0)
-    sh.push_byte(32u8)
-    push_num(mut sh, cx_td)
-    sh.push_byte(32u8)
-    push_num(mut sh, cy_pdf)
-    sh.push_byte(32u8)
-    push_num(mut sh, rx)
-    sh.push_str("] /Function ")
-    sh.push_u64(fn_obj_id.to_u64())
-    sh.push_str(" 0 R /Extend [true true] >>")
-    let sh_obj_id = pdf_add_object(mut w, std.bytes.Bytes.into_vec(move sh))
+    let coords: [f64; 6] = [fx_td, local_fy, safe_r0, cx_td, cy_pdf, rx]
+    let sh_obj_id = emit_shading_dict_obj(mut w, 3u8, false, coords, fn_obj_id)
     let sh_idx = tr.shading_obj_ids.len().to_u32()
     tr.shading_obj_ids.push(sh_obj_id)
 
@@ -1131,35 +1065,11 @@ priv fn emit_radial_gradient_shading(
         .Some(get_or_add_gs(mut w, mut tr, alpha_info.alpha.to_f64() / 255.0, 1.0))
     } else {
         let alpha_fn_id = emit_gradient_function(mut w, stops.view_of(), true)
-        let gsh = std.bytes.Bytes.new()
-        gsh.push_str("<< /ShadingType 3 /ColorSpace /DeviceGray /Coords [")
-        push_num(mut gsh, fx_td)
-        gsh.push_byte(32u8)
-        push_num(mut gsh, local_fy)
-        gsh.push_byte(32u8)
-        push_num(mut gsh, safe_r0)
-        gsh.push_byte(32u8)
-        push_num(mut gsh, cx_td)
-        gsh.push_byte(32u8)
-        push_num(mut gsh, cy_pdf)
-        gsh.push_byte(32u8)
-        push_num(mut gsh, rx)
-        gsh.push_str("] /Function ")
-        gsh.push_u64(alpha_fn_id.to_u64())
-        gsh.push_str(" 0 R /Extend [true true] >>")
-        let gsh_id = pdf_add_object(mut w, std.bytes.Bytes.into_vec(move gsh))
+        let gsh_id = emit_shading_dict_obj(mut w, 3u8, true, coords, alpha_fn_id)
         let by0 = if needs_scale { cy_pdf + (pdf_bottom - cy_pdf) / sy } else { pdf_bottom }
         let by1 = if needs_scale { cy_pdf + (pdf_bottom + rect.h - cy_pdf) / sy } else { pdf_bottom + rect.h }
-        let min_by = std.f64.min(by0, by1)
-        let max_by = std.f64.max(by0, by1)
         .Some(emit_smask_gs_for_gray_shading(
-            mut w,
-            mut tr,
-            gsh_id,
-            rect.x,
-            min_by,
-            rect.x + rect.w,
-            max_by
+            mut w, mut tr, gsh_id, rect.x, std.f64.min(by0, by1), rect.x + rect.w, std.f64.max(by0, by1),
         ))
     }
 
@@ -1380,6 +1290,68 @@ priv fn push_bevel_stroke_rect(
     s.push_str("S\nQ\n")
 }
 
+priv fn push_gs_op(mut s: std.bytes.Bytes, gs_idx: u32) -> () {
+    s.push_str("/GS")
+    s.push_u64(gs_idx.to_u64())
+    s.push_str(" gs\n")
+}
+
+priv fn push_gs_opt(mut s: std.bytes.Bytes, gs_opt: Option<u32>) -> () {
+    if gs_opt is .Some(g_idx) {
+        push_gs_op(mut s, g_idx)
+    }
+}
+
+priv fn push_color_gs(mut w: PdfWriter, mut tr: PageResourceTracker, mut s: std.bytes.Bytes, color: Color) -> () {
+    if color.a < 255 {
+        let gs_idx = get_or_add_gs(mut w, mut tr, color.alpha_f64(), color.alpha_f64())
+        push_gs_op(mut s, gs_idx)
+    }
+}
+
+priv fn push_sh_end(mut s: std.bytes.Bytes, sh_idx: u32) -> () {
+    s.push_str("/SH")
+    s.push_u64(sh_idx.to_u64())
+    s.push_str(" sh\nQ\n")
+}
+
+priv fn push_radial_scale_cm(mut s: std.bytes.Bytes, res: RadialShadingResult) -> () {
+    if res.needs_scale {
+        s.push_str("1 0 0 ")
+        push_num(mut s, res.sy)
+        s.push_str(" 0 ")
+        push_num(mut s, res.cy_pdf * (1.0 - res.sy))
+        s.push_str(" cm\n")
+    }
+}
+
+priv fn emit_fill_rect_solid(
+    mut w: PdfWriter,
+    mut tr: PageResourceTracker,
+    mut s: std.bytes.Bytes,
+    rect: Rect,
+    radii: CornerRadii,
+    color: Color,
+    page_h: f64,
+) -> () {
+    if color.is_transparent() {
+        return
+    }
+    let has_alpha = color.a < 255
+    if has_alpha {
+        let gs_idx = get_or_add_gs(mut w, mut tr, color.alpha_f64(), color.alpha_f64())
+        s.push_str("q ")
+        push_gs_op(mut s, gs_idx)
+    }
+    push_rgb_triplet(mut s, color)
+    s.push_str(" rg\n")
+    push_rounded_rect_path(mut s, rect, radii, page_h)
+    s.push_str("f\n")
+    if has_alpha {
+        s.push_str("Q\n")
+    }
+}
+
 priv fn emit_stroke_rect(
     mut w: PdfWriter,
     mut tr: PageResourceTracker,
@@ -1395,20 +1367,13 @@ priv fn emit_stroke_rect(
         return
     }
     s.push_str("q\n")
-    if color.a < 255 {
-        let gs_idx = get_or_add_gs(mut w, mut tr, color.alpha_f64(), color.alpha_f64())
-        s.push_str("/GS")
-        s.push_u64(gs_idx.to_u64())
-        s.push_str(" gs\n")
-    }
+    push_color_gs(mut w, mut tr, mut s, color)
     let resolved = radii.resolve(rect.w, rect.h)
     match style {
         BorderStyle.Double => {
             if width < 1.5 {
-                push_rgb_triplet(mut s, color)
-                s.push_str(" RG\n")
-                push_num(mut s, width)
-                s.push_str(" w\n[] 0 d\n")
+                push_stroke_color_w(mut s, color, width)
+                s.push_str("[] 0 d\n")
                 push_rounded_rect_path(mut s, rect, resolved, page_h)
                 s.push_str("S\n")
             } else {
@@ -1418,51 +1383,35 @@ priv fn emit_stroke_rect(
                 let delta = (width - stripe) * 0.5
                 let outer_r = offset_rect(rect, delta)
                 let inner_r = offset_rect(rect, -delta)
-                let outer_rad = offset_resolved_radii(resolved, delta)
-                let inner_rad = offset_resolved_radii(resolved, -delta)
-                push_rgb_triplet(mut s, color)
-                s.push_str(" RG\n")
-                push_num(mut s, stripe)
-                s.push_str(" w\n[] 0 d\n")
-                push_rounded_rect_path(mut s, outer_r, outer_rad, page_h)
+                push_stroke_color_w(mut s, color, stripe)
+                s.push_str("[] 0 d\n")
+                push_rounded_rect_path(mut s, outer_r, offset_resolved_radii(resolved, delta), page_h)
                 s.push_str("S\n")
                 if inner_r.w > 0.0 && inner_r.h > 0.0 {
-                    push_rounded_rect_path(mut s, inner_r, inner_rad, page_h)
+                    push_rounded_rect_path(mut s, inner_r, offset_resolved_radii(resolved, -delta), page_h)
                     s.push_str("S\n")
                 }
             }
         }
-        BorderStyle.Groove => {
+        BorderStyle.Groove | BorderStyle.Ridge => {
             let dark = darken_bevel_color(color)
             let light = lighten_bevel_color(color)
+            let c1 = if style == BorderStyle.Groove { dark } else { light }
+            let c2 = if style == BorderStyle.Groove { light } else { dark }
             let half = width * 0.5
             let off = width * 0.25
-            push_bevel_stroke_rect(mut s, offset_rect(rect, off), offset_resolved_radii(resolved, off), half, dark, light, page_h)
-            push_bevel_stroke_rect(mut s, offset_rect(rect, -off), offset_resolved_radii(resolved, -off), half, light, dark, page_h)
+            push_bevel_stroke_rect(mut s, offset_rect(rect, off), offset_resolved_radii(resolved, off), half, c1, c2, page_h)
+            push_bevel_stroke_rect(mut s, offset_rect(rect, -off), offset_resolved_radii(resolved, -off), half, c2, c1, page_h)
         }
-        BorderStyle.Ridge => {
+        BorderStyle.Inset | BorderStyle.Outset => {
             let dark = darken_bevel_color(color)
             let light = lighten_bevel_color(color)
-            let half = width * 0.5
-            let off = width * 0.25
-            push_bevel_stroke_rect(mut s, offset_rect(rect, off), offset_resolved_radii(resolved, off), half, light, dark, page_h)
-            push_bevel_stroke_rect(mut s, offset_rect(rect, -off), offset_resolved_radii(resolved, -off), half, dark, light, page_h)
-        }
-        BorderStyle.Inset => {
-            let dark = darken_bevel_color(color)
-            let light = lighten_bevel_color(color)
-            push_bevel_stroke_rect(mut s, rect, resolved, width, dark, light, page_h)
-        }
-        BorderStyle.Outset => {
-            let dark = darken_bevel_color(color)
-            let light = lighten_bevel_color(color)
-            push_bevel_stroke_rect(mut s, rect, resolved, width, light, dark, page_h)
+            let c1 = if style == BorderStyle.Inset { dark } else { light }
+            let c2 = if style == BorderStyle.Inset { light } else { dark }
+            push_bevel_stroke_rect(mut s, rect, resolved, width, c1, c2, page_h)
         }
         BorderStyle.Solid | BorderStyle.Dashed | BorderStyle.Dotted | BorderStyle.None => {
-            push_rgb_triplet(mut s, color)
-            s.push_str(" RG\n")
-            push_num(mut s, width)
-            s.push_str(" w\n")
+            push_stroke_color_w(mut s, color, width)
             push_border_dash(mut s, style, width)
             push_rounded_rect_path(mut s, rect, resolved, page_h)
             s.push_str("S\n")
@@ -1520,12 +1469,7 @@ priv fn emit_draw_line(
     }
 
     s.push_str("q\n")
-    if color.a < 255 {
-        let gs_idx = get_or_add_gs(mut w, mut tr, color.alpha_f64(), color.alpha_f64())
-        s.push_str("/GS")
-        s.push_u64(gs_idx.to_u64())
-        s.push_str(" gs\n")
-    }
+    push_color_gs(mut w, mut tr, mut s, color)
 
     match style {
         BorderStyle.Double => {
@@ -1611,12 +1555,7 @@ priv fn emit_text_decoration(
     let py = page_h - y1
 
     s.push_str("q\n")
-    if color.a < 255 {
-        let gs_idx = get_or_add_gs(mut w, mut tr, color.alpha_f64(), color.alpha_f64())
-        s.push_str("/GS")
-        s.push_u64(gs_idx.to_u64())
-        s.push_str(" gs\n")
-    }
+    push_color_gs(mut w, mut tr, mut s, color)
     push_rgb_triplet(mut s, color)
     s.push_str(" RG\n")
 
@@ -1829,9 +1768,8 @@ priv fn emit_text_run(
     let has_alpha = run.color.a < 255
     if has_alpha {
         let gs_idx = get_or_add_gs(mut w, mut tr, run.color.alpha_f64(), run.color.alpha_f64())
-        s.push_str("q /GS")
-        s.push_u64(gs_idx.to_u64())
-        s.push_str(" gs\n")
+        s.push_str("q ")
+        push_gs_op(mut s, gs_idx)
     }
     let has_actual_text = run.actual_text && !run.text.is_empty()
     if has_actual_text {
@@ -2014,55 +1952,25 @@ priv fn emit_vector_path(
         if emit_linear_gradient_shading(mut w, mut tr, bbox, page_h, grad) is .Some(res) {
             s.push_str("q\n")
             if path.fill_opacity < 0.999 {
-                let gs_idx = get_or_add_gs(mut w, mut tr, path.fill_opacity, 1.0)
-                s.push_str("/GS")
-                s.push_u64(gs_idx.to_u64())
-                s.push_str(" gs\n")
+                push_gs_op(mut s, get_or_add_gs(mut w, mut tr, path.fill_opacity, 1.0))
             }
-            if res.gs_idx is .Some(g_idx) {
-                s.push_str("/GS")
-                s.push_u64(g_idx.to_u64())
-                s.push_str(" gs\n")
-            }
+            push_gs_opt(mut s, res.gs_idx)
             push_path_ops(mut s, path.ops.view_of(), page_h)
-            match path.fill_rule {
-                FillRule.EvenOdd => s.push_str("W* n\n")
-                FillRule.NonZero => s.push_str("W n\n")
-            }
-            s.push_str("/SH")
-            s.push_u64(res.sh_idx.to_u64())
-            s.push_str(" sh\nQ\n")
+            s.push_str(if path.fill_rule == FillRule.EvenOdd { "W* n\n" } else { "W n\n" })
+            push_sh_end(mut s, res.sh_idx)
         }
     } else if path.fill_radial_gradient is .Some(rgrad) {
         let bbox = compute_path_bbox(path.ops.view_of())
         if emit_radial_gradient_shading(mut w, mut tr, bbox, page_h, rgrad) is .Some(res) {
             s.push_str("q\n")
             if path.fill_opacity < 0.999 {
-                let gs_idx = get_or_add_gs(mut w, mut tr, path.fill_opacity, 1.0)
-                s.push_str("/GS")
-                s.push_u64(gs_idx.to_u64())
-                s.push_str(" gs\n")
+                push_gs_op(mut s, get_or_add_gs(mut w, mut tr, path.fill_opacity, 1.0))
             }
             push_path_ops(mut s, path.ops.view_of(), page_h)
-            match path.fill_rule {
-                FillRule.EvenOdd => s.push_str("W* n\n")
-                FillRule.NonZero => s.push_str("W n\n")
-            }
-            if res.needs_scale {
-                s.push_str("1 0 0 ")
-                push_num(mut s, res.sy)
-                s.push_str(" 0 ")
-                push_num(mut s, res.cy_pdf * (1.0 - res.sy))
-                s.push_str(" cm\n")
-            }
-            if res.gs_idx is .Some(g_idx) {
-                s.push_str("/GS")
-                s.push_u64(g_idx.to_u64())
-                s.push_str(" gs\n")
-            }
-            s.push_str("/SH")
-            s.push_u64(res.sh_idx.to_u64())
-            s.push_str(" sh\nQ\n")
+            s.push_str(if path.fill_rule == FillRule.EvenOdd { "W* n\n" } else { "W n\n" })
+            push_radial_scale_cm(mut s, res)
+            push_gs_opt(mut s, res.gs_idx)
+            push_sh_end(mut s, res.sh_idx)
         }
     }
 
@@ -2081,10 +1989,7 @@ priv fn emit_vector_path(
         .None => 1.0
     }
     if (do_fill && fill_alpha < 0.999) || (has_stroke && stroke_alpha < 0.999) {
-        let gs_idx = get_or_add_gs(mut w, mut tr, fill_alpha, stroke_alpha)
-        s.push_str("/GS")
-        s.push_u64(gs_idx.to_u64())
-        s.push_str(" gs\n")
+        push_gs_op(mut s, get_or_add_gs(mut w, mut tr, fill_alpha, stroke_alpha))
     }
 
     if do_fill {
@@ -2139,6 +2044,14 @@ priv fn emit_vector_path(
     s.push_str("Q\n")
 }
 
+priv fn push_res_ref(mut b: std.bytes.Bytes, prefix: str, key_num: u64, obj_id: u32) -> () {
+    b.push_str(prefix)
+    b.push_u64(key_num)
+    b.push_byte(32u8)
+    b.push_u64(obj_id.to_u64())
+    b.push_str(" 0 R")
+}
+
 priv fn push_resources_dict(
     mut b: std.bytes.Bytes,
     font_res_ids: [u32],
@@ -2151,51 +2064,31 @@ priv fn push_resources_dict(
     if !font_obj_ids.is_empty() {
         b.push_str(" /Font <<")
         for fi in 0..font_obj_ids.len() {
-            b.push_str(" /F")
-            b.push_u64(font_res_ids[fi].to_u64())
-            b.push_byte(32u8)
-            b.push_u64(font_obj_ids[fi].to_u64())
-            b.push_str(" 0 R")
+            push_res_ref(mut b, " /F", font_res_ids[fi].to_u64(), font_obj_ids[fi])
         }
         b.push_str(" >>")
     }
     if !img_obj_ids.is_empty() || !tr.form_obj_ids.is_empty() {
         b.push_str(" /XObject <<")
         for ii in 0..img_obj_ids.len() {
-            b.push_str(" /Im")
-            b.push_u64(img_res_ids[ii].to_u64())
-            b.push_byte(32u8)
-            b.push_u64(img_obj_ids[ii].to_u64())
-            b.push_str(" 0 R")
+            push_res_ref(mut b, " /Im", img_res_ids[ii].to_u64(), img_obj_ids[ii])
         }
         for fm in 0..tr.form_obj_ids.len() {
-            b.push_str(" /Fm")
-            b.push_u64(fm)
-            b.push_byte(32u8)
-            b.push_u64(tr.form_obj_ids[fm].to_u64())
-            b.push_str(" 0 R")
+            push_res_ref(mut b, " /Fm", fm, tr.form_obj_ids[fm])
         }
         b.push_str(" >>")
     }
     if !tr.gs_obj_ids.is_empty() {
         b.push_str(" /ExtGState <<")
         for gi in 0..tr.gs_obj_ids.len() {
-            b.push_str(" /GS")
-            b.push_u64(gi)
-            b.push_byte(32u8)
-            b.push_u64(tr.gs_obj_ids[gi].to_u64())
-            b.push_str(" 0 R")
+            push_res_ref(mut b, " /GS", gi, tr.gs_obj_ids[gi])
         }
         b.push_str(" >>")
     }
     if !tr.shading_obj_ids.is_empty() {
         b.push_str(" /Shading <<")
         for si in 0..tr.shading_obj_ids.len() {
-            b.push_str(" /SH")
-            b.push_u64(si)
-            b.push_byte(32u8)
-            b.push_u64(tr.shading_obj_ids[si].to_u64())
-            b.push_str(" 0 R")
+            push_res_ref(mut b, " /SH", si, tr.shading_obj_ids[si])
         }
         b.push_str(" >>")
     }
@@ -2230,10 +2123,7 @@ priv fn emit_draw_commands_range(
                 s.push_str("Q\n")
             }
             DrawCommand.SetOpacity { fill_alpha, stroke_alpha } => {
-                let gs_idx = get_or_add_gs(mut w, mut tr, fill_alpha, stroke_alpha)
-                s.push_str("/GS")
-                s.push_u64(gs_idx.to_u64())
-                s.push_str(" gs\n")
+                push_gs_op(mut s, get_or_add_gs(mut w, mut tr, fill_alpha, stroke_alpha))
             }
             DrawCommand.BeginOpacityGroup { alpha } => {
                 // Find matching EndOpacityGroup (respecting nested groups)
@@ -2335,21 +2225,8 @@ priv fn emit_draw_commands_range(
                 }
             }
             DrawCommand.FillRect { rect, radii, color } => {
-                if !color.is_transparent() && rect.w > 0.0 && rect.h > 0.0 {
-                    let has_alpha = color.a < 255
-                    if has_alpha {
-                        let gs_idx = get_or_add_gs(mut w, mut tr, color.alpha_f64(), color.alpha_f64())
-                        s.push_str("q /GS")
-                        s.push_u64(gs_idx.to_u64())
-                        s.push_str(" gs\n")
-                    }
-                    push_rgb_triplet(mut s, color)
-                    s.push_str(" rg\n")
-                    push_rounded_rect_path(mut s, rect, radii, page_h)
-                    s.push_str("f\n")
-                    if has_alpha {
-                        s.push_str("Q\n")
-                    }
+                if rect.w > 0.0 && rect.h > 0.0 {
+                    emit_fill_rect_solid(mut w, mut tr, mut s, rect, radii, color, page_h)
                 }
             }
             DrawCommand.StrokeRect { rect, radii, color, width, style } => {
@@ -2358,85 +2235,29 @@ priv fn emit_draw_commands_range(
             DrawCommand.FillLinearGradient { rect, radii, gradient } => {
                 if rect.w > 0.0 && rect.h > 0.0 {
                     if gradient.stops.len() == 1 {
-                        let c = gradient.stops[0].color
-                        if !c.is_transparent() {
-                            let has_a = c.a < 255
-                            if has_a {
-                                let gs_idx = get_or_add_gs(mut w, mut tr, c.alpha_f64(), c.alpha_f64())
-                                s.push_str("q /GS")
-                                s.push_u64(gs_idx.to_u64())
-                                s.push_str(" gs\n")
-                            }
-                            push_rgb_triplet(mut s, c)
-                            s.push_str(" rg\n")
-                            push_rounded_rect_path(mut s, rect, radii, page_h)
-                            s.push_str("f\n")
-                            if has_a {
-                                s.push_str("Q\n")
-                            }
-                        }
+                        emit_fill_rect_solid(mut w, mut tr, mut s, rect, radii, gradient.stops[0].color, page_h)
                     } else if emit_linear_gradient_shading(mut w, mut tr, rect, page_h, gradient) is .Some(res) {
                         s.push_str("q\n")
                         push_rounded_rect_path(mut s, rect, radii, page_h)
                         s.push_str("W n\n")
-                        if res.gs_idx is .Some(g_idx) {
-                            s.push_str("/GS")
-                            s.push_u64(g_idx.to_u64())
-                            s.push_str(" gs\n")
-                        }
-                        s.push_str("/SH")
-                        s.push_u64(res.sh_idx.to_u64())
-                        s.push_str(" sh\nQ\n")
+                        push_gs_opt(mut s, res.gs_idx)
+                        push_sh_end(mut s, res.sh_idx)
                     }
                 }
             }
             DrawCommand.FillRadialGradient { rect, radii, gradient } => {
                 if rect.w > 0.0 && rect.h > 0.0 {
                     if gradient.stops.len() == 1 {
-                        let c = gradient.stops[0].color
-                        if !c.is_transparent() {
-                            let has_a = c.a < 255
-                            if has_a {
-                                let gs_idx = get_or_add_gs(mut w, mut tr, c.alpha_f64(), c.alpha_f64())
-                                s.push_str("q /GS")
-                                s.push_u64(gs_idx.to_u64())
-                                s.push_str(" gs\n")
-                            }
-                            push_rgb_triplet(mut s, c)
-                            s.push_str(" rg\n")
-                            push_rounded_rect_path(mut s, rect, radii, page_h)
-                            s.push_str("f\n")
-                            if has_a {
-                                s.push_str("Q\n")
-                            }
-                        }
+                        emit_fill_rect_solid(mut w, mut tr, mut s, rect, radii, gradient.stops[0].color, page_h)
                     } else if emit_radial_gradient_shading(mut w, mut tr, rect, page_h, gradient) is .Some(res) {
                         s.push_str("q\n")
                         push_rounded_rect_path(mut s, rect, radii, page_h)
                         s.push_str("W n\n")
-                        if res.needs_scale {
-                            s.push_str("1 0 0 ")
-                            push_num(mut s, res.sy)
-                            s.push_str(" 0 ")
-                            push_num(mut s, res.cy_pdf * (1.0 - res.sy))
-                            s.push_str(" cm\n")
-                        }
-                        if res.gs_idx is .Some(g_idx) {
-                            s.push_str("/GS")
-                            s.push_u64(g_idx.to_u64())
-                            s.push_str(" gs\n")
-                        }
-                        s.push_str("/SH")
-                        s.push_u64(res.sh_idx.to_u64())
-                        s.push_str(" sh\nQ\n")
+                        push_radial_scale_cm(mut s, res)
+                        push_gs_opt(mut s, res.gs_idx)
+                        push_sh_end(mut s, res.sh_idx)
                     } else if !gradient.stops.is_empty() {
-                        let last_c = gradient.stops[gradient.stops.len() - 1].color
-                        if !last_c.is_transparent() {
-                            push_rgb_triplet(mut s, last_c)
-                            s.push_str(" rg\n")
-                            push_rounded_rect_path(mut s, rect, radii, page_h)
-                            s.push_str("f\n")
-                        }
+                        emit_fill_rect_solid(mut w, mut tr, mut s, rect, radii, gradient.stops[gradient.stops.len() - 1].color, page_h)
                     }
                 }
             }
@@ -3490,11 +3311,7 @@ priv fn sw_emit_fonts_and_images(
     let fb = std.bytes.Bytes.with_capacity(font_res_ids.len() * 16u64 + 16u64)
     fb.push_str("<<")
     for i in 0..font_res_ids.len() {
-        fb.push_str(" /F")
-        fb.push_u64(font_res_ids[i].to_u64())
-        fb.push_byte(32u8)
-        fb.push_u64(font_obj_ids[i].to_u64())
-        fb.push_str(" 0 R")
+        push_res_ref(mut fb, " /F", font_res_ids[i].to_u64(), font_obj_ids[i])
     }
     fb.push_str(" >>")
     pdf_set_object(mut sw.w, sw.font_dict_id, std.bytes.Bytes.into_vec(move fb))
@@ -3510,11 +3327,7 @@ priv fn sw_emit_fonts_and_images(
     let xb = std.bytes.Bytes.with_capacity(img_res_ids.len() * 16u64 + 16u64)
     xb.push_str("<<")
     for i in 0..img_res_ids.len() {
-        xb.push_str(" /Im")
-        xb.push_u64(img_res_ids[i].to_u64())
-        xb.push_byte(32u8)
-        xb.push_u64(img_obj_ids[i].to_u64())
-        xb.push_str(" 0 R")
+        push_res_ref(mut xb, " /Im", img_res_ids[i].to_u64(), img_obj_ids[i])
     }
     xb.push_str(" >>")
     pdf_set_object(mut sw.w, sw.xobj_dict_id, std.bytes.Bytes.into_vec(move xb))

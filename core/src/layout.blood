@@ -1070,7 +1070,7 @@ priv fn measure_text_intrinsic(
     s: ComputedStyle,
 ) -> IntrinsicWidths {
     let transformed = transform_text(text_raw, s.text_transform)
-    let collapsed = collapse_whitespace(transformed, s.white_space)
+    let collapsed = collapse_whitespace_tab(transformed, s.white_space, s.tab_size)
     if collapsed.is_empty() {
         return IntrinsicWidths { min_w: 0.0, max_w: 0.0 }
     }
@@ -1106,7 +1106,7 @@ priv fn measure_text_intrinsic(
             let seg_s: u64 = 0
             while seg_s < wn {
                 let seg_e = seg_s
-                while seg_e < wn && !(seg_e + 1u64 < wn && word.byte(seg_e) == 0xC2u8 && word.byte(seg_e + 1u64) == 0xADu8) {
+                while seg_e < wn && !(!s.hyphens_none && seg_e + 1u64 < wn && word.byte(seg_e) == 0xC2u8 && word.byte(seg_e + 1u64) == 0xADu8) {
                     seg_e = seg_e + 1u64
                 }
                 if seg_e > seg_s {
@@ -1277,7 +1277,9 @@ priv fn measure_node_intrinsic(
     let cur_inline_max = before_iw.max_w
     let has_inline_content = before_iw.max_w > 0.0
     let pending_space_w: f64 = 0.0
-    let preserve_ws = s.white_space == WhiteSpace.Pre || s.white_space == WhiteSpace.PreWrap
+    let preserve_ws = s.white_space == WhiteSpace.Pre
+        || s.white_space == WhiteSpace.PreWrap
+        || s.white_space == WhiteSpace.BreakSpaces
 
     let cid = state.dom.first_child(node_id)
     while cid != DOM_NONE {
@@ -2200,6 +2202,39 @@ priv fn push_small_caps_word_atoms(
     }
 }
 
+priv fn push_styled_atom(
+    mut atoms: Vec<InlineAtom>,
+    move kind: InlineAtomKind,
+    props: InlineTextProps,
+    sp_sid: u32,
+    font_id: u32,
+    width: f64,
+    ascent: f64,
+    descent: f64,
+    line_height: f64,
+    link_href: str,
+    span_chrome: bool,
+    pad_t: f64,
+    pad_b: f64,
+) -> () {
+    atoms.push(InlineAtom {
+        kind: move kind
+        props
+        span_style_id: sp_sid
+        font_id
+        width
+        ascent
+        descent
+        line_height
+        link_href: link_href.clone()
+        has_span_chrome: span_chrome
+        span_pad_left: 0.0
+        span_pad_right: 0.0
+        span_pad_top: pad_t
+        span_pad_bottom: pad_b
+    })
+}
+
 priv fn push_text_atoms(
     mut atoms: Vec<InlineAtom>,
     fonts: FontRegistry,
@@ -2247,22 +2282,7 @@ priv fn push_word_atom_fallback(
             push_small_caps_word_atoms(mut atoms, fonts, word, s, style_id, primary_fid, link_href, span_chrome, need_span_style, 0.0, 0.0, pad_t, pad_b)
         } else {
             let ww = fonts.measure_text(primary_fid, word, s.font_size, s.letter_spacing)
-            atoms.push(InlineAtom {
-                kind: InlineAtomKind.Word { text: word }
-                props
-                span_style_id: sp_sid
-                font_id: primary_fid
-                width: ww
-                ascent
-                descent
-                line_height: lh
-                link_href: link_href.clone()
-                has_span_chrome: span_chrome
-                span_pad_left: 0.0
-                span_pad_right: 0.0
-                span_pad_top: pad_t
-                span_pad_bottom: pad_b
-            })
+            push_styled_atom(mut atoms, InlineAtomKind.Word { text: word }, props, sp_sid, primary_fid, ww, ascent, descent, lh, link_href, span_chrome, pad_t, pad_b)
         }
         return
     }
@@ -2294,22 +2314,7 @@ priv fn push_word_atom_fallback(
         let seg_desc = if use_fb_metrics { -fonts.descent_pt(fid, s.font_size) } else { descent }
         let seg_lh = if use_fb_metrics { fonts.normal_line_height_pt(fid, s.font_size) } else { lh }
         let ww = fonts.measure_text(fid, seg, s.font_size, s.letter_spacing)
-        atoms.push(InlineAtom {
-            kind: InlineAtomKind.Word { text: seg }
-            props
-            span_style_id: sp_sid
-            font_id: fid
-            width: ww
-            ascent: seg_asc
-            descent: seg_desc
-            line_height: seg_lh
-            link_href: link_href.clone()
-            has_span_chrome: span_chrome
-            span_pad_left: 0.0
-            span_pad_right: 0.0
-            span_pad_top: pad_t
-            span_pad_bottom: pad_b
-        })
+        push_styled_atom(mut atoms, InlineAtomKind.Word { text: seg }, props, sp_sid, fid, ww, seg_asc, seg_desc, seg_lh, link_href, span_chrome, pad_t, pad_b)
     }
 }
 
@@ -2324,7 +2329,7 @@ priv fn push_text_atoms_impl(
     reset_vertical_align: bool,
 ) -> () {
     let transformed = transform_text_locale(raw_text, s.text_transform, s.lang)
-    let text = collapse_whitespace(transformed, s.white_space)
+    let text = collapse_whitespace_tab(transformed, s.white_space, s.tab_size)
     if text.is_empty() {
         return
     }
@@ -2332,7 +2337,9 @@ priv fn push_text_atoms_impl(
     let ascent = fonts.ascent_pt(font_id, s.font_size)
     let descent = -fonts.descent_pt(font_id, s.font_size)
     let lh = resolve_line_height_for_font(fonts, font_id, s)
-    let preserve_spaces = s.white_space == WhiteSpace.Pre || s.white_space == WhiteSpace.PreWrap
+    let preserve_spaces = s.white_space == WhiteSpace.Pre
+        || s.white_space == WhiteSpace.PreWrap
+        || s.white_space == WhiteSpace.BreakSpaces
     let preserve_nl = preserve_spaces || s.white_space == WhiteSpace.PreLine
     let space_font_id = fonts.resolve_for_codepoint_with_primary(font_id, s.font_family, s.font_weight, s.font_style, 32u32)
     let sp_w = fonts.measure_text(space_font_id, " ", s.font_size, s.letter_spacing) + s.word_spacing
@@ -2355,22 +2362,7 @@ priv fn push_text_atoms_impl(
     while i < n {
         let b = text.byte(i)
         if b == 10u8 && preserve_nl {
-            atoms.push(InlineAtom {
-                kind: InlineAtomKind.HardBreak
-                props
-                span_style_id: STYLE_NONE
-                font_id
-                width: 0.0
-                ascent
-                descent
-                line_height: lh
-                link_href: link_href.clone()
-                has_span_chrome: false
-                span_pad_left: 0.0
-                span_pad_right: 0.0
-                span_pad_top: 0.0
-                span_pad_bottom: 0.0
-            })
+            push_plain_atom(mut atoms, InlineAtomKind.HardBreak, props, font_id, 0.0, ascent, descent, lh, link_href)
             i = i + 1u64
             continue
         }
@@ -2378,56 +2370,33 @@ priv fn push_text_atoms_impl(
             let start = i
             if preserve_spaces {
                 let sp_cnt: u64 = 0
-                while i < n && (text.byte(i) == 32u8 || text.byte(i) == 9u8) {
-                    if text.byte(i) == 32u8 { sp_cnt = sp_cnt + 1u64 }
+                if s.white_space == WhiteSpace.BreakSpaces {
+                    if text.byte(i) == 32u8 { sp_cnt = 1u64 }
                     i = i + 1u64
+                } else {
+                    while i < n && (text.byte(i) == 32u8 || text.byte(i) == 9u8) {
+                        if text.byte(i) == 32u8 { sp_cnt = sp_cnt + 1u64 }
+                        i = i + 1u64
+                    }
                 }
                 let run_s = text[start..i].clone()
                 let rw = fonts.measure_text(space_font_id, run_s, s.font_size, s.letter_spacing) + s.word_spacing * sp_cnt.to_f64()
-                atoms.push(InlineAtom {
-                    kind: InlineAtomKind.Space { text: run_s, collapsible: false }
-                    props
-                    span_style_id: sp_sid
-                    font_id: space_font_id
-                    width: rw
-                    ascent
-                    descent
-                    line_height: lh
-                    link_href: link_href.clone()
-                    has_span_chrome: span_chrome
-                    span_pad_left: 0.0
-                    span_pad_right: 0.0
-                    span_pad_top: pad_t
-                    span_pad_bottom: pad_b
-                })
+                push_styled_atom(mut atoms, InlineAtomKind.Space { text: run_s, collapsible: false }, props, sp_sid, space_font_id, rw, ascent, descent, lh, link_href, span_chrome, pad_t, pad_b)
             } else {
                 while i < n && (text.byte(i) == 32u8 || text.byte(i) == 9u8) {
                     i = i + 1u64
                 }
                 // Match Chrome HarfBuzzShaper: U+0020 always uses the primary font when it has a space glyph
                 // (space_font_id falls back only when !has_glyph(primary, 32), e.g. NotoSansCJK-Subset).
-                atoms.push(InlineAtom {
-                    kind: InlineAtomKind.Space { text: " ", collapsible: true }
-                    props
-                    span_style_id: sp_sid
-                    font_id: space_font_id
-                    width: sp_w
-                    ascent
-                    descent
-                    line_height: lh
-                    link_href: link_href.clone()
-                    has_span_chrome: span_chrome
-                    span_pad_left: 0.0
-                    span_pad_right: 0.0
-                    span_pad_top: pad_t
-                    span_pad_bottom: pad_b
-                })
+                push_styled_atom(mut atoms, InlineAtomKind.Space { text: " ", collapsible: true }, props, sp_sid, space_font_id, sp_w, ascent, descent, lh, link_href, span_chrome, pad_t, pad_b)
             }
             continue
         }
         let start = i
         let emit_cjk_soft_break = false
         let emit_soft_hyphen = false
+        let emit_zwsp_break = false
+        let prev_was_wj = false
         while i < n {
             let cb = text.byte(i)
             if cb == 32u8 || cb == 9u8 || (cb == 10u8 && preserve_nl) {
@@ -2436,28 +2405,44 @@ priv fn push_text_atoms_impl(
             if cb == 45u8 && i > start && i + 1u64 < n {
                 let nxt = text.byte(i + 1u64)
                 if nxt != 32u8 && nxt != 9u8 && nxt != 10u8 && nxt != 45u8 {
-                    i = i + 1u64
-                    break
+                    let next_is_wj = nxt >= 0x80u8 && layout_utf8_next(text, i + 1u64).0 == 0x2060u32
+                    if !next_is_wj {
+                        i = i + 1u64
+                        break
+                    }
                 }
             }
             if cb >= 0x80u8 {
                 let (cp, step) = layout_utf8_next(text, i)
-                if cp == 0x00ADu32 {
-                    emit_soft_hyphen = true
+                if cp == 0x200Bu32 {
+                    emit_zwsp_break = true
                     break
                 }
-                if text_is_cjk_breakable(cp) {
-                    if i > start && !text_is_kinsoku_no_start(cp) {
-                        // Break before this CJK character (unless previous was kinsoku-no-end)
-                        emit_cjk_soft_break = true
+                if cp == 0x2060u32 {
+                    prev_was_wj = true
+                    i = i + step
+                    continue
+                }
+                if cp == 0x00ADu32 {
+                    if !s.hyphens_none {
+                        emit_soft_hyphen = true
                         break
                     }
+                    prev_was_wj = false
                     i = i + step
-                    if !text_is_kinsoku_no_end(cp) && i < n {
+                    continue
+                }
+                if cp == 0x2014u32 {
+                    i = i + step
+                    prev_was_wj = false
+                    if i < n {
                         let nb = text.byte(i)
-                        if nb != 32u8 && nb != 9u8 && nb != 10u8 {
+                        if nb != 32u8 && nb != 9u8 && nb != 10u8
+                            && nb != 46u8 && nb != 44u8 && nb != 59u8 && nb != 58u8
+                            && nb != 33u8 && nb != 63u8 && nb != 41u8 && nb != 93u8
+                        {
                             let (ncp, _) = layout_utf8_next(text, i)
-                            if !text_is_kinsoku_no_start(ncp) {
+                            if ncp != 0x2060u32 && ncp != 0x2014u32 && !text_is_kinsoku_no_start(ncp) {
                                 emit_cjk_soft_break = true
                                 break
                             }
@@ -2465,9 +2450,33 @@ priv fn push_text_atoms_impl(
                     }
                     continue
                 }
+                if (!s.word_break_keep_all && text_is_cjk_breakable(cp))
+                    || (s.word_break_keep_all && (cp == 0xFF0Cu32 || cp == 0x3001u32 || cp == 0x3002u32))
+                {
+                    if i > start && !prev_was_wj && !text_is_kinsoku_no_start(cp) {
+                        // Break before this CJK character (unless previous was WJ or kinsoku-no-end)
+                        emit_cjk_soft_break = true
+                        break
+                    }
+                    i = i + step
+                    prev_was_wj = false
+                    if !text_is_kinsoku_no_end(cp) && i < n {
+                        let nb = text.byte(i)
+                        if nb != 32u8 && nb != 9u8 && nb != 10u8 {
+                            let (ncp, _) = layout_utf8_next(text, i)
+                            if ncp != 0x2060u32 && !text_is_kinsoku_no_start(ncp) {
+                                emit_cjk_soft_break = true
+                                break
+                            }
+                        }
+                    }
+                    continue
+                }
+                prev_was_wj = false
                 i = i + step
                 continue
             }
+            prev_was_wj = false
             i = i + 1u64
         }
         if i > start {
@@ -2491,7 +2500,7 @@ priv fn push_text_atoms_impl(
                 pad_b,
             )
         }
-        if emit_soft_hyphen || emit_cjk_soft_break {
+        if emit_soft_hyphen || emit_cjk_soft_break || emit_zwsp_break {
             let hw = 0.0
             let sb_fid = font_id
             if emit_soft_hyphen {
@@ -2500,23 +2509,16 @@ priv fn push_text_atoms_impl(
                 }
                 sb_fid = fonts.resolve_for_codepoint_with_primary(font_id, s.font_family, s.font_weight, s.font_style, 45u32)
                 hw = fonts.measure_text(sb_fid, "-", s.font_size, s.letter_spacing)
+            } else if emit_zwsp_break {
+                while i + 2u64 < n && text.byte(i) == 0xE2u8 && text.byte(i + 1u64) == 0x80u8 && text.byte(i + 2u64) == 0x8Bu8 {
+                    i = i + 3u64
+                }
             }
-            atoms.push(InlineAtom {
-                kind: InlineAtomKind.SoftBreak
-                props
-                span_style_id: if emit_soft_hyphen { sp_sid } else { STYLE_NONE }
-                font_id: sb_fid
-                width: hw
-                ascent
-                descent
-                line_height: lh
-                link_href: link_href.clone()
-                has_span_chrome: emit_soft_hyphen && span_chrome
-                span_pad_left: 0.0
-                span_pad_right: 0.0
-                span_pad_top: pad_t
-                span_pad_bottom: pad_b
-            })
+            push_styled_atom(
+                mut atoms, InlineAtomKind.SoftBreak, props,
+                if emit_soft_hyphen { sp_sid } else { STYLE_NONE },
+                sb_fid, hw, ascent, descent, lh, link_href, emit_soft_hyphen && span_chrome, pad_t, pad_b,
+            )
         }
     }
     if span_chrome && atoms.len() > start_atom_idx {
@@ -2540,6 +2542,85 @@ priv fn push_inline_fixed_box(mut state: LayoutState, mut fonts: FontRegistry, n
     state.fixed_boxes.push(move fb)
 }
 
+priv fn bidi_ctrl_pair(ub: UnicodeBidi, dir: Direction, d_auto: bool) -> (str, str) {
+    let is_r = dir == Direction.Rtl
+    match ub {
+        UnicodeBidi.Isolate => (if d_auto { "\u{2068}" } else if is_r { "\u{2067}" } else { "\u{2066}" }, "\u{2069}")
+        UnicodeBidi.BidiOverride => (if is_r { "\u{202E}" } else { "\u{202D}" }, "\u{202C}")
+        UnicodeBidi.IsolateOverride => (
+            if d_auto { if is_r { "\u{2068}\u{202E}" } else { "\u{2068}\u{202D}" } }
+            else if is_r { "\u{2067}\u{202E}" } else { "\u{2066}\u{202D}" },
+            "\u{202C}\u{2069}",
+        )
+        UnicodeBidi.Embed => (if is_r { "\u{202B}" } else { "\u{202A}" }, "\u{202C}")
+        UnicodeBidi.Plaintext => ("\u{2068}", "\u{2069}")
+        UnicodeBidi.Normal => ("", "")
+    }
+}
+
+priv fn push_str_cps(mut out: Vec<u32>, text: str) -> () {
+    let p: u64 = 0
+    let tn = text.len()
+    while p < tn {
+        let (cp, step) = layout_utf8_next(text, p)
+        out.push(cp)
+        p = p + step
+    }
+}
+
+priv fn push_plain_atom(
+    mut atoms: Vec<InlineAtom>,
+    move kind: InlineAtomKind,
+    props: InlineTextProps,
+    font_id: u32,
+    width: f64,
+    ascent: f64,
+    descent: f64,
+    line_height: f64,
+    link_href: str,
+) -> () {
+    atoms.push(InlineAtom {
+        kind: move kind
+        props
+        span_style_id: STYLE_NONE
+        font_id
+        width
+        ascent
+        descent
+        line_height
+        link_href: link_href.clone()
+        has_span_chrome: false
+        span_pad_left: 0.0
+        span_pad_right: 0.0
+        span_pad_top: 0.0
+        span_pad_bottom: 0.0
+    })
+}
+
+priv fn push_zero_w_atom(
+    mut atoms: Vec<InlineAtom>,
+    fonts: FontRegistry,
+    s: ComputedStyle,
+    move kind: InlineAtomKind,
+    href: str,
+) -> () {
+    let font_id = fonts.resolve(s.font_family, s.font_weight, s.font_style)
+    push_plain_atom(
+        mut atoms, move kind, extract_inline_props(s), font_id, 0.0,
+        fonts.ascent_pt(font_id, s.font_size), -fonts.descent_pt(font_id, s.font_size),
+        resolve_line_height_for_font(fonts, font_id, s), href,
+    )
+}
+
+priv fn push_bidi_ctrl_atom(
+    mut atoms: Vec<InlineAtom>,
+    fonts: FontRegistry,
+    s: ComputedStyle,
+    ctrl: str,
+) -> () {
+    push_zero_w_atom(mut atoms, fonts, s, InlineAtomKind.Word { text: ctrl.clone() }, "")
+}
+
 priv fn push_inline_break_atom(
     mut atoms: Vec<InlineAtom>,
     fonts: FontRegistry,
@@ -2547,26 +2628,11 @@ priv fn push_inline_break_atom(
     href: str,
     is_hard: bool,
 ) -> () {
-    let font_id = fonts.resolve(s.font_family, s.font_weight, s.font_style)
-    let ascent = fonts.ascent_pt(font_id, s.font_size)
-    let descent = -fonts.descent_pt(font_id, s.font_size)
-    let lh = resolve_line_height_for_font(fonts, font_id, s)
-    atoms.push(InlineAtom {
-        kind: if is_hard { InlineAtomKind.HardBreak } else { InlineAtomKind.SoftBreak }
-        props: extract_inline_props(s)
-        span_style_id: STYLE_NONE
-        font_id
-        width: 0.0
-        ascent
-        descent
-        line_height: lh
-        link_href: href.clone()
-        has_span_chrome: false
-        span_pad_left: 0.0
-        span_pad_right: 0.0
-        span_pad_top: 0.0
-        span_pad_bottom: 0.0
-    })
+    push_zero_w_atom(
+        mut atoms, fonts, s,
+        if is_hard { InlineAtomKind.HardBreak } else { InlineAtomKind.SoftBreak },
+        href,
+    )
 }
 
 priv fn inline_block_last_baseline(b: LayoutBox, edges: EdgePool, runs: TextRunPool, depth: u32) -> Option<f64> {
@@ -2635,22 +2701,10 @@ priv fn push_inline_atomic_atom(
     } else {
         total_h
     }
-    atoms.push(InlineAtom {
-        kind: InlineAtomKind.AtomicBox { box: move atomic, baseline_offset: base_off }
-        props: extract_inline_props(s)
-        span_style_id: STYLE_NONE
-        font_id
-        width: total_w
-        ascent: base_off
-        descent: total_h - base_off
-        line_height: total_h
-        link_href: href.clone()
-        has_span_chrome: false
-        span_pad_left: 0.0
-        span_pad_right: 0.0
-        span_pad_top: 0.0
-        span_pad_bottom: 0.0
-    })
+    push_plain_atom(
+        mut atoms, InlineAtomKind.AtomicBox { box: move atomic, baseline_offset: base_off },
+        extract_inline_props(s), font_id, total_w, base_off, total_h - base_off, total_h, href,
+    )
 }
 
 priv fn push_inline_pseudo_atoms(
@@ -2681,22 +2735,10 @@ priv fn push_inline_pseudo_atoms(
                 let th = pb.rect.h + pbm.top + pbm.bottom
                 let ps2 = state.styled.pool.styles[ps_sid.to_u64()]
                 let fid = fonts.resolve(ps2.font_family, ps2.font_weight, ps2.font_style)
-                atoms.push(InlineAtom {
-                    kind: InlineAtomKind.AtomicBox { box: move pb, baseline_offset: th }
-                    props: extract_inline_props(ps2)
-                    span_style_id: STYLE_NONE
-                    font_id: fid
-                    width: tw
-                    ascent: th
-                    descent: 0.0
-                    line_height: th
-                    link_href: href.clone()
-                    has_span_chrome: false
-                    span_pad_left: 0.0
-                    span_pad_right: 0.0
-                    span_pad_top: 0.0
-                    span_pad_bottom: 0.0
-                })
+                push_plain_atom(
+                    mut atoms, InlineAtomKind.AtomicBox { box: move pb, baseline_offset: th },
+                    extract_inline_props(ps2), fid, tw, th, 0.0, th, href,
+                )
             }
         }
     }
@@ -2786,6 +2828,16 @@ priv fn collect_inline_atoms_inner(
 
     let prev_cdepth = counters_enter_node(mut state, state.styled.pool.styles[sid.to_u64()])
     let has_chrome = inline_has_chrome(state.styled.pool.styles[sid.to_u64()])
+    let ub = state.styled.pool.styles[sid.to_u64()].unicode_bidi
+    let bidi_close = ""
+    if ub != UnicodeBidi.Normal {
+        let st_cur = state.styled.pool.styles[sid.to_u64()]
+        let (b_open, b_close) = bidi_ctrl_pair(ub, st_cur.direction, st_cur.dir_auto)
+        if !b_open.is_empty() {
+            push_bidi_ctrl_atom(mut atoms, fonts, st_cur, b_open)
+            bidi_close = b_close
+        }
+    }
 
     if state.styled.before_style_id(node_id).is_some() {
         push_inline_pseudo_atoms(mut state, mut fonts, mut atoms, node_id, true, avail_w, avail_h, href)
@@ -2805,6 +2857,9 @@ priv fn collect_inline_atoms_inner(
 
     if state.styled.after_style_id(node_id).is_some() {
         push_inline_pseudo_atoms(mut state, mut fonts, mut atoms, node_id, false, avail_w, avail_h, href)
+    }
+    if !bidi_close.is_empty() {
+        push_bidi_ctrl_atom(mut atoms, fonts, state.styled.pool.styles[sid.to_u64()], bidi_close)
     }
     counters_exit_node(mut state, prev_cdepth)
 }
@@ -2870,38 +2925,14 @@ priv fn split_word_atom_at_width(
     let right_text = text[split_byte..byte_len].clone()
     let lw = fonts.measure_text(atom.font_id, left_text, atom.props.font_size, atom.props.letter_spacing)
     let rw = fonts.measure_text(atom.font_id, right_text, atom.props.font_size, atom.props.letter_spacing)
-    let left_atom = InlineAtom {
-        kind: InlineAtomKind.Word { text: left_text }
-        props: atom.props
-        span_style_id: atom.span_style_id
-        font_id: atom.font_id
-        width: lw
-        ascent: atom.ascent
-        descent: atom.descent
-        line_height: atom.line_height
-        link_href: atom.link_href.clone()
-        has_span_chrome: atom.has_span_chrome
-        span_pad_left: atom.span_pad_left
-        span_pad_right: 0.0
-        span_pad_top: atom.span_pad_top
-        span_pad_bottom: atom.span_pad_bottom
-    }
-    let right_atom = InlineAtom {
-        kind: InlineAtomKind.Word { text: right_text }
-        props: atom.props
-        span_style_id: atom.span_style_id
-        font_id: atom.font_id
-        width: rw
-        ascent: atom.ascent
-        descent: atom.descent
-        line_height: atom.line_height
-        link_href: atom.link_href.clone()
-        has_span_chrome: atom.has_span_chrome
-        span_pad_left: 0.0
-        span_pad_right: atom.span_pad_right
-        span_pad_top: atom.span_pad_top
-        span_pad_bottom: atom.span_pad_bottom
-    }
+    let left_atom = atom.clone()
+    left_atom.kind = InlineAtomKind.Word { text: left_text }
+    left_atom.width = lw
+    left_atom.span_pad_right = 0.0
+    let right_atom = atom.clone()
+    right_atom.kind = InlineAtomKind.Word { text: right_text }
+    right_atom.width = rw
+    right_atom.span_pad_left = 0.0
     .Some((move left_atom, move right_atom))
 }
 
@@ -3000,6 +3031,9 @@ priv fn layout_inline_atoms_with_floats(
     let bs_overflow = block_style.overflow
     let bs_white_space = block_style.white_space
     let bs_direction = block_style.direction
+    let bs_dir_auto = block_style.dir_auto || block_style.unicode_bidi == UnicodeBidi.Plaintext
+    let bs_bidi_override = block_style.unicode_bidi == UnicodeBidi.BidiOverride
+        || block_style.unicode_bidi == UnicodeBidi.IsolateOverride
     let bs_font_size = block_style.font_size
     let bs_text_align = block_style.text_align
     let bs_text_align_last = block_style.text_align_last
@@ -3104,7 +3138,12 @@ priv fn layout_inline_atoms_with_floats(
                 let prev_is_break_after = match prev.kind {
                     InlineAtomKind.Space { .. } | InlineAtomKind.SoftBreak => true
                     InlineAtomKind.Word { text } => {
-                        !text.is_empty() && text.byte(text.len() - 1u64) == 45u8
+                        let cur_starts_wj = a.kind is InlineAtomKind.Word { text: nt }
+                            && nt.len() >= 3u64
+                            && nt.byte(0u64) == 0xE2u8
+                            && nt.byte(1u64) == 0x81u8
+                            && nt.byte(2u64) == 0xA0u8
+                        !cur_starts_wj && !text.is_empty() && text.byte(text.len() - 1u64) == 45u8
                     }
                     InlineAtomKind.AtomicBox { .. } => {
                         match a.kind {
@@ -3172,7 +3211,10 @@ priv fn layout_inline_atoms_with_floats(
             let is_break_word = a.props.overflow_wrap_break || bs_overflow_wrap
 
             if can_wrap_here && cur_w + item_w > line_limit + 0.01 {
-                if cur_len > line_start && (a.kind is InlineAtomKind.Space { collapsible: true, .. }) {
+                if cur_len > line_start
+                    && (a.kind is InlineAtomKind.Space { collapsible, .. }
+                        && (collapsible || a.props.white_space == WhiteSpace.PreWrap))
+                {
                     if !from_rem {
                         src_pos = src_pos + 1u64
                     } else {
@@ -3247,11 +3289,18 @@ priv fn layout_inline_atoms_with_floats(
             cur_w = cur_w + item_w
         }
 
-        // Trim trailing collapsible spaces & soft breaks from [line_start, line_end)
+        // Trim trailing collapsible spaces, hanging pre-wrap spaces, & soft breaks from [line_start, line_end)
         let line_end = atoms.len()
         while line_end > line_start {
             match atoms[line_end - 1u64].kind {
-                InlineAtomKind.Space { collapsible: true, .. } | InlineAtomKind.SoftBreak => {
+                InlineAtomKind.Space { collapsible, .. } => {
+                    if collapsible || (!hard_brk && atoms[line_end - 1u64].props.white_space == WhiteSpace.PreWrap) {
+                        line_end = line_end - 1u64
+                    } else {
+                        break
+                    }
+                }
+                InlineAtomKind.SoftBreak => {
                     line_end = line_end - 1u64
                 }
                 _ => break
@@ -3280,7 +3329,17 @@ priv fn layout_inline_atoms_with_floats(
     let do_ellipsis = bs_text_overflow == TextOverflow.Ellipsis
         && bs_overflow != Overflow.Visible
         && bs_white_space == WhiteSpace.Nowrap
-    let is_rtl = bs_direction == Direction.Rtl
+    let is_rtl = if bs_dir_auto {
+        let auto_cps: Vec<u32> = []
+        for ai in 0..atoms.len() {
+            if atoms[ai].kind is InlineAtomKind.Word { text } {
+                push_str_cps(mut auto_cps, text)
+            }
+        }
+        bidi_first_strong_rtl(auto_cps.view_of())
+    } else {
+        bs_direction == Direction.Rtl
+    }
 
     let block_is_ttf = fonts.is_truetype(block_font_id)
     let (strut_asc_lead, strut_desc_lead) = blink_leading_space(block_is_ttf, block_lh, block_ascent, block_descent)
@@ -3290,10 +3349,12 @@ priv fn layout_inline_atoms_with_floats(
     let super_shift_pt = -(bs_font_size / 3.0 + 0.75)
 
     // UAX #9 §3.4: Resolve paragraph-level BiDi embedding levels ONCE before line-level L1/L2
-    let any_para_bidi = is_rtl
+    let any_para_bidi = is_rtl || bs_bidi_override
     if !any_para_bidi {
         for ak in 0..atoms.len() {
-            if atoms[ak].kind is InlineAtomKind.Word { text } && text_has_rtl_chars(text) {
+            if atoms[ak].kind is InlineAtomKind.Word { text }
+                && (text_has_rtl_chars(text) || text_has_bidi_controls(text))
+            {
                 any_para_bidi = true
                 break
             }
@@ -3308,6 +3369,9 @@ priv fn layout_inline_atoms_with_floats(
         while pa < an {
             let p_cps: Vec<u32> = []
             let base_off = para_levels.len()
+            if bs_bidi_override {
+                p_cps.push(if is_rtl { 0x202Eu32 } else { 0x202Du32 })
+            }
             while pa < an {
                 if atoms[pa].kind is InlineAtomKind.HardBreak {
                     break
@@ -3315,18 +3379,15 @@ priv fn layout_inline_atoms_with_floats(
                 atom_cp_starts.push(base_off + p_cps.len())
                 match atoms[pa].kind {
                     InlineAtomKind.Word { text } | InlineAtomKind.Space { text, .. } => {
-                        let p: u64 = 0
-                        let tn = text.len()
-                        while p < tn {
-                            let (cp, step) = layout_utf8_next(text, p)
-                            p_cps.push(cp)
-                            p = p + step
-                        }
+                        push_str_cps(mut p_cps, text)
                     }
                     InlineAtomKind.AtomicBox { .. } => { p_cps.push(0xFFFCu32) }
                     _ => ()
                 }
                 pa = pa + 1u64
+            }
+            if bs_bidi_override {
+                p_cps.push(0x202Cu32)
             }
             let lvs = bidi_resolve_levels(p_cps.view_of(), is_rtl)
             for li2 in 0..lvs.len() {
@@ -3446,10 +3507,17 @@ priv fn layout_inline_atoms_with_floats(
             do_ellipsis
         }
 
-        let need_bidi = is_rtl
-        if !need_bidi {
+        let need_bidi = is_rtl || bs_bidi_override
+        if !need_bidi && any_para_bidi {
             for bk in ls..le {
-                if atoms[bk].kind is InlineAtomKind.Word { text } && text_has_rtl_chars(text) {
+                if atoms[bk].kind is InlineAtomKind.Word { text }
+                    && (text_has_rtl_chars(text) || text_has_bidi_controls(text))
+                {
+                    need_bidi = true
+                    break
+                }
+                let cp0 = atom_cp_starts[bk]
+                if cp0 < para_levels.len() && para_levels[cp0] > 0u8 {
                     need_bidi = true
                     break
                 }
@@ -3910,6 +3978,19 @@ priv fn emit_inline_text_run(
     }
 }
 
+priv fn is_all_format_ignorable(s: str) -> bool {
+    let p: u64 = 0
+    let n = s.len()
+    while p < n {
+        let (cp, step) = layout_utf8_next(s, p)
+        if !is_format_ignorable_cp(cp) {
+            return false
+        }
+        p = p + step
+    }
+    true
+}
+
 priv fn reverse_and_mirror_rtl_neutral(s: str) -> str {
     let cps = decode_utf8_codepoints(s)
     let n = cps.len()
@@ -3924,9 +4005,13 @@ priv fn reverse_and_mirror_rtl_neutral(s: str) -> str {
         while i > 0 && text_is_combining_mark(cps[i]) {
             i = i - 1u64
         }
-        out.push(text_mirror_rtl_cp(cps[i]))
+        if !is_format_ignorable_cp(cps[i]) {
+            out.push(text_mirror_rtl_cp(cps[i]))
+        }
         for m in (i + 1u64)..end {
-            out.push(cps[m])
+            if !is_format_ignorable_cp(cps[m]) {
+                out.push(cps[m])
+            }
         }
     }
     encode_utf8_codepoints(out)
@@ -4112,13 +4197,17 @@ priv fn emit_bidi_line_atoms(
         }
     }
 
-    // UAX #9 Rule L2: reorder item indices visually from max level (2) down to 1
+    // UAX #9 Rule L2: reorder item indices visually from dynamic max_lv down to 1
     let vn = vis_items.len()
     let order: Vec<u64> = Vec.with_capacity<u64>(vn)
+    let max_lv: u8 = 0u8
     for oi in 0..vn {
         order.push(oi)
+        if vis_items[oi].level > max_lv {
+            max_lv = vis_items[oi].level
+        }
     }
-    let lv: u8 = 2u8
+    let lv = max_lv
     while lv >= 1u8 {
         let ri: u64 = 0
         while ri < vn {
@@ -4151,10 +4240,19 @@ priv fn emit_bidi_line_atoms(
                 pen_x = pen_x + width
             }
             BidiVisItemKind.Run { text, font_id, props, span_style_id, link_href, geom } => {
-                let eff_txt = if (item.level & 1u8) == 1u8 && !text_has_rtl_chars(text) {
-                    reverse_and_mirror_rtl_neutral(text)
+                if !geom.has_chrome && link_href.is_empty() && is_all_format_ignorable(text) {
+                    continue
+                }
+                let has_rtl = text_has_rtl_chars(text)
+                let eff_txt = if (item.level & 1u8) == 1u8 {
+                    if !has_rtl { reverse_and_mirror_rtl_neutral(text) } else { text.clone() }
+                } else if has_rtl {
+                    let wrapped = "\u{202D}"
+                    wrapped.push(text)
+                    wrapped.push("\u{202C}")
+                    wrapped
                 } else {
-                    text
+                    text.clone()
                 }
                 pen_x = emit_inline_text_run(
                     mut state, mut fonts, font_id, eff_txt, props, span_style_id, link_href,
@@ -4398,7 +4496,7 @@ priv fn layout_block_fast_leaf_text(
     let raw = state.dom.node_text(only_cid)
     let s = state.styled.pool.styles[sid.to_u64()]
     let transformed = transform_text_locale(raw, s.text_transform, s.lang)
-    let collapsed = collapse_whitespace(transformed, s.white_space).trim()
+    let collapsed = collapse_whitespace_tab(transformed, s.white_space, s.tab_size).trim()
     if collapsed.is_empty() {
         let final_ch = if s.height.resolve_opt(avail_h) is .Some(hh) {
             clamp_content_height(s, to_content_h(s, hh, pad, border), avail_h, pad, border)
@@ -4491,22 +4589,10 @@ priv fn layout_block_pseudo_elem(
             let th = pb.rect.h + pbm.top + pbm.bottom
             let ps2 = state.styled.pool.styles[ps_sid.to_u64()]
             let fid = fonts.resolve(ps2.font_family, ps2.font_weight, ps2.font_style)
-            pending_inline.push(InlineAtom {
-                kind: InlineAtomKind.AtomicBox { box: move pb, baseline_offset: th }
-                props: extract_inline_props(ps2)
-                span_style_id: STYLE_NONE
-                font_id: fid
-                width: tw
-                ascent: th
-                descent: 0.0
-                line_height: th
-                link_href: href.clone()
-                has_span_chrome: false
-                span_pad_left: 0.0
-                span_pad_right: 0.0
-                span_pad_top: 0.0
-                span_pad_bottom: 0.0
-            })
+            push_plain_atom(
+                mut pending_inline, InlineAtomKind.AtomicBox { box: move pb, baseline_offset: th },
+                extract_inline_props(ps2), fid, tw, th, 0.0, th, href,
+            )
         }
     } else if !txt.is_empty() {
         if !pending_inline.is_empty() {
@@ -4649,15 +4735,57 @@ priv fn layout_block_apply_multicol(
     }
     let raw_h = if flow_h > 0.0 { flow_h } else { std.f64.max(0.0, cursor_y - content_y) }
     let s = state.styled.pool.styles[sid.to_u64()]
+    let has_explicit_h = s.height.resolve_opt(avail_h).is_some()
     let target_h = if s.height.resolve_opt(avail_h) is .Some(hh) {
         to_content_h(s, hh, pad, border)
     } else {
         std.f64.max(max_item_h, raw_h / mc_cols.to_f64() + 0.5)
     }
+    let all_lines = !children_boxes.is_empty()
+    if all_lines {
+        for i in 0..children_boxes.len() {
+            if children_boxes[i].kind != BoxKind.TextLine {
+                all_lines = false
+                break
+            }
+        }
+    }
+    let orphans = std.num.max(1u64, s.orphans.to_u64())
+    let widows = std.num.max(1u64, s.widows.to_u64())
+    let col_counts: Vec<u64> = []
+    if all_lines && has_explicit_h && (orphans > 1u64 || widows > 1u64) {
+        let total = children_boxes.len()
+        let idx: u64 = 0
+        let c_i: u64 = 0
+        while idx < total {
+            let fit: u64 = 0
+            let used = 0.0
+            while idx + fit < total {
+                let lh = children_boxes[idx + fit].rect.h
+                if fit == 0u64 || used + lh <= target_h + 0.5 || c_i + 1u64 >= mc_cols {
+                    used = used + lh
+                    fit = fit + 1u64
+                } else {
+                    break
+                }
+            }
+            let remaining_after = total - (idx + fit)
+            if c_i + 1u64 < mc_cols && remaining_after > 0u64 && remaining_after < widows {
+                let needed = widows - remaining_after
+                if fit > needed && (fit - needed) >= orphans {
+                    fit = fit - needed
+                }
+            }
+            col_counts.push(fit)
+            idx = idx + fit
+            if c_i + 1u64 < mc_cols { c_i = c_i + 1u64 }
+        }
+    }
     let col_idx: u64 = 0
     let col_y = content_y
     let col_has_item = false
     let col_prev_mb = 0.0
+    let in_col: u64 = 0
     let max_col_h = 0.0
     let reordered_cols: Vec<LayoutBox> = Vec.with_capacity<LayoutBox>(children_boxes.len())
     let old_kids = std.mem.take(mut children_boxes)
@@ -4671,12 +4799,18 @@ priv fn layout_block_apply_multicol(
         } else {
             0.0
         }
-        if col_idx + 1u64 < mc_cols && col_has_item && (col_y - content_y) + gap_y + ih > target_h + 0.5 {
+        let break_col = if !col_counts.is_empty() {
+            col_idx < col_counts.len() && in_col >= col_counts[col_idx]
+        } else {
+            col_idx + 1u64 < mc_cols && col_has_item && (col_y - content_y) + gap_y + ih > target_h + 0.5
+        }
+        if break_col {
             max_col_h = std.f64.max(max_col_h, col_y - content_y)
             col_idx = col_idx + 1u64
             col_y = content_y
             col_has_item = false
             col_prev_mb = 0.0
+            in_col = 0u64
             gap_y = 0.0
         }
         col_y = col_y + gap_y
@@ -4686,6 +4820,7 @@ priv fn layout_block_apply_multicol(
         max_col_h = std.f64.max(max_col_h, col_y - content_y)
         col_has_item = true
         col_prev_mb = im.bottom
+        in_col = in_col + 1u64
         reordered_cols.push(move item)
     }
     if col_has_item && col_prev_mb > 0.0 {
@@ -4749,22 +4884,10 @@ priv fn push_summary_disclosure_atom(
         state.extras[eidx].link_href = href.clone()
     }
     let base_off = std.f64.min(ascent, sz + std.f64.max(0.0, (ascent * 0.72 - sz) * 0.5))
-    atoms.push(InlineAtom {
-        kind: InlineAtomKind.AtomicBox { box: move marker_box, baseline_offset: base_off }
-        props
-        span_style_id: STYLE_NONE
-        font_id
-        width: sz + gap_r
-        ascent: base_off
-        descent: std.f64.max(0.0, sz - base_off)
-        line_height: sz
-        link_href: href.clone()
-        has_span_chrome: false
-        span_pad_left: 0.0
-        span_pad_right: 0.0
-        span_pad_top: 0.0
-        span_pad_bottom: 0.0
-    })
+    push_plain_atom(
+        mut atoms, InlineAtomKind.AtomicBox { box: move marker_box, baseline_offset: base_off },
+        props, font_id, sz + gap_r, base_off, std.f64.max(0.0, sz - base_off), sz, href,
+    )
 }
 
 priv struct BlockLayoutSetup {
@@ -9616,6 +9739,19 @@ priv fn layout_document_impl(
         "",
         .None,
     )
+    // CSS Backgrounds 3 §2.11.2: propagate <html> background to root_box when <body> is transparent
+    if state.styled.pool.styles[root_box.style_id.to_u64()].background_color.is_transparent() {
+        if state.dom.node_parent(body_id) is .Some(hid) {
+            if state.dom.node_tag_is(hid, "html") {
+                let hbg = state.styled.pool.styles[state.styled.node_style_id(hid).to_u64()].background_color
+                if !hbg.is_transparent() {
+                    let rs = state.styled.pool.get(root_box.style_id)
+                    rs.background_color = hbg
+                    root_box.style_id = state.styled.pool.intern(move rs)
+                }
+            }
+        }
+    }
     ext_images = move state.ext_images
 
     let lazy_ctx: Option<LazyTableContext> = if !state.lazy_sections.is_empty() {

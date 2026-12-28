@@ -1280,6 +1280,71 @@ test "lazy table streaming produces exact page count and single /Contents stream
     assert pt_bytes_contains(rendered.pdf_bytes.view_of(), "/Contents ")
 }
 
+test "goldmine body background propagates to full page canvas area" {
+    let html = "<!doctype html><html><head><style>@page { size: 293px; margin: 5px; } body { margin: 0; background: yellow; } div { break-before: page; }</style></head><body><div>Page one</div><div>Page two</div></body></html>"
+    let po = pt_run_paginate(html, RenderOptions.default())
+    assert po.pages.len() == 2u64
+    for pi in 0..2u64 {
+        let saw_canvas = false
+        for ci in 0..po.pages[pi].commands.len() {
+            if po.pages[pi].commands[ci] is DrawCommand.FillRect { rect, color, .. } {
+                if color.r == 255u8 && color.g == 255u8 && color.b == 0u8 && rect.h > 200.0 && rect.w > 200.0 {
+                    saw_canvas = true
+                }
+            }
+        }
+        assert saw_canvas
+    }
+}
+
+test "goldmine wrapped flex container preserves outer border and item break-before:page" {
+    let html = "<style>@page { size: 5in 3in; margin: 0.5in; } body { margin: 0; font-size: 0.25in; } .fb { display: flex; flex-wrap: wrap; border: 0.25in solid black; } .fb > div { box-sizing: border-box; width: 50%; border: 4px solid purple; }</style><div>Before</div><div class=\"fb\"><div>1</div><div>2</div><div>3</div><div style=\"break-before: page\">4</div></div><div>After</div>"
+    let po = pt_run_paginate(html, RenderOptions.default())
+    assert po.pages.len() == 2u64
+    // Both pages must paint outer black border chrome for .fb
+    for pi in 0..2u64 {
+        let saw_black_border = false
+        for ci in 0..po.pages[pi].commands.len() {
+            match po.pages[pi].commands[ci] {
+                DrawCommand.FillRect { color, rect, .. } => {
+                    if color.r == 0u8 && color.g == 0u8 && color.b == 0u8 && (rect.w >= 17.0 || rect.h >= 17.0) {
+                        saw_black_border = true
+                    }
+                }
+                DrawCommand.DrawLine { color, width, .. } => {
+                    if color.r == 0u8 && color.g == 0u8 && color.b == 0u8 && width >= 17.0 {
+                        saw_black_border = true
+                    }
+                }
+                _ => ()
+            }
+        }
+        assert saw_black_border
+    }
+}
+
+test "goldmine tbody break-inside:avoid moves off non-empty page even with later forced break" {
+    let html = "<style>@page { size: 5in 3in; margin: 0; } body { margin: 0; } table { border-spacing: 0; } td { padding: 0; } div { width: 100px; height: 48px; background: blue; } .first { background: green; } tbody { break-inside: avoid; } .forced { break-before: page; }</style><div class=\"first\"></div><table><tbody><tr><td><div></div></td></tr><tr><td><div></div></td></tr><tr><td><div></div></td></tr><tr><td><div></div></td></tr><tr><td><div></div></td></tr><tr><td><div></div></td></tr><tr><td><div></div></td></tr><tr><td><div></div></td></tr><tr class=\"forced\"><td><div></div></td></tr><tr><td><div></div></td></tr></tbody></table>"
+    let po = pt_run_paginate(html, RenderOptions.default())
+    assert po.pages.len() == 4u64
+}
+
+test "goldmine named page transitions, auto reset, float exclusion, and start propagation" {
+    // 1. Sibling transition page:b -> page:auto breaks to page 2
+    let p1 = pt_run_paginate("<body><div style=\"page:b\">a</div><div style=\"page:b\">b</div><div>c</div></body>", RenderOptions.default())
+    assert p1.pages.len() == 2u64
+    // 2. Descendant transition page:foo -> page:bar breaks even inside fitting container
+    let p2 = pt_run_paginate("<body><div style=\"page:foo\"><div>first</div><div style=\"page:bar\">second</div></div></body>", RenderOptions.default())
+    assert p2.pages.len() == 2u64
+    // 3. Float does not trigger named page break; first in-flow box sets page 1 name
+    let p3 = pt_run_paginate("<body><div style=\"page:a;float:left;\">a</div><div style=\"page:b\">b</div></body>", RenderOptions.default())
+    assert p3.pages.len() == 1u64
+    // 4. Start page name propagation through empty wrappers skips bogus break
+    let p4 = pt_run_paginate("<body><div style=\"page:a\">a</div><div style=\"page:b\"><div style=\"page:c\"><div style=\"position:absolute;left:100px\">b</div><div style=\"page:a\">c</div></div></div></body>", RenderOptions.default())
+    assert p4.pages.len() == 1u64
+}
+
+
 
 
 
